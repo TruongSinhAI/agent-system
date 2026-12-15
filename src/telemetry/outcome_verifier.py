@@ -29,38 +29,20 @@ independently confirms completion:
 
 A perfect-looking `naive_success_rate == 1.0` with `failed == 0` is explicitly
 flagged on the dashboard as "verification gap" rather than celebrated.
-"""
 
-from __future__ import annotations
+Graded outcome scoring
+----------------------
+A binary success flag hides everything that happened *on the way* to the
+result: tools that errored and were retried, steps that were redone, slow
+runs, assertions that were skipped. `OutcomeGrader` replaces the binary flag
+with a five-valued `OutcomeGrade`:
 
-import fnmatch
-import glob as globlib
-import json
-import os
-import time
-import urllib.error
-import urllib.request
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from enum import Enum
-from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence
+    full_success        verified, clean, on time
+    success_with_retry  verified, but only after a retry/redo event
+    partial_success     verified, but with recovered tool errors, slow
+                        latency, or partially-skipped assertions
+    degraded            no decisive verification evidence, or catastrophic
+                        latency; "it may have worked, we cannot prove it"
+    failure             verification failed, or tool-error ceiling breached
 
-__all__ = [
-    "Outcome",
-    "CheckStatus",
-    "CheckResult",
-    "ArtifactSpec",
-    "VerificationContext",
-    "VerificationResult",
-    "AssertionRegistry",
-    "OutcomeVerifier",
-    "MetricsPipeline",
-    "render_dashboard",
-]
-
-
-# --------------------------------------------------------------------------
-# Three-valued outcome
-# --------------------------------------------------------------------------
-class Outcome(str, Enum):
+The grade is derived
