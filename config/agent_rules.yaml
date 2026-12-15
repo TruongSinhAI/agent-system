@@ -83,3 +83,28 @@ weekly_job: kb_promote_drafts
 
 - When retrieval returns zero matching entries, the agent does not stall: it proceeds with the task as normal, appends a `kb_gap` record carrying the task signature and the plan it actually chose, and tags the completed trace `no_prior_artifact=true`.
 - A weekly `kb_promote_drafts` job groups those traces by `task_type` and, for any `task_type` with 5 or more `no_prior_artifact` traces, emits a draft KB entry (category, plan sequence, gap count) routed to the human review queue rather than writing straight into the KnowledgeStore.
+
+## Writeback and read-first guard
+
+```
+kb_read_first:
+  before_task:
+    entries = knowledge.retrieve(top=3, by=task_type_similarity)
+    inject entries as 'known procedure' block in the system prompt
+    cap: max_entries = 3
+    cap: max_tokens = 400
+    if injected block exceeds 400 tokens:
+        truncate lowest-similarity entries until within budget
+
+kb_writeback:
+  after_task:
+    if (task_type not in knowledge.index)
+       OR (count(task_type, last_24h) >= 5 AND last_update(task_type) older than 24h):
+        append knowledge entry:
+            task_type   = task.task_type
+            tool_sequence = task.winning_tool_sequence
+            cost_profile  = task.cost_profile
+```
+
+- `kb_read_first` runs before planning: the top-3 knowledge entries by `task_type` similarity are injected into the system prompt as a `known procedure` block, capped at 3 entries and 400 tokens so the prompt cannot bloat; entries are dropped from the bottom of the similarity ranking first when the budget is exceeded.
+- `kb_writeback` runs after any task completes and appends a knowledge entry capturing the winning tool sequence and the cost profile whenever the `task_type` is absent from the index, or when it has occurred 5 or more times in the last 24 hours with no entry updated in the last 24 hours.

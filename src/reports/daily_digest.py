@@ -20,6 +20,16 @@ Daily digest file (reports/digest-YYYY-MM-DD.md) additionally contains:
   * KB entries added today + top 3 most-retrieved patterns
   * a "compounding index" = (entries applied today / total tasks today)
 
+`report digest --date today` renders a four-section markdown digest:
+  1. volume and success rate vs. the 7-day rolling mean
+  2. p50 / p95 latency and token cost per top-5 task_type
+  3. knowledge base delta — entries added, entries retrieved, retrieval hit rate
+  4. alert block, fired when success rate < 98%, p95 latency > 1.5x baseline,
+     or KB retrieval hit rate < 40% for two consecutive days
+
+The digest is scheduled via cron at 23:59 (`59 23 * * *`, see --print-cron)
+and every run appends one line to reports/digest/.log.
+
 Outputs Markdown to stdout, optional JSON (--json), and auto-appends to
 reports/digests/YYYY-MM-DD.md unless --no-write is passed. The machine
 readable blob is always mirrored to reports/digest-latest.json so the
@@ -33,6 +43,7 @@ Exit status:
 Usage:
     report digest [--date today|YYYY-MM-DD] [--json] [--no-write] [--out PATH]
                   [--top N] [--rolling N] [--quiet] [--allow-anomalies]
+                  [--print-cron]
 
 Data sources (all optional; missing sources degrade to zeroes):
     data/tasks.jsonl        one JSON object per task execution
@@ -71,6 +82,18 @@ NEAR_MISS_TOP_N = 5
 NEAR_MISS_RETRY_MIN = 2
 NEAR_MISS_QUALITY_MAX = 0.6
 TOP_PATTERNS_N = 3
+
+# --- alert thresholds -------------------------------------------------------
+SUCCESS_RATE_FLOOR = 98.0
+P95_BASELINE_MULT = 1.5
+KB_HIT_RATE_FLOOR = 40.0
+KB_HIT_RATE_STREAK = 2
+
+# --- cron / run log ---------------------------------------------------------
+CRON_SCHEDULE = "59 23 * * *"
+CRON_COMMAND = "report digest --date today"
+DIGEST_RUN_DIR = Path("reports") / "digest"
+DIGEST_RUN_LOG = DIGEST_RUN_DIR / ".log"
 
 LATEST_BLOB_PATH = Path("reports") / "digest-latest.json"
 
@@ -139,6 +162,19 @@ def _fmt_delta(value: float, suffix: str = "") -> str:
     return f"{sign}{value}{suffix}"
 
 
+def _percentile(values: Sequence[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return round(float(ordered[0]), 2)
+    pos = (len(ordered) - 1) * (pct / 100.0)
+    low = int(pos)
+    high = min(low + 1, len(ordered) - 1)
+    frac = pos - low
+    return round(ordered[low] + (ordered[high] - ordered[low]) * frac, 2)
+
+
 # ---------------------------------------------------------------------------
 # data model
 # ---------------------------------------------------------------------------
@@ -149,57 +185,3 @@ class TaskRecord:
     quality: float = 0.0
     retries: int = 0
     self_corrections: int = 0
-    duration_s: float = 0.0
-    verified: bool = False
-    day: date = field(default_factory=lambda: _now().date())
-
-    @classmethod
-    def from_row(cls, row: Dict[str, Any]) -> "TaskRecord":
-        day = _row_date(row) or _now().date()
-        return cls(
-            task_type=str(row.get("task_type") or row.get("type") or "unknown"),
-            ok=bool(row.get("ok") or row.get("success") or row.get("status") == "ok"),
-            quality=float(row.get("quality") or row.get("quality_score") or 0.0),
-            retries=int(row.get("retries") or row.get("retry_count") or 0),
-            self_corrections=int(row.get("self_corrections") or 0),
-            duration_s=float(row.get("duration_s") or row.get("duration") or 0.0),
-            verified=bool(row.get("verified") or row.get("outcome_verified")),
-            day=day,
-        )
-
-
-@dataclass
-class KBRecord:
-    pattern: str = "unpatterned"
-    seen_count: int = 0
-    applied: bool = False
-    day: Optional[date] = None
-
-    @classmethod
-    def from_row(cls, row: Dict[str, Any]) -> "KBRecord":
-        return cls(
-            pattern=str(row.get("pattern") or row.get("name") or "unpatterned"),
-            seen_count=int(row.get("seen_count") or row.get("retrievals") or 0),
-            applied=bool(row.get("applied") or row.get("applied_today")),
-            day=_row_date(row),
-        )
-
-
-@dataclass
-class Digest:
-    day: date
-    tasks: int = 0
-    successes: int = 0
-    verified: int = 0
-    quality_mean: float = 0.0
-    quality_median: float = 0.0
-    p50_duration: float = 0.0
-    p95_duration: float = 0.0
-    retries: int = 0
-    self_corrections: int = 0
-    volume_trend: Dict[str, Any] = field(default_factory=dict)
-    quality_trend: Dict[str, Any] = field(default_factory=dict)
-    success_rate: float = 0.0
-    success_rate_avg: float = 0.0
-    top_types: List[Dict[str, Any]] = field(default_factory=list)
-    near_misses: List
