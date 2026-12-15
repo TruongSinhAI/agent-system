@@ -1,0 +1,69 @@
+# Near-Miss Detection Rules
+
+Near-miss tasks are tasks that completed without a hard failure but show a signal that the outcome may not be trustworthy. They are routed to the review queue and are **never** marked failed. A near-miss hit does not change task status, does not affect success-rate metrics, and does not block downstream consumers.
+
+## Rule Set
+
+| Rule ID | Condition | Scope | Severity |
+|---|---|---|---|
+| `NM-RETRY-2` | `retries >= 2` | any task | high |
+| `NM-LATENCY-P95` | `latency_ms > p95(last 500 tasks with same signature)` | per signature | medium |
+| `NM-FALLBACK` | `fallback_used == true` | any task | medium |
+| `NM-TOOLCALL-3X` | `tool_calls > 3 * median(tool_calls for signature)` | per signature | medium |
+| `NM-KB-SKIP` | `status == success && kb_entries_consulted == 0 && signature has >= 1 KB entry` | per signature | low (escalates) |
+
+### Rule definitions
+
+**NM-RETRY-2**
+Fires when a task's retry count reaches 2 or more. Retries are counted per task, across all attempt layers.
+
+**NM-LATENCY-P95**
+Fires when `latency_ms` exceeds the p95 of the trailing window of 500 completed tasks sharing the same signature. The window is a rolling window over the most recent 500 tasks by completion time, not a calendar window. If fewer than 500 tasks exist for the signature, the rule does not fire (insufficient sample).
+
+**NM-FALLBACK**
+Fires when `fallback_used == true` on any attempt of the task, regardless of final status.
+
+**NM-TOOLCALL-3X**
+Fires when `tool_calls` exceeds three times the median `tool_calls` for the signature. The median is computed over the same trailing 500-task window used by `NM-LATENCY-P95`. If the median is 0, the rule does not fire (avoids divide-by-zero and degenerate thresholds).
+
+**NM-KB-SKIP**
+Fires when a task succeeds, consulted zero KB entries, and its signature already has at least one KB entry. This indicates the KB exists but is not being retrieved for that signature.
+
+## Review Item Emission
+
+Each rule hit emits one review item. Multiple rules firing on the same task emit multiple review items, one per rule.
+
+```json
+{
+  "review_item_id": "uuid",
+  "task_id": "uuid",
+  "signature": "string",
+  "rule_id": "NM-RETRY-2",
+  "fired_at": "2024-01-01T00:00:00Z",
+  "observed": { "retries": 3 },
+  "threshold": { "retries": 2 },
+  "window_size": null,
+  "severity": "high",
+  "status": "open"
+}
+```
+
+Field notes:
+- `observed` and `threshold` carry the concrete values that triggered the rule, so a reviewer does not need to recompute.
+- `window_size` is populated for window-scoped rules (`NM-LATENCY-P95`, `NM-TOOLCALL-3X`) and `null` otherwise.
+- `status` is one of `open`, `dismissed`, `resolved`.
+
+## KB Draft Auto-Open
+
+When `NM-KB-SKIP` fires **twice for the same signature**, auto-open a KB draft entry for that signature.
+
+- The counter is per signature and counts only `NM-KB-SKIP` hits.
+- The second hit opens the draft; the draft is not opened again for that signature until it is closed (published or discarded).
+- The draft is pre-populated with the signature, the two triggering task ids, and a note that the KB entry exists but was not retrieved.
+- Opening the draft does not close or dismiss the review items.
+
+## Non-Goals
+
+- No task is failed, retried, or requeued by this rule set.
+- No alerting or paging is emitted; the review queue is the only sink.
+- No backfill: rules apply to tasks completing after deployment.
