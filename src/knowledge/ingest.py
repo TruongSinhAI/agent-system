@@ -165,9 +165,4 @@ Nine responsibilities live in this module:
 
         {
           task_signature, approach_taken, steps, duration_ms, tokens_used,
-          tools_invoked, outcome, reusable_pattern, tags[]
-        }
-
-    ``task_signature`` is a normalized
-
-1
+          tools_invoked, outcome,

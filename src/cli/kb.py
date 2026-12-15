@@ -126,7 +126,4 @@ Subcommand group added for the operator surface:
     python -m src.cli kb add --text "..." [--tags a,b] [--source <task_id>]
         Write one entry from a free-text body. `--text` is the rule body,
         `--tags` a comma-separated tag list, and `--source <task_id>` the
-        originating task; the entry lands as `candidate` with hit count
-        zero.
-
-The daily report now
+        originating task; the entry lands as `candidate` with
