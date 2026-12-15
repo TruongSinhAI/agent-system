@@ -133,25 +133,4 @@ Nine responsibilities live in this module:
      and whitespace collapsed; the tool sequence is the ordered list of tool
      names with repeated adjacent calls collapsed to one; duration is bucketed
      to the nearest power-of-two millisecond so near-identical traces land in
-     the same cluster.
-   * for each cluster with **n >= 3** occurrences, writes one
-     ``KnowledgeEntry``::
-
-         {
-           signature, tool_sequence, avg_latency, avg_tokens,
-           success_count, extracted_heuristic
-         }
-
-     where ``avg_latency`` / ``avg_tokens`` are the cluster means,
-     ``success_count`` counts the entries whose ``outcome == "success"``, and
-     ``extracted_heuristic`` is the distilled rule for that cluster (LLM
-     compressed when a model is wired in, otherwise the deterministic
-     ``"when <normalized template>, call <tool_sequence>, expect ~<avg_latency>ms"``
-     fallback).  Clusters with **n < 3** are discarded as noise.
-   * **emits to ``knowledge/base.jsonl``** (append-only, one JSON object per
-     line) and **keeps an index at ``knowledge/index.json`` keyed by signature
-     hash** -- the index maps ``sha256(signature)[:16]`` to the emitted record's
-     offset, line number and ``last_retrieved`` timestamp so a lookup never has
-     to rescan the JSONL file.
-   * **caps the store at 500 entries**, evicting **LRU by
-     least-recently-retrieved**: when a new batch would push
+    

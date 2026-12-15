@@ -1,0 +1,3 @@
+on_complete: assert_output_nonempty AND validate_schema(task.expected_schema)
+on_fail: mark status=soft_fail, log to data/kb/soft_failures.jsonl, do not retry more than once
+on_repeat_request: if same intent-hash seen within 300s and prior quality < 0.8, flag as unresolved
