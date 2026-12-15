@@ -105,3 +105,10 @@ pre_completion_self_check: |
   Before marking a task complete, log any friction encountered — retries, corrected assumptions,
   ambiguous requirements, abandoned approaches — to a `near_misses` field, even when the final
   result is correct
+
+  COMPLETION-REPORTING INSTRUCTION (MANDATORY BEFORE REPORTING COMPLETION):
+  Before reporting completion, state (1) confidence: low/medium/high, (2) assumptions made,
+  (3) whether the result was verified and how. If you retried, worked around an error, or the
+  request was ambiguous, say so explicitly instead of reporting a clean success.
+  Also emit a `near_miss` boolean: set `near_miss: true` whenever retries, workarounds, or
+  ambiguity resolution occurred; set `near_miss: false` only when none of those occurred.

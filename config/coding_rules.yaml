@@ -49,15 +49,20 @@ enforcement:
 success_criteria:
   require_objective_check: true
   replaces_implicit_binary_task_completed: true
+  replaces_implicit_success_definition: completed_without_raising_an_exception
+  implicit_success_definition_removed: true
   evaluation_mode: all_required_conditions_must_hold
   allowed_checks:
     - test_suite_pass
     - lint_clean
     - schema_validation
     - build_exit_0
+    - no_retry_workaround_or_human_correction
   required_conditions:
     test_suite_passes: true
     lint_and_type_checks_zero_errors: true
+    output_passes_schema_validation_where_applicable: true
+    no_retry_workaround_or_human_correction_required: true
     diff_non_empty: true
     diff_within_reviewable_size_bound: true
     stated_acceptance_criteria_individually_verified: true
@@ -68,4 +73,43 @@ success_criteria:
       expected_exit_code: 0
     lint_and_type_checks:
       check: lint_clean
-      verification
+      verification_command: lint_and_type_check
+      expected_exit_code: 0
+      zero_errors: true
+    schema_validation:
+      check: schema_validation
+      applies_when: output_has_declared_schema
+      verification_command: schema_validator
+      expected_exit_code: 0
+      skip_condition: no_declared_schema
+    no_retry_workaround_or_human_correction:
+      check: no_retry_workaround_or_human_correction
+      verification_command: session_trace_inspection
+      required: zero_retries_and_zero_workarounds_and_zero_human_corrections
+      sources:
+        - agent_session_trace
+        - retry_counter
+        - workaround_register
+        - human_correction_log
+  outcome_statuses:
+    success:
+      definition: all_required_conditions_hold_and_evidence_check_passes
+      counted_in_success_rate_numerator: true
+    unverified:
+      definition: task_completed_without_raising_an_exception_but_without_passing_required_conditions
+      counted_in_success_rate_numerator: false
+      counted_in_success_rate_denominator: true
+      counted_as_success: false
+      counted_as_failure: false
+      logged_distinctly_from_success: true
+      logging:
+        stream_name: unverified_outcomes
+        never_coalesce_with_success: true
+    failure:
+      definition: one_or_more_required_conditions_do_not_hold
+      counted_in_success_rate_numerator: false
+      counted_in_success_rate_denominator: true
+  success_rate:
+    numerator: verified_success_only
+    denominator: all_tasks
+    excludes_unverified_from_numerator: true
