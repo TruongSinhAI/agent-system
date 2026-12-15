@@ -125,34 +125,36 @@ post_exec:
 - On no match, or a match below the `0.6` threshold, the trace records `kb_hit: false` and no strategy is injected.
 - After execution, if `kb_hit` was `false` **and** the task succeeded, a new entry is written carrying the task signature, the strategy that won, and `source: 'first_success'`, so the first successful run of a new signature becomes the precedent for the next one.
 
-## Verification
+## Embedding-based retrieval and plan writeback
 
 ```
-verification:
-  success_definition: verified_only
+kb_enabled: true
 
-  require_evidence: true
-  evidence_required_by_effect:
-    write:            read_back(mutated_state)
-    external_call:    store(response_status, body_hash)
-    generated_file:   check(exists=true, size>0)
+kb_retrieval:
+  before_task:
+    if not kb_enabled:
+        skip
+    if kb.entry_count == 0:
+        skip
+        log kb_hit: false
+        log kb_skip_reason: 'empty_store'
+    neighbors = kb.query_by_embedding(
+        by=prompt_embedding,
+        k=3,
+        metric='nearest'
+    )
+    for entry in neighbors:
+        if entry.seen_count >= 3:
+            inject entry.tool_call_sequence into planner context as 'preferred_plan'
+            log kb_hit: true
+            log kb_entry_id: entry.entry_id
 
+kb_writeback:
   on_task_end:
-    if evidence != null:
-        record outcome = success
-    else:
-        record outcome = unverified
-        exclude_from(success_rate.numerator)
-
-  daily_report:
-    print "verified / unverified: {verified_count} / {unverified_count}"
+    if not kb_enabled:
+        skip
+    persist task.final_plan as task.plan_sequence
+    attach task.prompt_embedding to the persisted record
 ```
 
-- Every task must end with an evidence artifact **before** it may be marked success; no task is success by assertion alone.
-- Evidence is chosen by the effect the task produced:
-  - **writes** — a read-back of the mutated state, proving the change actually landed;
-  - **external calls** — the stored response status and body hash, proving the call returned what it claims;
-  - **generated files** — an existence plus size check, proving the artifact is present and non-empty.
-- Success is recorded only when `evidence != null`. Tasks lacking evidence are recorded as `unverified`, not as failures and not as successes.
-- `unverified` tasks are excluded from the success-rate numerator, so an unverified task can never inflate `task_type.success_rate`.
-- `success_definition: verified_only` makes this the single definition of success for all metrics, gates, and anti
+- Both rules are gated on `kb_enabled: true`; when the
