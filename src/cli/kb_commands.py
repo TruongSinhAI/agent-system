@@ -4,14 +4,41 @@
 
 Subcommands
 -----------
+kb stats     [--json]
+             Reports the health of the knowledge base:
+               * total entry count and growth/day (new entries per day over
+                 the trailing window),
+               * the top 10 most-retrieved entries (by retrieval counter),
+               * the retrieval hit rate (share of queries that returned at
+                 least one entry),
+               * a zero-hit query log: the queries that matched nothing,
+                 which is the primary signal for missing knowledge.
+kb promote   --task-type <t> [--min-count 5]
+             Scans the task logs for the given task type, groups runs by
+             (intent, tool sequence) and keeps every group whose occurrence
+             count reaches the floor (default ``n >= 5``).  Each surviving
+             group is consolidated into a single playbook entry -- canonical
+             prompt template, the shared tool sequence, observed cost and
+             latency -- and written to ``knowledge/playbooks/<slug>.md`` so
+             it is reviewable in the repository and loadable by the agents.
+kb lint      [--dup-threshold 0.95] [--stale-days 30] [--json]
+             Audits the store for three classes of rot:
+               * duplicates: pairs of entries whose signatures exceed the
+                 cosine-similarity threshold (default 0.95),
+               * contradictions: entries sharing a signature but carrying
+                 conflicting parameters,
+               * stale entries: entries not retrieved in the last
+                 ``--stale-days`` days (default 30).
+kb export    [--format markdown] [--out PATH]
+             Renders the whole knowledge base as human-readable
+             documentation (Markdown by default) for review, onboarding and
+             the published handbook.
 kb seed      --from-history --days 30
              Backfills knowledge entries by mining historical task logs.
 kb list      [--sort success_count|last_used] [--kind ...] [--limit N]
              Lists stored entries, newest/most-used first.
 kb show      <id>
              Prints one entry (including its rendered playbook, if any).
-kb promote   <id> --to playbook
-             Converts a captured recipe into an executable playbook.
 kb prune     [--stale-days 90]
              Archives low-value entries (stale and/or weakly supported).
 kb distill   [--since 7d|30d|all] [--threshold 0.82] [--min-support 3]
@@ -34,27 +61,26 @@ kb distill   [--since 7d|30d|all] [--threshold 0.82] [--min-support 3]
              leaves the store untouched, so the nightly distillation can be
              reviewed before commit; ``--since 7d`` restricts mining to the
              trailing window.
-kb stats     Report entry count, average confidence, staleness, duplicate
-             rate and coverage by task type.  For distilled patterns it also
-             reports cluster coverage (share of task signatures that belong
-             to a cluster with at least one distilled pattern) and the hit
-             rate (share of recent tasks served from a proven approach).
-             Exits non-zero when the coverage of any high-volume task type
-             falls below the configured floor (default 50 %).
 
 Nightly cron
 ------------
-The distillation pass is intended to run nightly, after the log-rotation
-job and before the morning report::
+``kb lint`` and ``kb promote`` run nightly, after the log-rotation job and
+before the morning report; both append to the daily digest::
 
     # m / h dom mon dow  user   command
     0  2  *   *   *     agent  kb distill --since 1d >> /var/log/kb/distill.log 2>&1
+    10 2  *   *   *     agent  kb lint --json >> /var/log/kb/digest.jsonl 2>&1
+    20 2  *   *   *     agent  kb promote --task-type all --min-count 5 \
+                             --digest /var/log/kb/digest.jsonl 2>&1
     30 2  *   *   *     agent  kb stats --json >> /var/log/kb/stats.log 2>&1
 
 The nightly invocation is deliberately *not* ``--dry-run``: it commits the
 patterns produced by the trailing day, while ``kb distill --dry-run
 --since 7d`` remains available for a weekly human review of the accumulated
-candidate patterns.
+candidate patterns.  The ``kb lint`` report and the playbooks promoted each
+night are both appended to the same daily digest
+(``/var/log/kb/digest.jsonl``), one JSON object per line, so the morning
+report can quote rot findings and newly promoted playbooks side by side.
 
 All persistence goes through the shared ``KnowledgeStore`` implemented in
 ``src/knowledge/store.py`` (list / get / upsert / delete / search), so the
@@ -66,6 +92,7 @@ Exit codes
 0  success
 1  usage / runtime error (missing entry, unreadable logs, bad confidence, ...)
 2  `kb stats` coverage floor violated
+3  `kb lint` found duplicates or contradictions above the configured floors
 """
 
 from __future__ import annotations
@@ -91,5 +118,5 @@ if _SRC_DIR.is_dir() and str(_SRC_DIR) not in sys.path:
 
 try:  # pragma: no cover - thin re-export shim
     from knowledge.store import (  # type: ignore
-        KnowledgeEntry,  # noqa: F40
+        KnowledgeEntry,  # noqa: F401
 ```

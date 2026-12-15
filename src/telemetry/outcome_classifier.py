@@ -1,62 +1,56 @@
 """Task outcome classification and reporting.
 
 Replaces the previous boolean `success` field on task records with a
-multi-class outcome taxonomy so that a reported 100% success rate can be
-audited rather than assumed.
+5-level outcome taxonomy so that a reported 100.0% success rate with 0
+failures over 7 days is read for what it is: a signal that the success
+criterion is binary and under-specified, not a signal that the system is
+perfect.
 
 Outcome classes
 ---------------
-clean_success      first attempt, no warnings, no coercion, no fallbacks
-degraded_success   completed, but via fallback path / schema coercion /
-                   timeout retry / empty result
-recovered          failed, then succeeded after retry
-partial            some subtasks completed, others did not
-failure            did not complete
-unverified         completed, but no outcome assertion was declared
+SUCCESS_CLEAN        first attempt, no warnings, no coercion, no fallbacks,
+                     within the p95 latency and token budget for its type
+SUCCESS_WITH_RETRY   completed, but only after retrying a failed attempt
+SUCCESS_DEGRADED     completed, but via fallback path / timeout / empty
+                     result / schema coercion, or over the p95 latency or
+                     token budget
+PARTIAL              some subtasks completed, others did not
+FAILURE              did not complete
 
-Success is no longer inferred from "the executor did not raise". A task may
-only be reported in a success class when its `OutcomeAssertion` proves all
-three of:
+All five levels are persisted to the metrics store. The headline
+`success_rate` keeps counting every class that completed, while
+`effective_success_rate` counts SUCCESS_CLEAN only, so the cost of the
+retried and degraded paths is visible next to the headline number.
 
-  (a) the terminal step returned a defined exit code of 0,
-  (b) the declared output artifact exists and passes schema validation,
-  (c) no error-level log lines were emitted during the run.
+Degradation rule
+----------------
+Any task whose latency exceeds 2x the p95 latency for its `task_type`, or
+whose token cost exceeds 3x the p95 token cost for that `task_type`, is
+auto-classified SUCCESS_DEGRADED and appended to `logs/degradations.jsonl`.
 
-Tasks that ran without any declared assertion are reported as `unverified`
-rather than being silently counted as successes. The share of unverified
-tasks is surfaced as the `silent_failure_risk` metric
-(`count(unverified) / total`); a WARNING is logged whenever that ratio
-exceeds `SILENT_FAILURE_RISK_THRESHOLD`.
-
-Every task record also carries `attempts`, `total_latency_ms`,
-`tokens_used`, `fallbacks_triggered`, and a `near_miss` flag for tasks that
-logged a WARNING or coerced a type.
+Success is no longer inferred from "the executor did not raise".
 """
 
 from __future__ import annotations
 
 import enum
+import json
 import logging
 import time
 from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
-#: Ratio of unverified tasks above which a warning is logged.
-SILENT_FAILURE_RISK_THRESHOLD = 0.1
+#: Latency over this multiple of the task_type p95 is auto-degraded.
+LATENCY_P95_MULTIPLIER = 2.0
 
+#: Token cost over this multiple of the task_type p95 is auto-degraded.
+TOKEN_P95_MULTIPLIER = 3.0
 
-class TaskOutcome(enum.Enum):
-    """Outcome taxonomy for a single task."""
+#: Append-only sink for auto-classified degradations.
+DEGRADATION_LOG_PATH = Path("logs/degradations.jsonl")
 
-    CLEAN_SUCCESS = "clean_success"
-    DEGRADED_SUCCESS = "degraded_success"
-    RECOVERED = "recovered"
-    PARTIAL = "partial"
-    FAILURE = "failure"
-    UNVERIFIED = "unverified"
-
-    @property
-    def is_completed(self) ->
+#: Fallback budget used for task_types with no measured p95 baseline.
