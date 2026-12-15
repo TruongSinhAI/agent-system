@@ -28,6 +28,19 @@ kb_retrieval_companion:
     inject entries as 'prior art' block in the system prompt
     if entries == 0: proceed without injection
 
+playbook_precedence:
+  before_planning:
+    playbooks = knowledge.query_by_signature(task_signature, k=1)
+    if playbooks AND playbooks[0].seen_count >= 5 AND playbooks[0].similarity >= 0.85:
+        reuse playbooks[0].step_sequence
+        skip re-derivation
+        inject playbook_text capped at 800 tokens
+    else:
+        run normally; auto_capture records the new trace
+  after_task:
+    if task.deviated_from_playbook:   # extra tool calls OR retries OR quality_score < 0.6
+        append deviation note to the matched entry
+
 monthly_job: kb_prune
   schedule: monthly
   for entries with hit_count=0 over 60 days:
@@ -38,4 +51,5 @@ monthly_job: kb_prune
 - A pre-flight rule runs before planning: it calls `kb.retrieve(task_signature, k=3)`, and any retrieved entry with `use_count >= 3` and `success_rate == 1.0` has its `tool_call_sequence` injected into the plan as a preferred template with `kb_hit: true` logged; when no entry matches, `kb_miss: true` is logged so retrieval gaps stay visible.
 - A writeback rule fires after any task that took more than 3 tool calls, used a fallback, or matched a task type absent from the index; it appends a structured entry to `data/kb/entries.jsonl` recording the trigger, the resolved approach, and the parameters that worked, with `confidence=0.5`.
 - The companion retrieval rule requires a top-3 KB lookup before every task starts, injecting matching entries as a `prior art` block and proceeding without injection when nothing matches.
+- A playbook-precedence rule set runs before planning and queries the knowledge base by signature: if a playbook with `seen_count >= 5` matches at `similarity >= 0.85`, its step sequence is reused and re-derivation is skipped; if the task deviates from that playbook — extra tool calls, retries, or `quality_score < 0.6` — a `deviation` note is appended to the entry; if no playbook matches, the task runs normally and `auto_capture` records the new trace. Injected playbook text is capped at 800 tokens to bound prompt growth.
 - A monthly `kb_prune` job decays the confidence of entries with `hit_count=0` over 60 days by `0.1`, moving any entry that falls to `0.1` or below into `knowledge/archive.jsonl`.

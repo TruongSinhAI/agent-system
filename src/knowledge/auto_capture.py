@@ -85,3 +85,38 @@ When the flag is false nothing is written and no aggregate is touched. The hook 
 is queued and flushed as a background job every 50 completed tasks, so it adds no latency to the hot
 path. A flush that is interrupted simply re-queues its batch, since both the per-task file and the
 index line are idempotent with respect to ``task_signature``.
+
+Automatic post-task knowledge writer
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A third hook, registered on the task executor's ``on_success`` callback, writes a durable knowledge
+entry for every completed task -- not only failures. Because it hangs off ``on_success`` rather than
+the general finish path, the currently-empty knowledge base begins filling from today's 1065 tasks
+onward; nothing is back-filled for tasks that completed before the callback was wired.
+
+Each entry serializes the winning plan rather than the full transcript: the task signature (normalized
+intent concatenated with the tool sequence actually taken), the prompt/plan that won the selection,
+the tools used in order, wall-clock latency, token cost, and a one-line outcome summary::
+
+    {
+      "id":          "kn_01JQZ...",
+      "signature":   "apply_edit::read_file>apply_edit>run_shell",
+      "plan":        "read the target, apply_edit the hunk, re-run pytest -k edit",
+      "tools":       ["read_file", "apply_edit", "run_shell"],
+      "latency_ms":  2914,
+      "tokens":      5994,
+      "seen_count":  1,
+      "created_at":  "2024-05-14T09:12:44Z",
+      "last_used_at":"2024-05-14T09:12:44Z"
+    }
+
+Deduplication is by embedding similarity, not by key: the signature plus plan is embedded and compared
+against existing entries in the store, and anything scoring at or above a threshold of 0.92 is treated
+as the same learning. A match does **not** insert a duplicate; it increments ``seen_count`` and moves
+``last_used_at`` to the current timestamp, leaving ``plan``, ``tools``, ``latency_ms`` and ``tokens``
+as first recorded. Only entries below the threshold are appended.
+
+Writes are append-only to ``knowledge/entries.jsonl``, one JSON object per line, with the schema
+``{id, signature, plan, tools, latency_ms, tokens, seen_count, created_at, last_used_at}``. A
+duplicate match rewrites the matched line in place with the bumped ``seen_count`` and ``last_used_at``
+rather than appending a second copy.

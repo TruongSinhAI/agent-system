@@ -1,4 +1,3 @@
-"""
 quality_metrics.py — A quality metrics module that goes beyond binary success/failure.
 
 Tracks per task: wall-clock latency (p50/p95), token/cost consumption, retry count,
@@ -14,6 +13,14 @@ the p90 duration for that task_type). `metrics quality --window 24h` returns
 clean_success_rate, p50/p90/p99 duration, and cost-per-task per task_type.
 Records are appended to metrics/quality.jsonl and `--dashboard` prints an ASCII
 sparkline of the last 14 days.
+
+Quality/cost dimension: success rate is saturated at 100% and no longer
+discriminates, so each task now also records latency_ms, tokens_in, tokens_out,
+tool_calls, retries, and a heuristic `quality_score` in [0, 1] derived from
+empty-output, truncation, retry count, and a user re-ask within 60s.
+`metrics report --window 24h` prints p50/p95 latency, cost per task, and the
+10 lowest quality_score tasks. Every report persists a snapshot to
+`metrics/daily/<date>.json`.
 """
 
 import argparse
@@ -32,8 +39,21 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 # ---------------------------------------------------------------------------
 
 QUALITY_STORE = Path("metrics/quality.jsonl")
+DAILY_DIR = Path("metrics/daily")
 SPARKLINE_CHARS = " .:-=+*#%@"
 DASHBOARD_DAYS = 14
+
+# Quality/cost dimension
+RE_ASK_WINDOW_SECONDS = 60
+LOWEST_QUALITY_SHOWN = 10
+USD_PER_1K_TOKENS = 0.002
+QUALITY_WEIGHTS = {
+    "empty_output": 0.35,
+    "truncated": 0.25,
+    "retries": 0.20,
+    "re_ask": 0.20,
+}
+RETRY_PENALTY_CAP = 3  # retries at/above this fully consume the retry weight
 
 
 # ---------------------------------------------------------------------------
@@ -72,6 +92,16 @@ class TaskMetrics:
     tool_call_count: int = 0
     clean_success: bool = False
 
+    # Quality/cost dimension
+    tokens_in: int = 0
+    tokens_out: int = 0
+    tool_calls: int = 0
+    retries: int = 0
+    output_chars: int = 0
+    truncated: bool = False
+    empty_output: bool = False
+    re_ask_within_60s: bool = False
+
     @property
     def resolution_depth(self) -> float:
         """Score: how many extra steps beyond the minimum plausible path."""
@@ -81,11 +111,31 @@ class TaskMetrics:
     def was_modified(self) -> bool:
         return self.human_override or self.edit_distance > 0
 
+    @property
+    def total_tokens(self) -> int:
+        return self.tokens_in + self.tokens_out
+
+    @property
+    def quality_score(self) -> float:
+        """Heuristic 0-1 quality score; 1.0 is a clean, complete, un-reasked task."""
+        penalty = 0.0
+        if self.empty_output or self.output_chars <= 0:
+            penalty += QUALITY_WEIGHTS["empty_output"]
+        if self.truncated:
+            penalty += QUALITY_WEIGHTS["truncated"]
+        retries = max(self.retries, self.retry_count)
+        penalty += QUALITY_WEIGHTS["retries"] * min(retries / RETRY_PENALTY_CAP, 1.0)
+        if self.re_ask_within_60s:
+            penalty += QUALITY_WEIGHTS["re_ask"]
+        return round(max(0.0, min(1.0, 1.0 - penalty)), 4)
+
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
         d["timestamp"] = self.timestamp.isoformat()
         d["resolution_depth"] = self.resolution_depth
         d["was_modified"] = self.was_modified
+        d["total_tokens"] = self.total_tokens
+        d["quality_score"] = self.quality_score
         return d
 
 
@@ -136,81 +186,4 @@ def parse_window(spec: str) -> timedelta:
 # Quality store (metrics/quality.jsonl)
 # ---------------------------------------------------------------------------
 
-def append_quality_record(record: TaskMetrics, p90_by_type: Optional[Dict[str, float]] = None) -> None:
-    """Append a task record to metrics/quality.jsonl, stamping clean_success."""
-    if p90_by_type:
-        threshold = p90_by_type.get(record.task_type)
-        if threshold is not None:
-            record.clean_success = record.success and record.retry_count == 0 \
-                and record.duration_ms < threshold
-    else:
-        record.clean_success = record.success and record.retry_count == 0
-
-    QUALITY_STORE.parent.mkdir(parents=True, exist_ok=True)
-    with QUALITY_STORE.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record.to_dict(), sort_keys=True) + "\n")
-
-
-def read_quality_records(path: Path = QUALITY_STORE) -> List[Dict[str, Any]]:
-    """Read all quality records; malformed lines are skipped."""
-    if not path.exists():
-        return []
-    out: List[Dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return out
-
-
-def filter_window(records: List[Dict[str, Any]], window: timedelta,
-                  now: Optional[datetime] = None) -> List[Dict[str, Any]]:
-    now = now or datetime.now(timezone.utc)
-    cutoff = now - window
-    kept = []
-    for rec in records:
-        try:
-            ts = datetime.fromisoformat(rec["timestamp"])
-        except (KeyError, ValueError):
-            continue
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        if ts >= cutoff:
-            kept.append(rec)
-    return kept
-
-
-# ---------------------------------------------------------------------------
-# Quality aggregation
-# ---------------------------------------------------------------------------
-
-def quality_summary(records: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Aggregate clean_success_rate, duration percentiles, cost-per-task per task_type."""
-    by_type: Dict[str, List[Dict[str, Any]]] = {}
-    for rec in records:
-        by_type.setdefault(rec.get("task_type", "default"), []).append(rec)
-
-    per_type: Dict[str, Any] = {}
-    for task_type, recs in sorted(by_type.items()):
-        durations = [float(r.get("duration_ms", 0.0)) for r in recs]
-        costs = [float(r.get("token_cost", 0.0)) for r in recs]
-        n = len(recs)
-        clean = sum(1 for r in recs if r.get("clean_success"))
-        per_type[task_type] = {
-            "tasks": n,
-            "clean_success_rate": (clean / n) if n else 0.0,
-            "duration_p50_ms": percentile(durations, 0.50),
-            "duration_p90_ms": percentile(durations, 0.90),
-            "duration_p99_ms": percentile(durations, 0.99),
-            "cost_per_task_usd": (sum(costs) / n) if n else 0.0,
-            "avg_tool_calls": mean([float(r.get("tool_call_count", 0)) for r in recs]),
-            "avg_retries": mean([float(r.get("retry_count", 0)) for r in recs]),
-        }
-
-    all_durations = [float(r.get("duration_ms", 0.0)) for r in records]
-    all_costs = [float(r.get("token_cost", 0.0)) for r
+def append_quality_record(record: TaskMetrics, p90_by_type: Optional[Dict[str, float]] = None) ->
