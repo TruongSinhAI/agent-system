@@ -86,4 +86,53 @@ six-field projection of the record above::
       "output_summary": "scoped edit to python-module, tests green on first re-run"
     }
 
-``task_type`` is the leading token of ``task_signature
+``task_type`` is the leading token of ``task_signature``.
+
+Post-task outcome hook: ``capture_task_outcome``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A second, broader hook is attached to the same completion path and covers *every* completed task, not
+only the successful ones: ``capture_task_outcome(task, result)``. It runs after the runner has a final
+``result`` in hand and before the result is returned to the caller, and like the hook above it is
+wrapped so that any exception it raises is logged and swallowed -- a failed capture never changes the
+task's outcome.
+
+When the finished task matches a reusable pattern, the hook writes a structured KB entry::
+
+    {
+      "id":               "ke_01JQZ...",
+      "task_type":        "file-edit",
+      "prompt_signature": "edit {{symbol}} in {{module}} and run {{test_selector}}",
+      "tool_sequence":    ["edit", "pytest"],
+      "params":           {"scope": "symbol", "runner": "pytest"},
+      "duration_ms":      4120,
+      "tokens_used":      1840,
+      "success":          true,
+      "created_at":       "2024-05-14T09:12:44Z",
+      "hit_count":        1
+    }
+
+``prompt_signature`` is the originating prompt normalized and templated: whitespace collapsed,
+identifiers, paths, numbers and other variable slots replaced by ``{{name}}`` placeholders, so that two
+runs of the same request against different files collapse to one signature. ``tool_sequence`` is the
+ordered list of tools invoked, and ``params`` the parameters passed to them. ``success`` mirrors the
+task's own status, so failed runs are recorded too and can later be read as negative examples.
+
+Deduplication
+^^^^^^^^^^^^^
+
+Entries are keyed by the hash of ``(task_type + tool_sequence + prompt_signature)``. Before writing, the
+hook looks that key up in the in-memory index; on a match it does *not* insert a new record. Instead it
+increments ``hit_count`` on the existing entry and appends the new run's ``duration_ms`` to that entry's
+duration samples, leaving ``created_at`` and the original ``params`` untouched. Only genuinely new keys
+produce a new line, which is what keeps the store from filling with one record per repeat of a routine
+task.
+
+Frequency gate
+^^^^^^^^^^^^^^
+
+A task type seen only once is not yet evidence of a pattern, so the hook gates writes on frequency: an
+entry is created only once its ``(task_type, tool_sequence, prompt_signature)`` key has been observed at
+least twice. The first observation is counted in the frequency tally but not written; the second one
+crosses the threshold and writes the entry with ``hit_count`` set to 2. One-off tasks therefore never
+pollute the store, while recurring ones are
