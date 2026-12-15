@@ -1,0 +1,129 @@
+```markdown
+# Agent Operating Rules
+
+## post_task (MANDATORY)
+
+The `post_task` rule is **non-optional**. It executes on **every terminal state** —
+`SUCCESS`, `FAILURE`, `PARTIAL_SUCCESS`, `ABORTED`, `TIMEOUT`, `CANCELLED`, and
+`ESCALATED`. No task may be closed, archived, or handed off until the trace record
+described below has been emitted and validated.
+
+### 1. Trace Record Emission
+
+On any terminal state, emit exactly one structured trace record with the following
+fields. The record MUST be machine-readable (JSON) and appended to the task ledger
+before closure.
+
+| Field                | Type                | Required | Notes                                                        |
+| -------------------- | ------------------- | -------- | ------------------------------------------------------------ |
+| `task_signature`     | string              | yes      | Canonical, normalized identifier of the task type attempted.  |
+| `tool_calls`         | array<object>       | yes      | Ordered list; each entry: `{tool, args_digest, status, ms}`.  |
+| `outcome_verdict`    | enum                | yes      | One of `SUCCESS`, `FAILURE`, `PARTIAL_SUCCESS`, `ABORTED`, `TIMEOUT`, `CANCELLED`, `ESCALATED`. |
+| `latency`            | object              | yes      | `{total_ms, tool_ms, model_ms, queue_ms}`.                    |
+| `kb_pattern_id`      | string \| null      | yes      | ID of the matched knowledge-base pattern, or **`null`** if no pattern matched. |
+| `reusable_heuristic` | array<string>       | conditional | **At least one string required when `outcome_verdict` is `SUCCESS`.** See §2. |
+
+Emission is idempotent: retries of the same task attempt MUST NOT create duplicate
+records; use the attempt UUID as the deduplication key.
+
+### 2. `reusable_heuristic` Requirement on SUCCESS
+
+When `outcome_verdict == "SUCCESS"`, the agent MUST record **at least one**
+`reusable_heuristic` string.
+
+A valid heuristic is:
+
+- **One line.** No embedded newlines, no multi-paragraph prose.
+- **Generalizable.** It must transfer beyond this specific instance — it names a
+  condition and an action, not a restatement of what happened.
+- **Actionable.** It reads as an instruction or rule of thumb.
+
+Format guidance: `<trigger condition> -> <action> [-> <expected effect>]`
+
+Examples:
+
+- `retry with exponential backoff on 429 before failing`
+- `on schema mismatch, re-fetch the source schema before mutating payloads`
+- `if a batch write exceeds 5s, split into chunks of 100 rather than raising timeout`
+- `prefer the paginated endpoint over the bulk endpoint when result set > 10k rows`
+
+Invalid (will be rejected by the validation gate):
+
+- empty string, whitespace-only, or `null`
+- `"it worked"` / `"success"` / `"n/a"` (non-informative)
+- anything containing instance-specific identifiers that prevent generalization
+  (raw IDs, timestamps, URLs with embedded tokens)
+
+Multiple heuristics are permitted and encouraged when the task exercised several
+distinct lessons.
+
+### 3. Validation Gate (Closure Blocker)
+
+Task closure is **rejected** — the closure transaction aborts and the task remains
+in `OPEN` — if **either** condition holds:
+
+1. **Missing trace record.** No trace record exists for the terminal attempt, or the
+   record fails schema validation (missing `task_signature`, `tool_calls`,
+   `outcome_verdict`, `latency`, or `kb_pattern_id`).
+2. **Empty heuristic field.** `outcome_verdict == "SUCCESS"` and
+   `reusable_heuristic` is absent, empty, or contains zero non-whitespace strings.
+
+On rejection the system MUST:
+
+- surface the specific violation to the calling agent,
+- increment `closure_rejections[reason]` for the task signature, and
+- permit re-attempt after correction. Three consecutive rejections for the same
+  reason escalate the task to `ESCALATED` and still emit a trace record
+  (`reusable_heuristic` may be empty for non-SUCCESS verdicts).
+
+The gate is evaluated **synchronously** at closure time. There is no bypass flag,
+override, or admin escape hatch in normal operation.
+
+### 4. Weekly Aggregation Job
+
+A scheduled job runs weekly (ISO week boundary, Sunday 00:00 UTC) over the task
+ledger.
+
+**Procedure**
+
+1. Collect all `reusable_heuristic` strings emitted in the trailing 7 days.
+2. Normalize: lowercase, strip punctuation and instance-specific tokens, collapse
+   whitespace.
+3. Cluster by similarity (embedding distance with a fixed threshold, plus exact
+   match on normalized form).
+4. Rank clusters by **frequency** (distinct task signatures represented, so a single
+   runaway task cannot dominate).
+5. Surface the **top 10** clusters as **candidate KB entries**.
+
+**Candidate entry payload**
+
+```json
+{
+  "cluster_id": "heur-<yyyy>-W<ww>-<n>",
+  "canonical_text": "<most representative heuristic string>",
+  "frequency": 47,
+  "distinct_signatures": 23,
+  "member_examples": ["..."],
+  "verdict_mix": { "SUCCESS": 47 },
+  "first_seen": "2024-01-07T00:00:00Z",
+  "last_seen": "2024-01-13T23:59:59Z",
+  "proposed_kb_pattern_id": null
+}
+```
+
+**Disposition**
+
+- Candidates are proposals only. A human reviewer promotes, merges, or discards each.
+- Promoted candidates receive a `kb_pattern_id`, which subsequent matching tasks
+  populate in their trace record instead of `null`.
+- Discarded candidates are retained with `status: discarded` for audit.
+- The job is idempotent per ISO week; re-running the same week recomputes and
+  replaces that week's candidate set.
+
+**Job health**
+
+- Emit `heuristics_collected`, `clusters_formed`, `candidates_surfaced`, and
+  `candidates_promoted` per run.
+- Alert if `heuristics_collected == 0` across two consecutive weeks while task
+  volume is non-zero — this indicates the gate is not being enforced.
+```

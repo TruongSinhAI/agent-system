@@ -1,52 +1,47 @@
-"""kb.py — Knowledge Base CLI and Task Planner Integration
+"""kb.py — Knowledge Base CLI and Distiller Integration
 
-Provides the `agent kb` command group used to seed, retrieve, curate and
-measure a local knowledge base, plus the hook that surfaces knowledge
-utilization in the daily report.
+Provides the `agent kb` command group used to browse, curate, prune and
+measure the local playbook knowledge base that the task distiller writes to,
+plus the hook that surfaces knowledge utilization in the daily report.
 
 CLI surface:
 
-    kb add <key> --content <text> [--tags a,b] [--confidence F]
-                                 create or update a single entry; re-adding an
-                                 existing key merges tags and bumps the version
-    kb search <query> [--limit N]
-                                 hybrid BM25 + hashing-embedding lookup, ranked
-                                 by a blended score with recency tiebreak
-    kb list [--sort hit_count|recency] [--limit N] [--include-retired]
-                                 tabular listing of the corpus
-    kb promote <id>              raise an entry's confidence above the
-                                 auto-inject threshold so the task planner pulls
-                                 it into new plans without an explicit query
-    kb retire <id>               soft-delete an entry (history is preserved so
-                                 hit statistics stay honest)
-    kb stats [--json]            entries, total hits, hit rate and the count of
-                                 stale entries unused for >30 days
+    kb list [--min-count N] [--sort success_count|last_used]
+                                 browse distilled playbooks, optionally
+                                 filtered to those reused at least N times
+    kb show <id>                 print a full playbook with its step sequence
+    kb promote <task_id>         manually curate a specific successful task
+                                 into the knowledge base as a tier-1
+                                 (human-verified) entry
+    kb prune --older-than 90d --min-count 1
+                                 evict stale, low-use entries; tier-1 entries
+                                 are never evicted
+    kb stats [--json]            entry count, tier distribution and reuse rate
 
-`kb stats` output is also rendered as a section of the daily report via
-`kb_daily_report_section()` / `install_daily_report()`, so knowledge
-utilization is visible without an operator remembering to run the CLI.
+All commands read and write the same store the distiller uses
+(`AGENT_KB_PATH`, defaulting to `~/.agent/knowledge_base.json`). Entries carry
+a tier: tier-1 entries are human-verified (produced by `kb promote`) and are
+protected from `kb prune`, while tier-2 entries are auto-distilled candidates
+that the distiller may still refresh from a later run.
 
 The group is registered in the main argparse entrypoint via
 `register_kb_commands(subparsers)` (a thin `register(app)` shim is provided for
 click-based entrypoints), so the surface is reachable as
 `agent kb <subcommand>`.
 
-The task planner consumes the store through `KnowledgeBase.auto_inject()`,
-which returns promoted (high-confidence) entries plus the best hybrid matches
-for the current task description.
+`kb stats` output is also rendered as a section of the daily report via
+`kb_daily_report_section()` / `install_daily_report()`, so knowledge
+utilization is visible without an operator remembering to run the CLI.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import math
 import os
 import re
 import sys
 import time
-from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -56,4 +51,4 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 # ---------------------------------------------------------------------------
 
 KB_PATH_ENV = "AGENT_KB_PATH"
-DEFAULT_KB_PATH = os
+DEFAULT_KB_PATH = os.path.join(os.path.expanduser("~"), ".agent", "knowledge_base.json")
