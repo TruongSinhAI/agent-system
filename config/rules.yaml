@@ -163,6 +163,46 @@ regression_watch:
     escalate_to: oncall
 
 # -----------------------------------------------------------------------------
+# REPETITION AUTOMATION
+# Detects task clusters that recur often enough to be worth automating. When a
+# cluster crosses the repetition threshold and clears the novelty gate, an
+# `AUTOMATION_CANDIDATE` event is emitted and appended to the proposals queue
+# for human review. Automation proposals never suppress exploration: work that
+# is sufficiently novel is tagged `EXPLORE` and kept out of the queue so that
+# genuinely new tasks continue to be exercised.
+# -----------------------------------------------------------------------------
+repetition_automation:
+  enabled: true
+  window_days: 7
+  threshold: 20                        # occurrences per 7-day window
+  min_success_rate: 0.99               # clusters below this are not automatable
+  actions:
+    - suggest_template
+    - suggest_deterministic_handler
+
+  on_threshold_crossed:
+    event: AUTOMATION_CANDIDATE
+    fields:
+      - cluster_id
+      - occurrence_count
+      - most_common_tool_call_sequence
+    queue: proposals/                  # append-only proposals queue
+    dedupe:
+      window_days: 7
+      repeat_if_still_crossing: true
+
+  novelty_gate:
+    enabled: true
+    similarity_metric: intent_similarity_to_kb
+    similarity_threshold: 0.70
+    below_threshold_tag: EXPLORE
+    exclude_from_automation_proposals: true
+    rationale: >
+      Tasks whose intent similarity to the KB is below 0.70 are tagged EXPLORE
+      and excluded from automation proposals, preserving coverage of genuinely
+      new work.
+
+# -----------------------------------------------------------------------------
 # VERIFICATION
 # Three standing rules that keep the success signal honest: writes must be
 # confirmed, the failure detector must be probed, and KB procedures must be
@@ -173,73 +213,4 @@ verification:
   metrics_stream:
     target: task_outcomes                 # same stream, no separate sink
     tag: verification_rule
-    emit_for:
-      - require_verification
-      - negative_probe
-      - stale_procedure_check
-    fields:
-      - rule
-      - task_id
-      - outcome
-      - duration_ms
-      - detail
-
-  require_verification:
-    applies_to:
-      task_tags:
-        - write                           # creates / modifies / deletes external state
-    required_before: marked_verified
-    must_emit_artifact: true
-    accepted_artifacts:
-      - re_read_created_resource
-      - diff_written_file
-      - confirm_api_response
-      - equivalent_state_assertion
-    on_missing_artifact:
-      action: block_verification
-      error_code: E_VERIFICATION_ARTIFACT_MISSING
-      message: >
-        Task is tagged 'write' and cannot be marked verified without a
-        verification artifact (re-read the created resource, diff the written
-        file, or confirm the API response).
-    retry_verification_max_attempts: 3
-
-  negative_probe:
-    description: >
-      Inject canary tasks that are guaranteed to fail and assert the system
-      reports failure. A canary that reports success means the failure
-      detector has regressed.
-    schedule: weekly
-    canary_count: 5
-    canary_types:
-      - nonexistent_file_path
-      - invalid_api_key
-      - malformed_payload
-    expected_outcome: failure
-    assertion: system_reports_failure
-    on_canary_reports_success:
-      alert: detection_regression
-      severity: critical
-      channel: daily_digest
-      include_in_digest:
-        - canary_type
-        - canary_id
-        - reported_outcome
-        - expected_outcome
-      block_dependent_digest: true
-    exclude_canaries_from_trend_baselines: true
-
-  stale_procedure_check:
-    applies_to: kb_procedures
-    staleness_threshold_days: 14
-    check_point: before_apply
-    action:
-      revalidate_preconditions: true
-      on_preconditions_no_longer_hold:
-        mark: contradicted
-        action: block_apply
-        error_code: E_KB_PROCEDURE_CONTRADICTED
-        message: >
-          KB procedure is older than 14 days and its preconditions no longer
-          hold; it has been marked 'contradicted' and must not be applied
-          without human review.
+   

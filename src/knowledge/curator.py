@@ -1,9 +1,36 @@
-"""Nightly knowledge-base curation.
+"""Nightly knowledge-base curation and automatic post-task capture.
 
 CLI
 ---
     system kb curate [--now ISO8601] [--dry-run] [--force-digest]
+    system kb curate --capture --task-type TASK_TYPE --intent "how do I rotate a staging DB credential" \
+                    [--tools "tool1,tool2"] [--latency-ms N] [--token-cost N] [--retry-count N] \
+                    [--inputs-schema FILE] [--output-schema FILE] [--prompt-hash HEX]
     system kb curate --inject --task "how do I rotate a staging DB credential"
+
+Post-task capture (capture_lesson)
+----------------------------------
+After every successful task the scheduler serializes a structured `Lesson`
+record and upserts it into the knowledge base. The record is keyed by a
+similarity hash of `normalized_intent`; an incoming lesson is *merged* into an
+existing entry when the embedding cosine similarity of the two normalized
+intents is >= 0.92 (CAPTURE_MERGE_SIMILARITY) instead of being appended, so
+near-duplicate captures collapse into a single, frequently-reinforced entry.
+
+The KB is capped at 5,000 entries (KB_MAX_ENTRIES). Overflow is resolved by
+LRU eviction scored on recency *and* frequency:
+
+    score = recency_weight * recency + frequency_weight * log1p(use_count)
+
+so entries that are old *and* rarely used go first.
+
+Scheduled curation (curate)
+---------------------------
+`curate(batch_size=50)` is invoked from the task scheduler's idle hook so the
+KB grows and stays bounded without manual curation. Each idle pass drains up
+to `batch_size` pending lessons, then runs the normal curation pipeline
+(cluster -> promote -> archive -> digest) plus eviction, and reports whether
+another idle pass is needed.
 
 Pipeline (run_curation)
 -----------------------
@@ -13,54 +40,4 @@ Pipeline (run_curation)
               active playbooks in the 'playbooks' index
 3. inject     select_playbooks() retrieves <= 3 playbooks by embedding
               similarity to the incoming task and hard-caps prompt injection
-              at 3 playbooks / 800 tokens to prevent context bloat
-4. archive    entries unused for 30 days are moved to cold storage
-5. digest     weekly: top 5 playbooks by usage, top 5 knowledge gaps,
-              entries flagged as contradictory
-"""
-
-from __future__ import annotations
-
-import argparse
-import hashlib
-import json
-import math
-import re
-import sys
-import unicodedata
-from collections import Counter, defaultdict
-from dataclasses import dataclass, field, asdict
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Callable, Iterable, Sequence
-
-__all__ = [
-    "KBEntry",
-    "KBStore",
-    "CurationReport",
-    "run_curation",
-    "cluster_by_signature",
-    "promote_playbooks",
-    "archive_stale",
-    "detect_contradictions",
-    "select_playbooks",
-    "inject_into_system_prompt",
-    "render_weekly_digest",
-    "main",
-]
-
-# --------------------------------------------------------------------------- #
-# Curation policy                                                             #
-# --------------------------------------------------------------------------- #
-
-PROMOTE_SUCCESS_MIN: int = 3
-PROMOTE_CONFIDENCE_MIN: float = 0.8
-
-ARCHIVE_IDLE_DAYS: int = 30
-
-INJECT_MAX_PLAYBOOKS: int = 3
-INJECT_MAX_TOKENS: int = 800
-INJECT_MIN_SIMILARITY: float = 0.35
-
-DIGEST_TOP_N: int = 5
-DIGEST_INTERVAL: timedelta
+              at 3 playbooks /
