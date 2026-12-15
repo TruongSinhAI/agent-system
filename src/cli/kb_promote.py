@@ -7,6 +7,7 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote <task_id>
     agent kb promote --min-hits 3 --sort frequency|score --limit 25
     agent kb promote [--min-count 5] [--min-confidence 0.8] [--dry-run]
+    agent kb promote [--min-hits 5] [--top 20] [--apply]
     agent kb demote --stale-days 90
     agent kb retire <entry_id> --reason <text>
     agent kb stats
@@ -63,6 +64,36 @@ Supporting flags for the heuristic form:
     --dry-run             print the rules that would be written to
                           knowledge/rules.yaml; write nothing
 
+`kb promote` has a third, proposal form that groups curated entries by
+`task_signature` and emits candidate rules for human review rather than
+writing them straight into the rule set.  For every signature whose
+`hit_count` is at least `--min-hits` (default 5), it emits a candidate rule
+or prompt fragment carrying the signature, the average duration across the
+grouped entries, the average tool-call count, and a generated "always do X"
+instruction derived from the aggregated plan steps.  Candidates are capped at
+`--top` (default 20) signatures, ordered by hit count.
+
+    agent kb promote --min-hits 5 --top 20
+    agent kb promote --min-hits 10 --top 5
+    agent kb promote --apply
+
+Output goes to `proposals/promoted_rules.md`, with one block per candidate
+signature and a `<!-- promote: yes|no -->` marker that a reviewer flips to
+accept or reject the entry.  `kb promote --apply` then appends every entry
+marked `yes` to `rules/promoted.md` and records the source entry IDs behind
+each accepted rule, so the provenance of every promoted instruction survives
+the review.
+
+Supporting flags for the proposal form:
+
+    --min-hits <n>  minimum hit_count for a signature to be proposed
+                    (default 5)
+    --top <n>       maximum number of signatures to propose, by hit count
+                    (default 20)
+    --apply         append the entries marked `<!-- promote: yes -->` in
+                    proposals/promoted_rules.md to rules/promoted.md and
+                    record their source entry IDs
+
 `kb demote` is the inverse operation: it archives rules from
 `knowledge/rules.yaml` that have stopped firing, moving them to the archive
 with a reason recorded for audit.
@@ -76,4 +107,6 @@ with a reason recorded for audit.
 `kb stats` additionally prints per-rule hit-rates: for each rule in
 `knowledge/rules.yaml`, the number of times it fired, the number of tasks it
 was eligible for, and the resulting hit-rate, ordered from most to least
-effective.
+effective.  It also reports the total number of knowledge-base entries, the
+`hit_count` distribution across those entries (how many entries have each
+hit-count bucket), and the top-10 signatures by volume.

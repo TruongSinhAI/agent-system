@@ -65,6 +65,13 @@ Rules for this slot:
   reasoning must be auditable against the raw record text.
 - Any record you actually rely on must be listed in `kb_refs` in the result record.
 
+## 0.2 Pre-Flight Block (mandatory, before any execution)
+
+Before executing, query the knowledge base for task_signature matches. If a match
+exists with hit_count >= 3, reuse its recorded tool sequence and skip exploratory
+steps; note the reused entry ID in the result. If no match, execute normally and let
+auto_capture record the trace.
+
 ## 1. Execute the Task
 
 <existing task instructions continue here>
@@ -75,6 +82,11 @@ Record one reusable lesson from this task as a candidate KB entry: the situation
 the action taken, the outcome, and the condition under which the lesson applies.
 Submit it as a candidate (not yet authoritative) so it can be reviewed and promoted
 into the knowledge base.
+
+### Exit criterion
+
+A task is only marked successful if its output passes the verification check;
+otherwise mark as degraded and record the failure reason.
 
 ### Mandatory structured self-report
 
@@ -129,8 +141,8 @@ Rules:
 Any result carrying `confidence: low` in the trailing block must **not** be marked
 success. Instead, route it to the suspect queue defined in `postcondition.py`
 (the suspect-queue entry point and its required payload fields), recording the
-conflicting KB entry ids or the `kb_miss: true` flag as the reason. Only
-`high` and `medium` results may be recorded as success.
+conflicting KB entry ids or the `kb_miss: true` flag as the reason. Only `high` and
+`medium` results may be recorded as success.
 
 The completion handler parses this block and stores it alongside the task record.
 Every `reusable_pattern` value is fed into the knowledge base ingestion job.

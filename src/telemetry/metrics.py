@@ -30,6 +30,7 @@ Every completed task appends exactly one JSON line to
         "judge": null,
         "score": 0.87
       },
+      "verification_score": 0.87,
       "verifier_score": 0.87,
       "schema_valid": true,
       "error_class": null
@@ -40,56 +41,4 @@ Timing is captured as two timestamps, ``started_at`` and ``finished_at``
 stored alongside for convenience.  ``duration_ms`` is recorded as the
 wall-clock duration of the task and is kept alongside ``latency_ms`` so the
 slow-success detector and the rollup share one authoritative value.  The
-timestamps are authoritative: if ``finished_at`` is missing (process killed
-mid-task) ``latency_ms`` / ``duration_ms`` are ``null`` rather than a
-fabricated zero.  ``tokens_in`` / ``tokens_out`` are the prompt and
-completion token totals across all attempts, and ``estimated_cost_usd`` is
-derived from those counts using the current rate table at write time -- it
-is an estimate, never recomputed on read.
-
-``retry_count`` counts retries *attempted* before the task reached a
-terminal state.  ``tool_calls_count`` counts tool invocations made across
-all attempts, ``cache_hit`` records whether the run was served from cache,
-and ``task_signature`` is a stable hash of the task's defining inputs so
-identical work can be aggregated by volume.  Any task with
-``retry_count > 0`` is also appended to the failure log even when its final
-``status`` is ``success``: these "soft failures" are written with
-``outcome_detail`` carrying the retry reason so a task that ultimately
-succeeded but needed retries never disappears from the failure view.
-
-## Metrics collector
-
-A second collector records per-task execution metrics for every run and
-persists them to ``data/metrics/timeseries.jsonl`` (one JSON object per
-line, append-only).  Each line carries:
-
-- ``duration_ms`` -- wall-clock duration of the execution,
-- ``tokens_in`` / ``tokens_out`` -- prompt and completion token
-
-## Latency / cost telemetry layer
-
-On top of the per-task records above, a latency/cost telemetry layer
-records, per task: ``duration_ms``, ``token_in``, ``token_out``,
-``tool_call_count``, and ``retry_count``.  These are the same values the
-per-task JSON lines carry, projected into the telemetry schema so the
-aggregation path never has to re-read ``logs/metrics.jsonl``.
-
-Aggregation runs into rolling windows of 1h, 24h, and 7d.  Each window is
-published as p50 / p95 / p99 for latency, plus totals for tokens and tool
-calls, so a consumer can ask "what does p95 latency look like right now"
-and "what did it look like over the week" from the same structure::
-
-    {
-      "window": "1h",
-      "window_start": "2024-05-17T09:00:00Z",
-      "task_count": 412,
-      "latency_ms": { "p50": 940, "p95": 4180, "p99": 9020 },
-      "tokens_in": 1284000,
-      "tokens_out": 341200,
-      "estimated_cost_usd": 17.44,
-      "tool_call_count": 2310,
-      "retry_count": 88
-    }
-
-Windows are recomputed on write and rolled forward on a fixed cadence;
-expired buckets are dropped rather than archived, so the 7d window is the
+timestamps are authoritative: if ``finished_at`` is missing (process
