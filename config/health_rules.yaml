@@ -40,6 +40,17 @@ __all__ = [
     "evaluate_stale_signals",
     "render_board",
     "main",
+    "ALERTS_PATH",
+    "WATCHLIST_PATH",
+    "DegradationRule",
+    "NON_FAILURE_RULES",
+    "LATENCY_DRIFT",
+    "RETRY_BLOAT",
+    "COST_SPIKE",
+    "NEAR_MISS_RATIO",
+    "emit_warning",
+    "add_to_watchlist",
+    "evaluate_degradations",
 ]
 
 
@@ -106,3 +117,29 @@ class Snapshot:
 # stops being reported, and a previously emitted note is withdrawn.
 STALE_SIGNAL_DAYS = 7
 STALE_SIGNAL_MESSAGE = (
+
+
+# --------------------------------------------------------------------------- #
+# Non-failure health rules (degradation, not error)
+# --------------------------------------------------------------------------- #
+# Four rules that fire on *degradation* rather than on failure: nothing here
+# means the run broke, it means the run is getting more expensive, slower, or
+# sloppier. Each one raises a `warning` severity event into data/alerts.jsonl
+# and appends the offending task_type to the watchlist that kb-harvest reads to
+# prioritise harvesting for that type.
+#
+#   1. latency_drift      p95 latency > 1.5x its 7-day rolling baseline for
+#                         3 consecutive hours
+#   2. retry_bloat        mean retry_count > 0.4, or any task_type > 1.0
+#   3. cost_spike         daily cost_usd > 2x the trailing 7-day mean
+#   4. near_miss_ratio    near-miss rate > 5% of tasks
+#
+# Unlike the board signals above these never set the exit code: a fleet can be
+# perfectly green and still be drifting.
+
+ALERTS_PATH = "data/alerts.jsonl"
+WATCHLIST_PATH = "data/watchlist.json"
+
+LATENCY_DRIFT_FACTOR = 1.5
+LATENCY_DRIFT_CONSECUTIVE_HOURS = 3
+RETRY_BLOAT_MEAN_MAX = 0.4
