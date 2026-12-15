@@ -93,5 +93,4 @@ pre_completion_self_check: |
     or 'none'
   - near_miss: what could have failed but did not
 
-  STANDING INSTRUCTIONS (ALWAYS IN FORCE):
-  - Do not report `success` on
+  STANDING INSTRUCTIONS (ALWAYS IN

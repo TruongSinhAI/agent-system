@@ -71,3 +71,89 @@ verification:
         must_run: true
         skip_allowed: false
         detected_conditions:
+knowledge_capture:
+  enabled: true
+  require_evidence: true
+  store:
+    location: knowledge_base
+    append_only: true
+    format: structured_entry_matching_entry_schema
+  entry_schema:
+    fields:
+      id: unique_stable_identifier_for_the_entry
+      trigger_pattern: machine_matchable_description_of_the_condition_that_recur
+      context: where_and_why_the_condition_arose_including_relevant_component_or_path
+      resolution: the_specific_change_that_was_verified_to_work
+      verified_on: date_or_commit_at_which_the_resolution_was_verified
+      source_task_id: identifier_of_the_task_record_that_produced_the_entry
+    required_fields:
+      - id
+      - trigger_pattern
+      - context
+      - resolution
+      - verified_on
+      - source_task_id
+    optional_fields:
+      - related_entry_ids
+      - superseded_by
+      - confidence
+    validation:
+      entry_must_validate_against_entry_schema: true
+      entry_must_reference_an_existing_source_task_id: true
+      verified_on_must_be_a_resolvable_date_or_commit: true
+      duplicate_trigger_pattern_requires_superseded_by_or_related_entry_ids: true
+      invalid_entry_status: rejected_not_silently_dropped
+  lookup_rule:
+    rule_id: kb_lookup_before_task_start
+    statement: before_a_task_is_started_the_knowledge_base_is_queried_for_matching_trigger_patterns_and_the_top_matches_are_injected_into_the_task_context
+    trigger: task_start
+    phase: before_any_work_is_performed
+    steps:
+      - collect_task_description_and_declared_scope
+      - query_knowledge_base_for_matching_trigger_patterns
+      - rank_matches_by_specificity_and_recency
+      - inject_top_matches_into_task_context
+      - record_injected_entry_ids_in_the_task_record
+    top_k: 5
+    record_injected_entries: true
+    injected_entry_ids_logged_in_task_record: true
+    no_matches_is_an_accepted_outcome: true
+    lookup_may_be_skipped: false
+    silent_skip_status: not_compliant
+  write_back_rule:
+    rule_id: kb_write_back_after_learning_event
+    statement: after_any_task_that_involved_an_error_a_retry_a_user_correction_or_a_non_obvious_fix_exactly_one_knowledge_base_entry_is_appended
+    trigger: task_completion
+    mandatory_when_any_of:
+      - an_error_or_failure_occurred_and_was_resolved
+      - a_retry_or_rework_loop_was_required
+      - a_user_correction_or_rejection_changed_the_approach
+      - a_non_obvious_fix_was_applied
+      - a_root_cause_was_found_that_is_not_immediately_apparent_from_the_code
+    entry_count_per_qualifying_task: 1
+    entry_must_be_appended: true
+    source_task_id_must_be_linked: true
+    resolution_must_be_verified_not_hypothesized: true
+    unverified_resolution_status: not_captured
+    write_back_may_be_skipped: false
+    silent_skip_status: not_compliant
+  reviewable_target:
+    metric: knowledge_base_entries_appended_per_week
+    minimum_entries_per_week: 10
+    measurement_window: rolling_7_days
+    measured_at: weekly_review
+    target_status: reviewable_expectation_not_a_hard_pass_gate
+    below_target_action: flag_for_review_and_record_reason
+  zero_entry_alert:
+    condition: knowledge_base_entries_appended_in_window == 0
+    window: rolling_7_days
+    status: alert
+    treated_as: alert_not_silent_default
+    silent_zero_entry_status: violation
+    required_response:
+      - raise_kb_zero_entry_alert
+      - record_reason_for_zero_entries
+      - state_whether_qualifying_tasks_existed_but_were_not_captured
+      - assign_follow_up_or_explicitly_accept
+    zero_entries_with_qualifying_tasks_status: violation
+    zero_entries_without_qualifying_tasks_status: alert_only
