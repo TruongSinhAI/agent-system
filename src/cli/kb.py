@@ -127,3 +127,21 @@ Operator knowledge-base group (SQLite/JSON backed):
         `--tags t1,t2` takes a comma-separated tag list, and
         `--source <task_id>` records the task the entry was distilled
         from (`--source human` for an operator-authored lesson
+
+`kb` subcommand group with four verbs (batch load, retrieval, promotion,
+census), wired to grow the store on its own:
+
+    python -m src.cli kb ingest <file> [--from-log N]
+        Batch-load results into `kb/base.jsonl`. `<file>` is a JSONL file
+        of result records; `--from-log N` instead reads the last `N` lines
+        of the run log. Records are deduped on their signature before
+        append, so re-running ingest over the same window is a no-op and
+        the index never accumulates duplicates.
+
+        `kb ingest --from-log` is wired to run automatically at the end of
+        each daily batch, so the KB grows without manual effort.
+
+    python -m src.cli kb query "<text>" [--top-k 5]
+        Semantic retrieval over the store. Prints one line per hit with
+        its `id`, `resolution`, and `confidence`, best match first, capped
+        at `--top

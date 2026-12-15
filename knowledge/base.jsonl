@@ -88,4 +88,4 @@ entry with an incrementing `seen_count` field instead of writing duplicates.
 
 The empty base is now bootstrapped by an automatic
 
-Bootstrap the empty knowledge base with an auto-populating write-back loop: after every task completion, append a structured record {task_id, timestamp, task_type, input_signature, tool_sequence, duration_ms, output_hash, token_cost} to knowledge/base.jsonl, and after every 25 tasks run a distillation pass that writes generalized heuristics to knowledge/patterns
+Bootstrap the empty knowledge base with a typed schema and an auto-ingest pipeline. Each entry: {"id", "ts", "task_type", "trigger" (success|near_miss|failure|user_correction), "query", "resolution", "tags", "confidence", "hit_count"}. Seed it with the first 200 completed tasks from today's 1263 runs, clustering them by task_type so recurring patterns become retrievable. Add a dedupe step (embedding cosine similarity > 0.92 merges into existing entry and increments hit_count) so the KB stays compact rather than noisy.

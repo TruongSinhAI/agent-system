@@ -133,13 +133,4 @@ tripped condition to ``metrics/soft_failures.jsonl``.  The four conditions are:
     WALL_CLOCK     wall_clock exceeds the p95 of its ``task_type``.
     OUTPUT_CHECK   the returned output failed the cheap schema/length sanity
                    check (missing required keys, wrong type, or length outside
-                   the per-``task_signature`` bounds).
-    EMPTY_PAYLOAD  a tool call in the run returned an empty or zero-result
-                   payload (``[]`` / ``{}`` / ``result_count == 0``) that the
-                   run treated as a success.
-
-Each record is tagged ``"type": "soft_failure"`` and lists every condition that
-tripped, so a single run that retried *and* returned an empty payload produces
-one record with two conditions rather than two records:
-
-    {"ts": "...", "type":
+                   the per-``task

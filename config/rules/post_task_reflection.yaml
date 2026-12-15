@@ -10,6 +10,13 @@ On completion of every task, evaluate the following conditions. If **any** is tr
 
 The reflection record must tag the anomaly (which of the three conditions fired, plus measured `duration_ms`, `p95` for the signature, and `retry_count`) and be queued for KB promotion.
 
+## Mandatory post-task rule (near-miss and high-volume types)
+
+After any task classified as `near_miss`, or any task whose `task_type` has run more than `20` times, the agent must emit a one-line `resolution` and call `kb ingest` with the trigger set accordingly (`near_miss` or `high_volume`).
+
+- The `resolution` must name a concrete reusable step, not restate the task.
+- Cap ingestion at one entry per `task_type` per day to prevent write amplification; further qualifying tasks on the same day are folded into the existing entry rather than ingested again.
+
 ## Weekly job
 
 - **Promote:** signatures observed `>= 5` times are promoted into a curated `playbook` entry.
