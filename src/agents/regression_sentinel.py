@@ -1,15 +1,20 @@
 ```yaml
 # Background agent: RegressionSentinel
-# Purpose: continuously guard against behavioral regressions by re-executing a
-# golden set of canonical tasks in a sandbox and comparing normalized output
-# fingerprints against stored expectations.
+# Purpose: nightly guard against behavioral regressions by re-executing a
+# fixed golden set of 20-40 representative historical tasks against the current
+# build in a sandbox, then diffing normalized output, duration, tool-call counts,
+# and cost against a stored, git-SHA-tagged baseline. Drift is reported as a
+# `sysctl regression --report` table and alerted on when any task exceeds the
+# configurable regression thresholds.
 
 background_agents:
   RegressionSentinel:
     description: >
-      Scheduled sentinel that re-runs a curated golden set of canonical tasks,
-      fingerprints their outputs, and opens `regression` records on drift.
-      Emits a `sentinel_score` metric (percentage of golden tasks passing).
+      Nightly sentinel that re-runs a fixed golden set of representative
+      historical tasks against the current build, fingerprints their outputs,
+      and diffs output, duration, tool-call counts, and cost against the stored
+      baseline. Emits a `sentinel_score` metric (percentage of golden tasks
+      passing) and opens `regression` records on drift.
 
     enabled: true
     kind: background
@@ -21,13 +26,15 @@ background_agents:
 
     schedule:
       type: cron
-      cron: "0 * * * *"       # default: hourly, on the hour
+      cron: "0 3 * * *"       # nightly, off-peak
       timezone: UTC
       jitter: 120s            # spread load across instances
       catch_up: false         # skip missed runs rather than stampede
       pause_on_failure_threshold: 3   # consecutive failed sweeps pause the agent
 
     runtime:
+      target: current_build
+      build_ref: "{{ run.git_sha }}"
       sandbox:
         enabled: true
         image: "registry.internal/agent-sandbox:latest"
@@ -45,8 +52,8 @@ background_agents:
       store: golden_set/
       index: golden_set/index.jsonl
       target_size:
-        min: 25
-        max: 50
+        min: 20
+        max: 40
       selection:
         # Seeded from historical high-confidence completions.
         confidence_gte: 0.95
@@ -60,7 +67,7 @@ background_agents:
         mode: additive           # never silently shrink the set
         cadence: weekly
         promote_on:
-          consecutive_passes: 30   # ~30 hourly sweeps clean
+          consecutive_passes: 30   # ~30 nightly sweeps clean
           confidence_gte: 0.99
         retire_on:
           consecutive_failures: 10
@@ -73,6 +80,25 @@ background_agents:
           tags: [string]
           added_at: timestamp
           added_from: "historical:<completion_id>"
+
+    baseline:
+      store: data/regression/baseline.json
+      format: json
+      tag_with_git_sha: true
+      git_sha_source: current_build_commit
+      tag_format: "{{ run.git_sha }}"
+      include:
+        - output_fingerprint
+        - output_schema
+        - duration_p50
+        - duration_p95
+        - duration_p99
+        - tool_call_count
+        - cost_usd
+      write_on: [promotion, scheduled_refresh]
+      retain_history: 20        # tagged snapshots kept per golden entry
+      commit_if_changed: true
+      commit_message: "chore(regression): update baseline for {{ run.git_sha }}"
 
     fingerprinting:
       algorithm: sha256
@@ -89,115 +115,4 @@ background_agents:
         strip_ids:
           patterns:
             - '\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'
-            - '\b(?:id|uuid|trace_id|request_id|run_id|job_id)["'\'':= ]+[A-Za-z0-9_-]{6,}\b'
-            - '\b[0-9a-f]{32,64}\b'
-            - '\b(?:[a-z]{2,10}[-_]?)[0-9a-f]{16,}\b'
-          replacement: "<ID>"
-        strip_paths:
-          - "/var/folders/**"
-          - "/tmp/**"
-          - "**/node_modules/**"
-        redact_secrets: true
-        sort_keys: true               # for structured/JSON output
-        canonical_json: true
-      ignore_fields: []
-      tolerance:
-        exact: true                   # any drift after normalization is drift
-        semantic_diff:
-          enabled: true
-          mode: advisory              # annotates regressions, does not suppress them
-
-    execution:
-      matrix:
-        repeats: 1                    # repeat runs to detect flakiness
-        flaky_threshold: 2            # differing fingerprints across repeats
-      parallelism: 4
-      order: deterministic            # sorted by golden entry id
-      abort_on:
-        sandbox_error: none           # record as `error`, keep sweeping
-      fail_fast: false
-
-    drift_detection:
-      on_fingerprint_drift:
-        action: open_record
-        record_type: regression
-        severity:
-          default: high
-          escalate_if:
-            - affected_ratio_gte: 0.25      # >=25% of golden set drifting
-            - golden_task_tags_contains: [critical, money, auth]
-        include:
-          diff: true
-          diff_format: unified
-          diff_context_lines: 3
-          max_diff_bytes: 256KiB
-          store_expected_output: true
-          store_actual_output: true
-          store_fingerprints: [expected, actual]
-          store_sandbox_logs: true
-          store_trace_id: true
-        dedupe:
-          key: "regression:{{ golden_entry.id }}:{{ actual_fingerprint }}"
-          window: 24h
-          reopen_existing: true
-          comment_on_recurrence: true
-        notify:
-          channels: [dashboard, #regressions]
-          page_if:
-            severity: critical
-      on_sandbox_error:
-        action: open_record
-        record_type: sentinel_error
-        severity: medium
-
-    records:
-      regression:
-        schema:
-          type: regression
-          fields:
-            - id
-            - detected_at
-            - schedule_run_id
-            - golden_entry_id
-            - expected_fingerprint
-            - actual_fingerprint
-            - diff
-            - expected_output_ref
-            - actual_output_ref
-            - sandbox_ref
-            - severity
-            - status            # open | triaged | resolved | wontfix
-            - owner
-          required: [id, detected_at, golden_entry_id, expected_fingerprint, actual_fingerprint, diff, severity, status]
-        retention: 180d
-        auto_resolve_on: fingerprint_match_resumed   # closes after N clean sweeps
-        auto_resolve_after_clean_sweeps: 3
-
-    metrics:
-      emit:
-        - name: sentinel_score
-          type: gauge
-          unit: percent
-          value: "passed_golden_tasks / total_golden_tasks * 100"
-          description: >
-            Percentage of golden tasks whose normalized output fingerprint
-            matches the stored expectation for this sweep.
-          labels:
-            - run_id
-            - schedule           # hourly
-            - sandbox_image
-            - agent_version
-          emit_every_sweep: true
-          emit_to: dashboard
-          dashboard:
-            panel: "Regression Sentinel"
-            widget: time_series
-            thresholds:
-              healthy_gte: 98
-              warning_gte: 90
-              critical_lt: 90
-            alert_if_below: 98
-            annotate_with: [open_regressions, golden_set_size]
-
-        - name: sentinel_golden_total
-         
+            - '\b(?:

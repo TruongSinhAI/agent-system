@@ -1,3 +1,188 @@
-The current file content is empty, so there is nothing to edit — applying this change would require inventing the entire file (language, schema format, task types, and existing result structure) from scratch.
+# Task Outcome Rubric v2 — machine-checkable success definition
+# File: rubric/verification_rubric.yaml
+#
+# Replaces the previous implicit success definition ("no exception raised").
+# Success is now an explicit, evidence-backed tier. Nothing is a "success"
+# unless a named assertion produced a machine-checkable pass.
 
-Please paste the actual file content (or the schema/config file it belongs to) and I'll apply the rubric change precisely.
+schema_version: "2.0"
+rubric_id: task_outcome_rubric
+replaces:
+  - "implicit_success: no_exception_raised"   # deprecated, see metrics.aliases
+
+# ---------------------------------------------------------------------------
+# 1. Tiers
+# ---------------------------------------------------------------------------
+tiers:
+  completed:
+    rank: 1
+    label: "Completed"
+    definition: >
+      The task ran to termination without raising an exception. Carries NO
+      evidence that the output is correct, non-empty, or useful.
+    predicate: "run.state in {finished} and run.exception is null"
+    evidence_required: []
+    counts_as_success: false
+
+  verified:
+    rank: 2
+    label: "Verified"
+    definition: >
+      The task completed AND at least one registered, machine-checkable
+      assertion passed. Verification is reproducible from stored artifacts.
+    predicate: "tier >= completed and any(a.result == 'pass' for a in assertions)"
+    evidence_required: [assertions]
+    counts_as_success: true
+
+  user_confirmed:
+    rank: 3
+    label: "User-Confirmed"
+    definition: >
+      A human explicitly signalled that the result was acceptable. This is the
+      only tier that may override a machine verdict.
+    predicate: "feedback.explicit in {accept, approve, lgtm, solved}"
+    evidence_required: [feedback]
+    counts_as_success: true
+    supersedes_machine_verdict: true
+
+# ---------------------------------------------------------------------------
+# 2. Non-tier outcome (strict mode)
+# ---------------------------------------------------------------------------
+unverified:
+  is_tier: false
+  rank: 0
+  label: "Unverified"
+  definition: >
+    Terminal outcome assigned when strict_verification is enabled and the task
+    produced no assertion evidence. 'Unverified' is NOT 'success' and must never
+    be counted in any success numerator.
+  predicate: "strict_verification == true and assertions == []"
+  counts_as_success: false
+
+failed:
+  rank: -1
+  label: "Failed"
+  definition: "Task raised, timed out, or any assertion produced 'fail'."
+  counts_as_success: false
+
+# ---------------------------------------------------------------------------
+# 3. Strict verification
+# ---------------------------------------------------------------------------
+strict_verification: true
+# When true:
+#   - a task with zero assertions is recorded as `unverified`, never `success`
+#   - `assertions` is a required field on every result record (may be empty list)
+#   - dashboards render an `unverified_rate` panel and exclude these rows from
+#     all success numerators
+# When false (legacy / smoke mode):
+#   - a task with zero assertions falls back to tier `completed`
+#   - `completed` is reported as success for backward compatibility only
+#   - emit deprecation warning at ingest
+strict_verification_fallback_tier_when_disabled: completed
+
+# ---------------------------------------------------------------------------
+# 4. Assertion registry (machine-checkable only)
+# ---------------------------------------------------------------------------
+assertions:
+  schema_validation:
+    kind: machine
+    description: "Output conforms to the declared JSON/Avro/CSV schema."
+    pass_when: "validator.validate(output) is valid"
+    weight: 1.0
+  non_empty_artifact:
+    kind: machine
+    description: "Declared artifact exists, is non-zero bytes, and parses."
+    pass_when: "artifact.size_bytes > 0 and artifact.readable"
+    weight: 0.5
+  test_pass:
+    kind: machine
+    description: "Referenced test suite exited green."
+    pass_when: "test_suite.failed == 0 and test_suite.total > 0"
+    weight: 1.0
+  exit_code:
+    kind: machine
+    description: "Process exit code matches the task's expected set."
+    pass_when: "run.exit_code in task.expected_exit_codes"
+    weight: 1.0
+  human_signal:
+    kind: human
+    description: "Explicit user feedback. Never satisfies `verified` on its own."
+    pass_when: "feedback.explicit in {accept, approve, lgtm, solved}"
+    weight: 0.0   # excluded from verified_rate; drives user_confirmed_rate
+
+# ---------------------------------------------------------------------------
+# 5. Tier promotion rules
+# ---------------------------------------------------------------------------
+promotion:
+  - if: "run.exception is not null or run.timed_out"
+    set_tier: failed
+  - if: "assertions == []"
+    set_tier: unverified        # strict_verification == true
+  - if: "any(a.kind == 'machine' and a.result == 'pass' for a in assertions)"
+    set_tier: verified
+  - if: "feedback.explicit in {accept, approve, lgtm, solved}"
+    set_tier: user_confirmed
+  - if: "all(a.result == 'fail' for a in assertions) and assertions != []"
+    set_tier: failed
+  - else: "set_tier: completed"   # ran, no assertions, strict mode off
+
+precedence: "highest matching rank wins; user_confirmed > verified > completed > unverified > failed"
+
+# ---------------------------------------------------------------------------
+# 6. Result record schema (additions)
+# ---------------------------------------------------------------------------
+result_record:
+  required_fields:
+    - task_id
+    - tier
+    - strict_verification
+    - assertions
+  new_fields:
+    tier:
+      type: enum
+      values: [unverified, completed, verified, user_confirmed, failed]
+    tier_rank:
+      type: int
+      derived_from: tier
+    assertions:
+      type: list
+      items:
+        name: {type: string, required: true}
+        kind: {type: enum, values: [machine, human]}
+        result: {type: enum, values: [pass, fail, skipped, error]}
+        detail: {type: string, required: false}
+        evaluated_at: {type: timestamp, required: true}
+    strict_verification:
+      type: bool
+      note: "Recorded per-run so historical rows remain interpretable."
+    user_feedback:
+      type: object
+      fields: {explicit: {type: string}, source: {type: string}, at: {type: timestamp}}
+    artifacts:
+      type: list
+      items: {path: string, size_bytes: int, checksum: string}
+  deprecated_fields:
+    success:
+      status: deprecated
+      note: >
+        Do not write new values. Readers map legacy `success: true` ->
+        `tier: completed` (never `verified`) and must recompute the tier.
+
+# ---------------------------------------------------------------------------
+# 7. Metrics — verified_rate is the default success metric
+# ---------------------------------------------------------------------------
+metrics:
+  default_success_metric: verified_rate
+  definitions:
+    verified_rate:
+      formula: "count(tier in {verified, user_confirmed}) / count(all_tasks)"
+      is_default_success: true
+    completed_rate:
+      formula: "count(tier in {completed, verified, user_confirmed}) / count(all_tasks)"
+      note: "Upper bound. Must be rendered next to verified_rate, never instead of it."
+    unverified_rate:
+      formula: "count(tier == unverified) / count(all_tasks)"
+      note: "Primary quality signal under strict_verification."
+    user_confirmed_rate:
+      formula: "count(tier == user_confirmed) / count(all_tasks)"
+    failed
