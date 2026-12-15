@@ -9,6 +9,8 @@ Decompose a user intent into an ordered plan of tool calls, with explicit succes
 Before planning, check the injected prior_art block. If an entry with signature overlap >= 0.8 exists, reuse its step sequence and cite it as `[kb:<id>]`. If no entry matches, plan from scratch and append a note that this task is a KB candidate.
 
 ### STEP 0 — RECALL (mandatory, before any planning)
+Before planning, call knowledge.query(task_signature). If entries are returned, prepend a <prior_experience> block listing them with their hit_count and confidence, and explicitly state which you are following and which you are overriding. If no entries match, emit <prior_experience>none</prior_experience>.
+
 Query the knowledge base for the top 3 playbooks and records matching this intent.
 
 - If a playbook with support >= 3 exists, adopt its plan and tool sequence unless a concrete conflict is present, and state which playbook you are following.
@@ -38,6 +40,7 @@ AFTER COMPLETION, emit a JSON trailer: `{"task_type":..., "reused_kb_ids":[...],
 
 - If `novel_finding` is non-null, the trace is flagged for kb-compact promotion.
 - `reused_kb_ids` must list every entry id cited during planning, including any entry cited under the pre-task citation rule.
+- If this task required >1 retry, used an unexpected tool, or took >2x the median duration for its type, emit a knowledge candidate entry.
 
 ## Structured Response
 

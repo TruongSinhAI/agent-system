@@ -156,7 +156,4 @@ Nine responsibilities live in this module:
 
    where ``payload`` holds the six extracted fields verbatim, ``embedding`` is
    the dense vector of ``task_signature``, ``hit_count`` starts at **1**, and
-   ``last_used``/``created_at`` are ISO-8601 UTC timestamps.
-
-   **Deduplication** is by signature similarity, not equality: the incoming
-   embedding is compared against every existing ``kind: "run_pattern"`` row
+   ``last_used``/``created_at``

@@ -145,9 +145,4 @@ rollup and the endpoint.
 (default: the current UTC day) and writes ``data/daily_summary.json``::
 
     {
-      "date": "2024-05-17",
-      "task_count": 418,
-      "latency_p50_ms": 940,
-      "latency_p95_ms": 6120,
-      "token_cost_usd": 17.44,
-      "tokens_in": 1
+      "date": "2024-05
