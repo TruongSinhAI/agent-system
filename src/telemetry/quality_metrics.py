@@ -36,6 +36,20 @@ Those records are appended to `data/telemetry/quality.jsonl`, and a 7-day
 rolling baseline is computed per task_type. Any task whose latency or cost
 exceeds 2x its baseline is flagged `degraded` even when it succeeds.
 
+Non-binary quality metrics (added): the telemetry pipeline now carries a
+per-task quality record that goes beyond the binary success flag:
+  * latency_p50 / latency_p95   -- per-task attempt latency percentiles (ms)
+  * token_cost                  -- tokens consumed (prompt + completion)
+  * retry_count                 -- attempts before the task settled
+  * tool_call_count             -- tool calls issued by the task
+  * near_miss (bool)            -- task succeeded but required >=1 retry,
+                                   >=2x the task_type median latency, or
+                                   exceeded its cost budget
+These records are appended to `metrics/quality_daily.jsonl` (append-only, one
+JSON object per line) and are surfaced by the `dashboard:quality` widget, which
+renders a 7-day sparkline of the near-miss rate and of p95 latency alongside the
+existing success-rate gauge.
+
 Quality dashboard signals (added): because the headline success rate is
 saturated at 100%, four non-binary signals are tracked per task and surfaced
 through the `status --quality` widget:
@@ -97,6 +111,7 @@ CLI:
     python task_runner_metrics.py widget latency-trend [--window 7d] [--json]
     python task_runner_metrics.py widget cost-per-task [--window 7d] [--json]
     python task_runner_metrics.py widget silent-regression [--window 7d] [--json]
+    python task_runner_metrics.py widget dashboard:quality [--window 7d] [--json]
     python task_runner_metrics.py quality baseline [--days 7] [--json]
     python task_runner_metrics.py status --quality [--days 7] [--json]
     python task_runner_metrics.py demo            # synthetic run for smoke testing
@@ -104,5 +119,7 @@ CLI:
 Alerts (logged at WARN):
     * p95 duration up >25% week-over-week
     * soft-failure rate >5
+    * near-miss rate >20% over the 7-day window
     * silent regression: retry_count or human_edit_distance rising while the
       success rate remains at 100%
+"""

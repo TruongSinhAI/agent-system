@@ -88,6 +88,40 @@ deduplicated against existing KB entries by intent hash.
 Wired into the scheduler as:
 
     scheduler.add_job(distill_successes, 'cron', hour=2)
+
+Nightly candidate distillation (task-type signatures)
+-----------------------------------------------------
+
+`distill_candidates()` is the second nightly job. It reads the day's task
+traces (1344 traces on a typical day), groups them by task-type signature —
+the ordered tool sequence plus a hash of the input schema — and, for every
+cluster with >= 5 occurrences, emits a candidate knowledge entry:
+
+    {
+      "id":                    str (uuid4),
+      "signature":             str,   # tool sequence + input schema hash
+      "winning_tool_sequence": list[str],
+      "avg_latency":           float,
+      "token_cost":            float,
+      "params":                dict,
+      "sample_trace_id":       str,
+      "occurrences":           int,
+      "confidence":            float,
+      "promoted":              false,
+      "created_at":            str (ISO-8601 UTC)
+    }
+
+Candidates land in `knowledge/candidates.jsonl` and stay unpromoted until an
+operator promotes them.
+
+Wired into the scheduler as:
+
+    scheduler.add_job(distill_candidates, 'cron', hour=3)
+
+Exposed on the CLI as:
+
+    kb distill --since 24h
+    kb promote --id <uuid>
 """
 
 import atexit
@@ -103,7 +137,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -116,97 +150,4 @@ log = logging.getLogger("success_distiller")
 KB_PATH = Path(os.environ.get("SUCCESS_DISTILLER_KB_PATH", "knowledge_base/entries.jsonl"))
 EMBEDDING_DIM = int(os.environ.get("SUCCESS_DISTILLER_EMBED_DIM", "256"))
 SIMILARITY_THRESHOLD = float(os.environ.get("SUCCESS_DISTILLER_SIM_THRESHOLD", "0.92"))
-BASE_CONFIDENCE = float(os.environ.get("SUCCESS_DISTILLER_BASE_CONFIDENCE", "0.55"))
-CONFIDENCE_CEILING = float(os.environ.get("SUCCESS_DISTILLER_CONFIDENCE_CEILING", "0.99"))
-CONFIDENCE_STEP = float(os.environ.get("SUCCESS_DISTILLER_CONFIDENCE_STEP", "0.03"))
-
-# Nightly batch distillation knobs.
-NIGHTLY_CLUSTER_THRESHOLD = float(os.environ.get("SUCCESS_DISTILLER_NIGHTLY_SIM_THRESHOLD", "0.85"))
-NIGHTLY_MAX_ENTRIES = int(os.environ.get("SUCCESS_DISTILLER_NIGHTLY_MAX_ENTRIES", "20"))
-NIGHTLY_CRON_HOUR = int(os.environ.get("SUCCESS_DISTILLER_NIGHTLY_CRON_HOUR", "2"))
-TRACES_DIR = Path(os.environ.get("SUCCESS_DISTILLER_TRACES_DIR", "traces"))
-
-# Success-trace distiller knobs.
-TASK_LOG_PATH = Path(os.environ.get("SUCCESS_DISTILLER_TASK_LOG", "traces/tasks.jsonl"))
-BACKFILL_DAY_TASKS = int(os.environ.get("SUCCESS_DISTILLER_BACKFILL_TASKS", "1098"))
-DISTILLER_SCHEMA_VERSION = 1
-
-SCHEMA_VERSION = 2
-
-# --------------------------------------------------------------------------- #
-# Small helpers
-# --------------------------------------------------------------------------- #
-
-_WS_RE = re.compile(r"\s+")
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-
-
-def _stable_hash(*parts: Any) -> str:
-    h = hashlib.sha256()
-    for part in parts:
-        h.update(str(part).encode("utf-8"))
-        h.update(b"\x00")
-    return h.hexdigest()
-
-
-def _normalize(text: str) -> str:
-    return _WS_RE.sub(" ", (text or "").strip().lower())
-
-
-def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    dot = 0.0
-    na = 0.0
-    nb = 0.0
-    for x, y in zip(a, b):
-        dot += x * y
-        na += x * x
-        nb += y * y
-    if na <= 0.0 or nb <= 0.0:
-        return 0.0
-    return dot / (math.sqrt(na) * math.sqrt(nb))
-
-
-def _embed(text: str, dim: int = EMBEDDING_DIM) -> List[float]:
-    """Deterministic stand-in embedding.
-
-    A real deployment swaps this for the model-backed embedder; the contract is
-    only that similar text yields high cosine similarity.
-    """
-    vec = [0.0] * dim
-    tokens = _normalize(text).split(" ")
-    for tok in tokens:
-        idx = int(_stable_hash(tok) [:8], 16) % dim
-        vec[idx] += 1.0
-    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
-    return [v / norm for v in vec]
-
-
-def _atomic_write_jsonl(path: Path, lines: Iterable[str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".entries-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            for line in lines:
-                fh.write(line.rstrip("\n") + "\n")
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-
-
-# --------------------------------------------------------------------------- #
-# Knowledge base access
-# --------------------------------------------------------------------------- #
-
-def _read_kb(path: Path = KB_PATH) -> List[Dict[str, Any]]:
-    if not path.exists():
-        return []
-    entries:
+BASE_CONFIDENCE = float(os.environ.get("SUCCESS_DISTILLER_BASE_CONFIDENCE", "0.55

@@ -1,0 +1,5 @@
+## Relevant prior solutions
+{{#each knowledge.top_k}}
+- [{{signature}}] {{summary}} (used {{uses}}x, success {{success_rate}})
+{{/each}}
+If a matching signature exists, reuse its tool sequence and only deviate with an explicit reason.
