@@ -2,69 +2,89 @@
 
 ## 1. Purpose
 
-The knowledge base starts empty. This document defines the auto-captured success-pattern store that seeds it: the top-level `patterns` collection it maintains, the normalized record written on every completed task, the `promote` rule that converts a pattern into a named, reusable entry, the bootstrap seed that guarantees the store is never empty, and the CLI surface used to seed and refresh it.
+The knowledge base starts empty. This document defines the seeded schema that bootstraps it, the auto-captured success-pattern store that keeps it growing, the clustering rule that collapses raw task records into starter entries, the build step that regenerates the file from the task log, the mandatory retrieval pre-flight that injects matching entries into the system prompt, and the CLI surface used to seed, rebuild, and refresh it.
 
 ## 2. Auto-seed trigger
 
-The knowledge base is initialized with an auto-captured success-pattern store: a top-level `patterns` collection.
+The knowledge base is initialized with a seeded schema and a top-level `patterns` collection.
 
 - Counter: `tasks_completed_since_last_seed`
 - Trigger condition: every completed task appends immediately (no batching threshold)
 - On append: counter increments, the normalized record is written into `patterns`, and the store is flushed
 - Buffer is persisted to `.kb/buffer.jsonl` so a crash mid-batch does not lose records
 
-## 3. Patterns collection
+## 3. Seeded schema
 
 `knowledge/base.json` holds a top-level `patterns` collection. Each entry is a single JSON object:
 
 ```json
 {
   "id": "string — stable identifier for the pattern",
-  "task_signature": "string — normalized task type + outcome signature",
-  "tool_sequence": ["ordered tool names invoked"],
-  "params_hash": "string — hash of the normalized parameters",
-  "avg_duration_ms": 0,
-  "success_count": 0,
-  "last_seen": "ISO-8601 timestamp of the most recent matching task",
-  "tags": ["string — labels attached to the pattern"]
+  "pattern_signature": "string — cluster key derived from task_type + tool_call_signature",
+  "task_type": "string — normalized task type for the cluster",
+  "winning_approach": "string — the tool chain / approach that succeeded most often",
+  "params_that_worked": "object — normalized parameters observed in successful runs",
+  "avg_latency_ms": 0,
+  "hit_count": 0,
+  "last_used": "ISO-8601 timestamp of the most recent matching task",
+  "confidence": 0.0
 }
 ```
 
 - `id` identifies the pattern across appends and promotions.
-- `task_signature` is the normalized task type combined with the outcome signature.
-- `tool_sequence` is the ordered list of tools invoked.
-- `params_hash` fingerprints the normalized parameters so equivalent invocations compare.
-- `avg_duration_ms` is the running mean duration across matching tasks.
-- `success_count` counts only successful observations.
-- `last_seen` is refreshed on every matching append.
-- `tags` carries labels used when a pattern is promoted.
+- `pattern_signature` is the cluster key: normalized `task_type` combined with the normalized `tool_call_signature`.
+- `task_type` is the normalized task type for the cluster.
+- `winning_approach` records the tool chain that succeeded most often within the cluster.
+- `params_that_worked` carries the normalized parameters seen in successful runs.
+- `avg_latency_ms` is the running mean latency across matching tasks.
+- `hit_count` counts only successful observations.
+- `last_used` is refreshed on every matching append.
+- `confidence` is the cluster's success-weighted score, used for retrieval ranking.
 
 ## 4. Normalized record on every completed task
 
 After every task completion, the runner writes one normalized record into `patterns`, capturing task type + tool chain + outcome:
 
-- Task type is normalized and folded into `task_signature`.
-- The tool chain is written in invocation order as `tool_sequence`.
-- The outcome (success or failure) decides whether `success_count` increments; a failed run still updates `last_seen` and `avg_duration_ms` but does not count toward promotion.
-- Matching is done on `task_signature` + `tool_sequence` + `params_hash`; a match updates the existing entry in place, a miss creates a new one.
+- Task type is normalized and folded into `pattern_signature`.
+- The tool chain is written in invocation order and used to derive `tool_call_signature`.
+- The outcome (success or failure) decides whether `hit_count` increments and whether `confidence` rises; a failed run still updates `last_used` and `avg_latency_ms` but does not count toward promotion.
+- Matching is done on `pattern_signature`; a match updates the existing entry in place, a miss creates a new one.
 
-## 5. Promote rule
+## 5. Clustering and promote rule
 
 Immediately after each append, the promote rule runs over `patterns`:
 
-- A pattern is converted into a named, reusable entry once it has been observed successfully `>= 5` times.
-- Promotion writes a named entry carrying the pattern's `tags`, `tool_sequence`, `avg_duration_ms`, and `task_signature`, and marks the source pattern as promoted.
-- Patterns below `success_count = 5` remain raw captured patterns until they reach the threshold.
+- Task records are clustered by `task_type` + `tool_call_signature`; one entry is stored per cluster.
+- A cluster is converted into a named, reusable entry once it has been observed successfully `>= 5` times.
+- Promotion writes a named entry carrying `pattern_signature`, `task_type`, `winning_approach`, `params_that_worked`, `avg_latency_ms`, and `confidence`, and marks the source cluster as promoted.
+- Clusters below `hit_count = 5` remain raw captured patterns until they reach the threshold.
 
 ## 6. Bootstrap seed
 
 The store is seeded once at bootstrap so it is never empty again:
 
-- Source: today's `777` completed tasks.
-- Write each task as a normalized record into `patterns`, then run the promote rule over that batch and write the first `20` named entries into `knowledge/base.json`.
-- Subsequent appends and promote passes extend the store beyond those 20 entries.
+- Source: today's `1167` successful tasks.
+- Cluster those task records by `task_type` + `tool_call_signature`.
+- Store one entry per cluster, written with the seeded schema in section 3, and write the first `20`–`50` starter entries into `knowledge/base.json`.
+- Subsequent appends and promote passes extend the store beyond those starter entries.
 
-## 7. CLI
+## 7. Build step
+
+`scripts/seed_kb.py` regenerates `knowledge/base.json` from the task log so the seed is reproducible:
+
+- Reads the JSONL task log, filters to successful tasks, clusters by `task_type` + `tool_call_signature`, and emits one entry per cluster using the seeded schema.
+- Deterministic: the same log produces the same file, so the seed can be rebuilt at any time.
+- Wired into the build as a step that runs before the knowledge base is consumed.
+
+## 8. Retrieval pre-flight
+
+Retrieval is a mandatory pre-flight step before execution:
+
+- The runner queries `patterns` for the current task and injects the top-3 matching entries into the system prompt before execution.
+- Ranking uses `pattern_signature` match first, then `confidence`, then `last_used`.
+- No task executes without this pre-flight; an empty result set is injected as an explicit "no matching pattern" marker rather than skipping the step.
+
+## 9. CLI
 
 ```
 kb seed --from-log logs/tasks.jsonl --min-count 5
@@ -73,6 +93,12 @@ kb seed --from-log logs/tasks.jsonl --min-count 5
 Flags:
 
 - `--from-log <path>` — JSONL task log to read (default `logs/tasks.jsonl`)
-- `--min-count <n>` — only patterns observed successfully at least `n` times are promoted to named entries (default `5`)
+- `--min-count <n>` — only clusters observed successfully at least `n` times are promoted to named entries (default `5`)
 - `--out <path>` — destination knowledge base (default `knowledge/base.json`)
 - `--limit <n>` — cap on entries written (default: unlimited)
+
+```
+python scripts/seed_kb.py --from-log logs/tasks.jsonl --out knowledge/base.json
+```
+
+Rebuilds the seeded knowledge base from the task log; deterministic and safe to re-run.

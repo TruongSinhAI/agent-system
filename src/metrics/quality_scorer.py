@@ -133,9 +133,28 @@ quality = w1 * output_validated
 
 | Term | Range | Definition |
 | --- | --- | --- |
-| `output_validated` | 0–1 | 1.0 if the artifact is non-empty, schema-valid, and free of |
-|  |  | truncation markers; otherwise the fraction of those three checks that pass |
-| `latency_percentile_score` | 0–1 | `1 - percentile_rank(latency_ms)` within the 30-day |
-|  |  | distribution for the same `task_type`; 0.5 when the distribution is empty |
+| `output_validated` | 0–1 | 1.0 if the artifact is non-empty, schema-valid, and free of truncation markers; otherwise the fraction of those three checks that pass |
+| `latency_percentile_score` | 0–1 | `1 - percentile_rank(latency_ms)` within the 30-day distribution for the same `task_type`; 0.5 when the distribution is empty |
 | `normalized_token_cost` | 0–1 | `min(1, tokens_consumed / token_budget)` for the task class |
-| `user_acceptance` | 0–
+| `user_acceptance` | 0–1 | 1.0 when a human reviewer accepted the artifact without edit, 0.0 when rejected, 0.5 when no review was recorded |
+
+Weights are `w1 = 0.35`, `w2 = 0.25`, `w3 = 0.20`, `w4 = 0.20`. The score is clamped to `[0, 1]` and
+rounded to four decimals. Like the sub-scores, it is never part of the gate.
+
+## 4. Quality dimension alongside the binary success flag
+
+The binary flag answers "did it finish?". It does not answer "was finishing it cheap, fast, and
+without rework?". This section adds that second dimension as a first-class, persisted metric.
+
+### 4.1 Formula
+
+```
+score(task) = 0.4 * outcome
+            + 0.2 * retries_avoided
+            + 0.2 * (1 - normalized_latency)
+            + 0.2 * kb_reuse_bonus
+```
+
+| Term | Range | Definition |
+| --- | --- | --- |
+| `outcome` | 0–1 | 1.0 on `success`,
