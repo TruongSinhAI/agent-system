@@ -60,30 +60,32 @@ pre_completion_self_check: |
     environment — empty string only if truly none remain
   - most_likely_wrong: the single most likely way this solution is wrong
 
-  NEAR-MISS FLAG (MANDATORY ON EVERY TASK):
-  Set `near_miss: true` whenever the agent retried an approach, worked around an error, or
-  resolved ambiguity by guessing. Set `near_miss: false` only when none of those occurred.
+  LATENT-FAILURE DISCLOSURE (MANDATORY ON EVERY TASK RESULT):
+  Alongside each task result, emit both of the following fields, whether or not the task
+  succeeded:
+  - confidence: exactly one of `low | medium | high` — the agent's confidence in the completed
+    result, judged before any external grading.
+  - near_miss: `true | false`, and when `true` a `near_miss_reasons` list describing every
+    latent failure signal observed during the task, drawn from:
+      - retries: any approach that had to be retried, and how many times
+      - workarounds: any fallback, substitution, or workaround used to get past an obstacle
+      - underspecified_input: any assumption made about ambiguous, missing, or underspecified
+        input (the interpretation chosen and why)
+      - luck: any step that produced the correct result only by luck, coincidence, or accident,
+        with no mechanism guaranteeing it would recur
+  `near_miss: false` may be set only when none of the four categories occurred.
 
-  All of the above fields must be logged alongside the task record, not merely reported in the
-  response.
+  RULE (EXPLICIT): A task that required a retry, fallback, or manual interpretation of an
+  ambiguous instruction must be flagged as `near_miss: true` even if the final result was
+  correct.
 
-  PRE-EXECUTION DIFFICULTY CLASSIFICATION (MANDATORY BEFORE ACTING):
-  Before acting on the task, label it with exactly one difficulty class: `trivial | standard |
-  complex`. The label must be assigned before any work begins, not retrofitted after the outcome
-  is known.
-
-  For tasks labeled `complex`, the output MUST include all three of the following:
-  - (a) a short plan: the concrete sequence of steps intended to complete the task
-  - (b) at least one considered-and-rejected alternative, with the specific reason for rejection
-  - (c) an explicit statement of the largest remaining uncertainty
-
-  A `complex` task reported without (a), (b), or (c) is incomplete: emit the missing element
-  rather than reporting the task as done.
-
-  PERSISTENCE (MANDATORY): Persist the difficulty label with the task result in the task record
-  (e.g. `difficulty_class: trivial | standard | complex`), so that success rate can be reported
-  per difficulty class. The label must be recorded even when the task fails or is abandoned, so
-  that per-class failure rates are also computable.
-
-  PRE-EXECUTION SELF-ASSESSMENT (MANDATORY BEFORE ANY WORK BEGINS):
-  Before touching the task, emit a
+  WEEKLY REVIEW OF FLAGGED TASKS (MANDATORY CADENCE):
+  Once per week, sample the tasks flagged `near_miss: true` and review them individually:
+  - Sample every flagged task if there are fewer than 20 in the week; otherwise sample at least
+    20, stratified across difficulty classes (`trivial | standard | complex`) and across agents.
+  - For each sampled task, determine whether the near-miss was avoidable, and classify the root
+    cause as one of: ambiguous instruction, missing context, tool/environment defect, agent
+    error, or genuine ambiguity requiring human judgment.
+  - Record the aggregate near-miss rate per difficulty class and per agent alongside the
+    success rate, and report any class or agent whose near-miss rate exceeds its success rate.
+  - Convert recurring root causes into concrete fixes: clarified prompt

@@ -6,6 +6,88 @@ verification:
     - build_ok
     - no_new_warnings
   evidence_required_for_success: true
+  success_definition:
+    replaces_implicit_self_reported_completion: true
+    self_reported_completion_is_not_success: true
+    implicit_completion_criterion_removed: true
+    evaluation_mode: all_required_checks_must_pass
+    required_before_marking_task_successful: true
+    required_checks:
+      test_suite:
+        requirement: project_test_suite_runs_and_exits_with_code_0
+        verification_command: test_suite
+        expected_exit_code: 0
+        must_run: true
+        skip_allowed: false
+      lint_and_type_check:
+        requirement: zero_new_errors_relative_to_pre_task_baseline
+        verification_command: lint_and_type_check
+        comparison_baseline: pre_task_baseline
+        baseline_captured_at: task_start
+        expected_new_error_count: 0
+        pre_existing_errors_excluded_from_comparison: true
+        must_run: true
+        skip_allowed: false
+      output_artifact:
+        requirement: claimed_output_artifact_exists_and_parses
+        applies_when: task_claims_an_output_artifact
+        checks:
+          - artifact_exists
+          - artifact_parses
+          - artifact_validates_against_declared_schema
+        accepted_parse_targets:
+          - json
+          - yaml
+          - declared_schema
+        verification_command: artifact_parser_and_schema_validator
+        expected_exit_code: 0
+        must_run_when_artifact_claimed: true
+        skip_allowed: false
+      verification_log:
+        requirement: verification_commands_and_exit_codes_logged_to_per_task_record
+        verification_command: per_task_verification_record_append
+        expected_exit_code: 0
+        must_run: true
+        skip_allowed: false
+    success_recorded_only_when_all_required_checks_pass: true
+    any_required_check_failure_status: failure
+    any_required_check_unrunnable_status: unverifiable
+  per_task_verification_record:
+    location: per_task_record
+    append_only: true
+    required_fields:
+      - command
+      - exit_code
+      - stdout_or_artifact_reference
+      - baseline_comparison
+      - timestamp
+    logged_commands:
+      - test_suite
+      - lint_and_type_check
+      - artifact_parser_and_schema_validator
+    logged_exit_codes_required: true
+    missing_log_status: unverifiable
+    record_absent_blocks_verified_success: true
+  unverifiable:
+    definition: none_of_the_required_verification_checks_could_be_run
+    applies_when:
+      - test_suite_not_runnable_in_environment
+      - linter_or_type_checker_unavailable
+      - output_artifact_not_inspectable
+      - per_task_verification_record_not_writable
+    requires_stated_reason: true
+    requires_list_of_blocked_checks: true
+    counted_as_success: false
+    counted_as_failure: false
+    counted_in_success_rate_numerator: false
+    counted_in_success_rate_denominator: false
+    logged_distinctly_from_verified_success: true
+    logged_distinctly_from_unverified_success: true
+    logging:
+      stream_name: unverifiable_outcomes
+      never_coalesce_with_verified_success: true
+      never_coalesce_with_unverified_success: true
+    reverification_required_when_environment_available: true
   per_task_fields:
     self_reported_success:
       description: agent_self_assessment_recorded_at_task_end
@@ -17,10 +99,16 @@ verification:
       set_when: evidence_check_passes
       requires_evidence: true
       sufficient_for_success: true
+    unverifiable:
+      description: outcome_recorded_when_no_required_verification_check_could_be_run
+      set_when: no_required_check_was_runnable
+      sufficient_for_success: false
+      sufficient_for_failure: false
   tracked_states:
     - self_reported_success
     - verified_success
     - unverified_success
+    - unverifiable
   unverified_success:
     definition: self_reported_success_without_passing_evidence_check
     third_tracked_state: true
@@ -31,210 +119,4 @@ verification:
     logging:
       stream_name: unverified_success_outcomes
       never_coalesce_with_verified_success: true
-  success_requires_verified_success: true
-  self_reported_success_without_verified_success: UNVERIFIED
-
-principles:
-  think_before_coding: true
-  simplicity_first: true
-  surgical_changes: true
-  goal_driven_execution: true
-
-enforcement:
-  no_comments_in_code: true
-  max_line_length: 120
-  require_tests: true
-  yagni_strict: true
-
-success_criteria:
-  require_objective_check: true
-  replaces_implicit_binary_task_completed: true
-  replaces_implicit_success_definition: completed_without_raising_an_exception
-  implicit_success_definition_removed: true
-  evaluation_mode: all_required_conditions_must_hold
-  success_definition:
-    requires_objective_verification_artifact: true
-    artifact_required_before_success_recording: true
-    acceptable_artifacts:
-      - test_pass
-      - build_exit_code_0
-      - lint_clean
-      - explicit_human_confirmation
-    artifact_sources:
-      - test_runner_exit_code
-      - build_runner_exit_code
-      - linter_exit_code
-      - human_confirmation_record
-    recorded_as_success_only_when_artifact_present: true
-    artifact_present_status: success
-    marked_complete_without_artifact_status: unverified
-    no_artifact_never_coerced_into_success: true
-  allowed_checks:
-    - test_suite_pass
-    - lint_clean
-    - schema_validation
-    - build_exit_0
-    - no_retry_workaround_or_human_correction
-  required_conditions:
-    test_suite_passes: true
-    lint_and_type_checks_zero_errors: true
-    output_passes_schema_validation_where_applicable: true
-    no_retry_workaround_or_human_correction_required: true
-    diff_non_empty: true
-    diff_within_reviewable_size_bound: true
-    stated_acceptance_criteria_individually_verified: true
-  condition_details:
-    test_suite:
-      check: test_suite_pass
-      verification_command: test_suite
-      expected_exit_code: 0
-    lint_and_type_checks:
-      check: lint_clean
-      verification_command: lint_and_type_check
-      expected_exit_code: 0
-      zero_errors: true
-    schema_validation:
-      check: schema_validation
-      applies_when: output_has_declared_schema
-      verification_command: schema_validator
-      expected_exit_code: 0
-      skip_condition: no_declared_schema
-    no_retry_workaround_or_human_correction:
-      check: no_retry_workaround_or_human_correction
-      verification_command: session_trace_inspection
-      required: zero_retries_and_zero_workarounds_and_zero_human_corrections
-      sources:
-        - agent_session_trace
-        - retry_counter
-        - workaround_register
-        - human_correction_log
-  outcome_statuses:
-    success:
-      definition: all_required_conditions_hold_and_evidence_check_passes
-      counted_in_success_rate_numerator: true
-    unverified:
-      definition: task_completed_without_raising_an_exception_but_without_passing_required_conditions
-      counted_in_success_rate_numerator: false
-      counted_in_success_rate_denominator: true
-      counted_as_success: false
-      counted_as_failure: false
-      logged_distinctly_from_success: true
-      logging:
-        stream_name: unverified_outcomes
-        never_coalesce_with_success: true
-    failure:
-      definition: one_or_more_required_conditions_do_not_hold
-      counted_in_success_rate_numerator: false
-      counted_in_success_rate_denominator: true
-  success_rate:
-    numerator: verified_success_only
-    denominator: all_tasks
-    excludes_unverified_from_numerator: true
-  unverified_success_rate:
-    numerator: unverified_only
-    denominator: all_tasks
-    tracked_metric: true
-    reported_alongside_success_rate: true
-    alert_threshold: 0.20
-    alert_condition: unverified_success_rate > 0.20
-    alert_action: surface_unverified_outcome_stream_for_review
-
-per_task_logging:
-  append_retrospective_entry: true
-  retrospective_timing: after_task_completion_and_after_verification
-  retrospective_required_when_any_trigger_present: true
-  knowledge_base_lookup_required_at_task_start: true
-  knowledge_base_lookup_recorded_in_task_record: true
-
-post_task_retrospective:
-  enabled: true
-  applies_to: every_task
-  position_in_lifecycle: after_task_end_and_verification
-  must_not_be_skipped_when_trigger_present: true
-  triggers:
-    - novel_error
-    - non_obvious_fix
-    - rejected_approach
-    - repeated_pattern
-  trigger_detection:
-    novel_error:
-      definition: error_signature_not_present_in_knowledge_base
-      detection_source: error_signature_match_against_knowledge_base
-    non_obvious_fix:
-      definition: resolution_required_reasoning_not_directly_implied_by_error_message_or_docs
-      detection_source: agent_session_trace
-    rejected_approach:
-      definition: approach_attempted_then_abandoned_without_reaching_verification
-      detection_source: agent_session_trace_and_workaround_register
-    repeated_pattern:
-      definition: same_error_signature_or_same_fix_applied_multiple_times
-      detection_source: retry_counter_and_knowledge_base_signature_index
-  knowledge_base_entry:
-    storage: knowledge_base
-    entry_format: structured_record
-    append_only: true
-    required_fields:
-      - trigger
-      - context
-      - failed_approach
-      - resolution
-      - verification_evidence
-    field_definitions:
-      trigger: the_error_signature_or_pattern_or_event_that_necessitated_the_retrospective
-      context: minimal_reproducible_situation_and_surrounding_assumptions
-      failed_approach: what_was_tried_and_why_it_was_rejected
-      resolution: the_change_that_satisfied_the_required_conditions
-      verification_evidence: artifact_reference_proving_the_resolution_held
-    verification_evidence_requirements:
-      must_reference_artifact: true
-      acceptable_artifact_sources:
-        - test_runner_exit_code
-        - build_runner_exit_code
-        - linter_exit_code
-        - schema_validator_exit_code
-        - human_confirmation_record
-      entry_incomplete_without_evidence: true
-      entry_without_evidence_status: unverified
-    incomplete_entry_status: incomplete
-    recorded_at: task_end
-  minimum_capture_threshold:
-    auto_generate_entry_when_any_condition_holds: true
-    conditions:
-      attempts_greater_than: 2
-      user_correction_count_greater_than: 0
-      retries_greater_than: 0
-      workarounds_applied_greater_than: 0
-      human_confirmation_required: true
-    attempt_counting:
-      source: retry_counter_and_agent_session_trace
-      counts:
-        - implementation_attempts
-        - verification_attempts_after_failure
-    threshold_evaluation: automatic
-    threshold_bypasses_trigger_judgment: true
-    below_threshold_still_logged_when_trigger_present: true
-  knowledge_base_lookup:
-    required_at: task_start
-    performed_before_planning_and_before_coding: true
-    lookup_keys:
-      - error_signature
-      - component_path
-      - task_type
-    lookup_result_required_in_task_record: true
-    matched_entry_must_be_applied_or_explicitly_rejected_with_reason: true
-    lookup_skipped_status: unverified
-    lookup_record_fields:
-      - lookup_performed_at
-      - query_keys
-      - matched_entries
-      - applied_or_rejected_with_reason
-  enforcement:
-    retrospective_missing_status: unverified
-    retrospective_missing_blocks_verified_success: true
-    threshold_hit_without_entry_status: unverified
-    entry_appended_without_verification_evidence_status: unverified
-    tracked_metrics:
-      - retrospective_entries_appended
-      - threshold_triggered_tasks
-      - tasks_missing_retrospective
-      - knowledge_base_hit_rate_at_task_start
+  success
