@@ -50,56 +50,28 @@ verification:
 
 Self-report by the executor is not evidence. The `method` MUST be an automated check, an artifact inspection, or an independent second-pass verifier — never the executor's assertion that the work is done.
 
-## 4. The Outcome States
+## 4. Mandatory Post-Execution Verification
+
+Before marking a task successful, the gate evaluating the result MUST assert a **non-empty observable result**. A task that produced no observable effect is not a success, regardless of how the executor described it. Success is **rejected** when any of the following holds:
+
+- **(a) output length is 0** — the returned payload, stdout capture, or diff is empty (zero bytes, empty string, empty JSON object/array where content was required).
+- **(b) `tool_calls == 0` for a task whose signature requires tools** — the task's signature declares a tool-requiring signature (file write, shell, HTTP, patch) but no tool call was issued during execution.
+- **(c) an expected file/artifact path does not exist** — the path named in `acceptance_check` or in the task contract is absent at evaluation time, or exists but is zero-length.
+- **(d) the task retried more than twice** — three or more attempts within a single dispatch; the retry budget is exhausted and the result is not trustworthy.
+
+On rejection, set `status=silent_failure` and record the reason. The reason MUST name the clause that fired and carry the measured value that triggered it (byte count, tool-call count, missing path, attempt count), so the rejection is auditable without re-running the task. A `silent_failure` is not SUCCESS, not UNVERIFIED, and not a silent no-op: it is a terminal, logged outcome that MUST NOT close a parent objective and MUST NOT be reported as done.
+
+### Counter-examples: tasks that returned success with no effect
+
+1. **"Refactor `parser.py` to use a streaming iterator."** The executor returned the summary "Refactored parser.py to use a streaming iterator; all call sites updated." `tool_calls == 0`, no patch was issued, and `parser.py` was byte-identical to its pre-task state. Rejected under **(b)**; `status=silent_failure`, reason: `tool_calls=0, required=write`.
+2. **"Write the weekly summary to `reports/weekly.md`."** The executor returned "Wrote weekly summary to reports/weekly.md (412 words)." At evaluation time `reports/weekly.md` did not exist — the path was never created and no parent directory was made. Rejected under **(c)**; `status=silent_failure`, reason: `artifact missing: reports/weekly.md`.
+3. **"Extract the entity list from the transcript and return it as JSON."** The executor returned a zero-length string with exit code 0 and no exception. The result record carried no payload and no artifact reference. Rejected under **(a)**; `status=silent_failure`, reason: `output_length=0`.
+
+A fourth shape is common enough to name: a task that fails, retries, fails again, retries a third time, and then returns the last partial text with no exception — rejected under **(d)** with reason `attempts=3, budget=2`, even when the final text is non-empty.
+
+## 5. The Outcome States
 
 ### SUCCESS (evidence-gated)
 
-A task may be marked `success` **only if** at least one of the following is true and is recorded under `verification`:
+A task may be marked `success` **only if** at least one of the following is true and is recorded under `verification`, **and** the post-execution verification in § 4 passes:
 
-- **(a) An automated check passed** — test suite exit 0, lint clean, schema validation passing, or HTTP 2xx with the expected body assertion satisfied.
-- **(b) A required output artifact exists on disk** — the artifact is present, non-empty, and parseable by its declared consumer.
-- **(c) An independent second-pass verifier agent returns `pass`** — a verifier that did not perform the work, evaluating against `acceptance_check`.
-
-A task that completes silently, returns a plausible result, raises no exception, or reports success in its own summary but cannot present one of the three forms of evidence above is **not** SUCCESS. Plausibility is not evidence.
-
-Required artifacts on SUCCESS: the `verification` record, and confirmation that every subgoal in `subgoals` either passed or was explicitly scoped out before execution.
-
-### UNVERIFIED
-
-Any task that does not meet the evidence gate for SUCCESS MUST be marked `unverified` and routed to the `verification_backlog` queue. UNVERIFIED is not a failure and is not a success; it is a statement that no admissible evidence exists yet. The task MUST NOT be counted as complete, MUST NOT close a parent objective, and MUST NOT be treated as done on the strength of the executor's own report.
-
-An UNVERIFIED result MUST still carry the `verification` field, populated with the `method` that was attempted (or the reason none was admissible) and an `evidence_ref` pointing to whatever output exists, even if that output is a failed-check log.
-
-### PARTIAL
-
-A task is PARTIAL when **some** but not all subgoals were met — including the case where the primary criterion failed but identifiable secondary subgoals were independently satisfied and are worth preserving.
-
-PARTIAL is a distinct terminal state, not a synonym for "mostly succeeded." A PARTIAL result MUST enumerate:
-
-- which subgoals were met, with the evaluation evidence for each;
-- which subgoals were **not** met, each with the observed failure (error text, diff, missing artifact, failing assertion) rather than a bare label;
-- what state the system was left in, so the next attempt starts from a known place rather than a half-applied change.
-
-### FAILURE
-
-A task is FAILURE when the acceptance check failed and no subgoal was independently satisfied in a way worth carrying forward — or when execution never reached a point where the check could be evaluated (crash before any artifact, dispatch rejection, missing `acceptance_check`).
-
-## 5. Routing
-
-| Outcome | Route |
-|---|---|
-| SUCCESS | Close the task. No reflection required. |
-| UNVERIFIED | **`verification_backlog` queue.** Mandatory. |
-| PARTIAL | **Reflection pipeline.** Mandatory. |
-| FAILURE | Reflection pipeline. Mandatory. |
-
-UNVERIFIED outcomes are routed to the `verification_backlog` queue **instead of being marked success**. Entries in that queue are worked by an independent second-pass verifier, which either produces admissible evidence and promotes the task to SUCCESS, or rejects it — at which point it is re-routed as PARTIAL or FAILURE depending on what the evidence shows. Backlog entries age; an entry that cannot be verified within the queue's retention window is re-routed as FAILURE rather than left open indefinitely.
-
-PARTIAL outcomes are routed to the reflection pipeline **instead of being marked success**. They MUST NOT be recorded as completed, MUST NOT close a parent objective that depends on the unmet subgoals, and MUST NOT be silently retried in place.
-
-The reflection pipeline receives the full PARTIAL record — met subgoals, unmet subgoals with evidence, and residual system state — and determines one of:
-
-1. **Retry with correction** — dispatch a new task carrying the unmet-subgoal list as constraints, plus any fix to `acceptance_check` if the check itself was mis-specified.
-2. **Decompose** — split the task so the unmet subgoals become their own tasks with their own acceptance checks.
-3. **Re-scope** — explicitly narrow the objective, recording which subgoals were dropped and why. This is a deliberate decision with a written justification, not a default.
-4. **Escalate** — surface to a human when the unmet subgoals indicate

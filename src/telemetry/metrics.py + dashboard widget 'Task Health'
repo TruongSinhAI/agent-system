@@ -1,0 +1,242 @@
+```python
+"""
+Per-task dimensional metrics + dashboard.
+
+Success rate is a binary signal saturated at 100%, so it carries zero
+information. This module records the dimensions that still vary:
+
+  latency_ms      p50 / p95 / p99
+  tokens_in       prompt tokens consumed
+  tokens_out      completion tokens produced
+  tool_calls_count
+  retry_count
+  silent_failure  task returned success but produced empty output,
+                  zero tool calls, or an unverified assertion
+
+Every task appends one record to `metrics.jsonl`. The dashboard renders
+four tiles, each sparklined over the trailing 7 days:
+
+  1. p95 latency trend
+  2. token cost per task
+  3. retry rate
+  4. silent-failure count
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import statistics
+from dataclasses import dataclass, field, asdict
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Iterable, Sequence
+
+METRICS_PATH = os.environ.get("METRICS_PATH", "metrics.jsonl")
+SPARKLINE_WINDOW_DAYS = 7
+SPARKLINE_RAMP = " .:-=+*#%@"
+
+
+# --------------------------------------------------------------------------
+# Record
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class TaskMetrics:
+    task_id: str
+    ts: str  # ISO-8601 UTC
+    success: bool
+    latency_ms: float
+    tokens_in: int
+    tokens_out: int
+    tool_calls_count: int
+    retry_count: int
+    silent_failure: bool = False
+    silent_failure_reasons: list[str] = field(default_factory=list)
+    model: str = ""
+    suite: str = ""
+
+    @property
+    def day(self) -> str:
+        return self.ts[:10]
+
+    @property
+    def token_cost(self) -> int:
+        return self.tokens_in + self.tokens_out
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), separators=(",", ":"), sort_keys=True)
+
+
+# --------------------------------------------------------------------------
+# Silent-failure detection
+# --------------------------------------------------------------------------
+
+
+def detect_silent_failure(
+    *,
+    output: str | None,
+    tool_calls_count: int,
+    assertions_verified: int,
+    assertions_total: int,
+) -> tuple[bool, list[str]]:
+    """A task can report success while having done nothing useful."""
+    reasons: list[str] = []
+
+    if output is None or not output.strip():
+        reasons.append("empty_output")
+
+    if tool_calls_count == 0:
+        reasons.append("zero_tool_calls")
+
+    if assertions_total > 0 and assertions_verified == 0:
+        reasons.append("unverified_assertion")
+
+    return (len(reasons) > 0), reasons
+
+
+# --------------------------------------------------------------------------
+# Percentiles
+# --------------------------------------------------------------------------
+
+
+def percentile(values: Sequence[float], p: float) -> float:
+    """Nearest-rank percentile; 0.0 for an empty sample."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    rank = max(1, min(len(ordered), int(round(p / 100.0 * len(ordered)))))
+    return float(ordered[rank - 1])
+
+
+def latency_summary(latencies: Sequence[float]) -> dict[str, float]:
+    return {
+        "p50": round(percentile(latencies, 50), 3),
+        "p95": round(percentile(latencies, 95), 3),
+        "p99": round(percentile(latencies, 99), 3),
+        "n": len(latencies),
+    }
+
+
+# --------------------------------------------------------------------------
+# Emission
+# --------------------------------------------------------------------------
+
+
+def emit(record: TaskMetrics, path: str = METRICS_PATH) -> None:
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(record.to_json() + "\n")
+
+
+def record_task(
+    *,
+    task_id: str,
+    success: bool,
+    latency_ms: float,
+    tokens_in: int,
+    tokens_out: int,
+    tool_calls_count: int,
+    retry_count: int,
+    output: str | None = None,
+    assertions_verified: int = 0,
+    assertions_total: int = 0,
+    model: str = "",
+    suite: str = "",
+    path: str = METRICS_PATH,
+) -> TaskMetrics:
+    silent, reasons = detect_silent_failure(
+        output=output,
+        tool_calls_count=tool_calls_count,
+        assertions_verified=assertions_verified,
+        assertions_total=assertions_total,
+    )
+    rec = TaskMetrics(
+        task_id=task_id,
+        ts=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        success=success,
+        latency_ms=latency_ms,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        tool_calls_count=tool_calls_count,
+        retry_count=retry_count,
+        silent_failure=silent,
+        silent_failure_reasons=reasons,
+        model=model,
+        suite=suite,
+    )
+    emit(rec, path)
+    return rec
+
+
+def load(path: str = METRICS_PATH) -> list[TaskMetrics]:
+    if not os.path.exists(path):
+        return []
+    out: list[TaskMetrics] = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            out.append(TaskMetrics(**json.loads(line)))
+    return out
+
+
+# --------------------------------------------------------------------------
+# Aggregation over the trailing 7 days
+# --------------------------------------------------------------------------
+
+
+def _window(today: date, days: int = SPARKLINE_WINDOW_DAYS) -> list[str]:
+    return [(today - timedelta(days=i)).isoformat() for i in range(days)][::-1]
+
+
+def _bucket(records: Iterable[TaskMetrics], days: Sequence[str]) -> dict[str, list[TaskMetrics]]:
+    idx = {d: [] for d in days}
+    for r in records:
+        if r.day in idx:
+            idx[r.day].append(r)
+    return idx
+
+
+def _sparkline(values: Sequence[float], width: int = 20) -> str:
+    if not values:
+        return ""
+    lo, hi = min(values), max(values)
+    if hi == lo:
+        return SPARKLINE_RAMP[len(SPARKLINE_RAMP) // 2] * width
+    out = []
+    for v in values:
+        step = int((v - lo) / (hi - lo) * (len(SPARKLINE_RAMP) - 1))
+        out.append(SPARKLINE_RAMP[step])
+    s = "".join(out)
+    return s[-width:] if len(s) > width else s
+
+
+def _fmt_ms(v: float) -> str:
+    return f"{v/1000:.2f}s" if v >= 1000 else f"{v:.0f}ms"
+
+
+def _fmt_int(v: float) -> str:
+    return f"{v:,.0f}"
+
+
+def build_dashboard(records: Sequence[TaskMetrics], today: date | None = None) -> str:
+    today = today or datetime.now(timezone.utc).date()
+    days = _window(today)
+    buckets = _bucket(records, days)
+
+    p95_series = [
+        percentile([r.latency_ms for r in buckets[d]], 95) if buckets[d] else 0.0
+        for d in days
+    ]
+    cost_series = [
+        (sum(r.token_cost for r in buckets[d]) / len(buckets[d])) if buckets[d] else 0.0
+        for d in days
+    ]
+    retry_series = [
+        (sum(1 for r in buckets[d] if r.retry_count > 0) / len(buckets[d]) * 100)
+        if buckets[d] else 0.0
+        for d in days
+    ]
+    silent_series = [
+        float(sum(1 for r in buckets[d] if r

@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""kb — nightly trace distillation + knowledge base CLI.
+
+Nightly job (distill):
+    kb distill --traces traces/ --last 500
+
+Reads the last N traces, clusters them by task signature, emits candidate
+knowledge entries, and appends them to knowledge/pending.jsonl with
+status='candidate'.  Deduplication is keyed on the signature hash, so
+re-running the job is idempotent.
+
+Promotion:
+    kb promote <id>                  # promote one candidate by id
+    kb promote --auto --min-success 5  # promote every candidate with >= 5 successes
+
+Promoted entries are moved from pending.jsonl into base.jsonl.
+
+Every run logs a single summary line:
+    distilled X candidates, promoted Y, dropped Z duplicates
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence
+
+# --------------------------------------------------------------------------
+# paths
+# --------------------------------------------------------------------------
+
+ROOT = Path(os.environ.get("KB_ROOT", Path(__file__).resolve().parent))
+KNOWLEDGE_DIR = ROOT / "knowledge"
+PENDING_PATH = KNOWLEDGE_DIR / "pending.jsonl"
+BASE_PATH = KNOWLEDGE_DIR / "base.jsonl"
+TRACES_DIR = ROOT / "traces"
+
+SUMMARY_FMT = "distilled %d candidates, promoted %d, dropped %d duplicates"
+
+_WS_RE = re.compile(r"\s+")
+_PUNCT_RE = re.compile(r"[^a-z0-9 ]+")
+_STOPWORDS = frozenset(
+    {"the", "a", "an", "to", "for", "of", "and", "or", "on", "in", "with", "is", "my"}
+)
+
+
+# --------------------------------------------------------------------------
+# helpers
+# --------------------------------------------------------------------------
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def log(message: str) -> None:
+    print(f"[kb] {message}", file=sys.stderr, flush=True)
+
+
+def summary(distilled: int, promoted: int, dropped: int) -> None:
+    log(SUMMARY_FMT % (distilled, promoted, dropped))
+
+
+def read_jsonl(path: Path) -> List[dict]:
+    if not path.exists():
+        return []
+    rows: List[dict] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                log(f"skipping malformed line {lineno} in {path.name}: {exc}")
+    return rows
+
+
+def write_jsonl(path: Path, rows: Iterable[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def normalize_task(text: str) -> str:
+    text = (text or "").lower()
+    text = _PUNCT_RE.sub(" ", text)
+    tokens = [t for t in _WS_RE.split(text) if t and t not in _STOPWORDS]
+    return " ".join(tokens)
+
+
+def signature_of(task: str) -> str:
+    """Stable 16-char hash of the normalized task signature."""
+    return hashlib.sha256(normalize_task(task).encode("utf-8")).hexdigest()[:16]
+
+
+# --------------------------------------------------------------------------
+# trace loading
+# --------------------------------------------------------------------------
+
+def iter_trace_files(traces: Sequence[Path]) -> Iterator[Path]:
+    for p in traces:
+        if p.is_dir():
+            yield from sorted(p.glob("*.jsonl"))
+            yield from sorted(p.glob("*.json"))
+        elif p.exists():
+            yield p
+
+
+def load_traces(traces: Sequence[Path], last: int) -> List[dict]:
+    rows: List[dict] = []
+    for path in iter_trace_files(traces):
+        for row in read_jsonl(path):
+            task = row.get("task") or row.get("prompt") or row.get("request") or ""
+            if not task:
+                continue
+            rows.append(
+                {
+                    "id": row.get("id") or row.get("trace_id") or "",
+                    "task": task,
+                    "success": bool(row.get("success", row.get("ok", False))),
+                    "ts": row.get("ts") or row.get("timestamp") or "",
+                    "source": path.name,
+                }
+            )
+    rows.sort(key=lambda r: r["ts"])
+    if last > 0:
+        rows = rows[-last:]
+    return rows
+
+
+# --------------------------------------------------------------------------
+# distill
+# --------------------------------------------------------------------------
+
+def cluster_by_signature(traces: Sequence[dict]) -> Dict[str, List[dict]]:
+    clusters: Dict[str, List[dict]] = {}
+    for trace in traces:
+        clusters.setdefault(signature_of(trace["task"]), []).append(trace)
+    return clusters
+
+
+def distill(traces_dir: Path, last: int) -> int:
+    traces = load_traces([traces_dir], last)
+    clusters = cluster_by_signature(traces)
+
+    pending = read_jsonl(PENDING_PATH)
+    base = read_jsonl(BASE_PATH)
+    seen = {r.get("signature") for r in pending} | {r.get("signature
