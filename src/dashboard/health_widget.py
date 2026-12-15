@@ -1,15 +1,17 @@
-"""System health: surface metric-integrity warnings instead of raw success rates.
+System health: surface metric-integrity warnings instead of raw success rates.
 
 Raw success rates are trivially gameable: a run that never exercises a
 verification gate, or one that only ever replays trivial tasks, reports 100%
 while proving very little.  This module computes *integrity* signals and
-exposes them through three surfaces:
+exposes them through four surfaces:
 
   * CLI  -- ``system health`` (subcommand of the ``system`` CLI group), with
     ``check`` and ``widget`` actions plus a ``--json`` payload.
   * CLI  -- ``system dashboard show``, the four-panel operator dashboard
     (trust / trend / learning / friction), with ``--json`` and
     ``--alert-threshold`` for CI and cron.
+  * CLI  -- ``agent dashboard``, the agent-facing health widget described
+    below, rendered to the terminal or to HTML with ``--html``.
   * UI   -- :func:`render_health_widget`, the dashboard panel body.
 
 Integrity signals implemented:
@@ -40,3 +42,38 @@ The same payload is available to scripts via ``metrics health --json``.
 ``system dashboard show``:
 
   1. Trust Panel    -- success rate vs. verified
+
+Agent dashboard
+---------------
+
+``agent dashboard`` renders the agent-facing health widget, either as ANSI
+terminal output or, with ``--html``, as a standalone HTML document.  It is
+built on :class:`AgentDashboard` and shares the integrity signals above.
+
+Panels:
+
+  1. Throughput sparkline -- tasks/day over the last 30 days, drawn with
+     eight-level braille blocks and annotated with the 7-day mean.
+  2. Latency trend        -- p50 / p95 / p99 per day over the same 30-day
+     window, as three overlaid series with the current values labelled.
+  3. Top-5 task types by token cost -- ranked bar list showing tokens,
+     share of total spend, and the week-over-week delta per type.
+  4. Knowledge base growth curve -- entries added vs. consolidated per week
+     for the last 12 weeks, drawn as paired bars so that consolidation
+     outpacing addition is immediately visible.
+
+Status line
+-----------
+
+A single red / amber / green status line summarises the widget.  It is
+computed by :func:`agent_dashboard_status` from three thresholds:
+
+  RED    p95 latency > 8000 ms, degraded rate > 15%, or KB growth == 0 for
+         7 consecutive days.
+  AMBER  p95 latency > 4000 ms, degraded rate > 5%, or KB growth == 0 for
+         3 consecutive days.
+  GREEN  none of the above.
+
+The thresholds are overridable via ``--p95-limit``, ``--degraded-limit`` and
+``--kb-stall-days``, and the status is included in the ``--json`` payload so
+CI and cron can assert on it.

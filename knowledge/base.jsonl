@@ -9,9 +9,12 @@ KB starts compounding on day one.
 
 - File: `kb/insights.jsonl`
 - Capture file: `knowledge/base.jsonl` (compact post-task pattern records)
+- Rules file: `knowledge/rules.md` (distilled, human-readable rules promoted by consolidation)
 - Cap: 500 entries
 - Eviction: LRU-by-`seen_count * recency`
 - Provenance: `auto` (ingest hook, backfill) | `human` (manual curation)
+- Consolidation: nightly, `scripts/consolidate_kb.py`
+- Seed: 20 highest-frequency task signatures from today's 596 tasks
 - Throughput: ~539 tasks/day, deduped into a growing, queryable pattern library
 
 ## Auto-ingest hook
@@ -88,66 +91,36 @@ Properties:
 
 1. Only `outcome: "success"` runs are captured; failures and near misses stay in
    `kb/insights.jsonl` only.
-2. Exactly one line per task, appended single-write and line-buffered; `knowledge/base.json
+2. Exactly one line per task, appended single-write and line-buffered; `knowledge/base.jsonl` is
+   never rewritten in place.
+3. Capture is best-effort: serialization or I/O errors are swallowed and logged, never raised into
+   the task's `finally:` block.
 
-## Day-one seed corpus
+## Auto-bootstrapping capture pipeline
 
-The store is empty at bootstrap, so per-run capture alone would take weeks to reach useful
-coverage. A one-time distiller seeds it from **today's 590 successful task traces**, collapsing
-them into clusters instead of appending 590 near-duplicate lines.
+On top of the compact capture record, every completed task also writes a **structured bootstrap
+entry** to `knowledge/base.jsonl`. This is the pipeline that makes the store self-seeding: no
+manual curation is required for the KB to accumulate signal from the very first run.
 
-`src/knowledge/distill.py`:
-
-```python
-def distill_seed(traces: list[TaskResult], out_path: str = "kb/insights.jsonl") -> SeedReport: ...
-```
-
-Clustering key — the **task-type signature**, i.e. the normalised prompt template concatenated with
-the ordered tool-call sequence:
+`src/knowledge/bootstrap.py`:
 
 ```python
-signature = normalize_prompt(prompt) + "|" + "->".join(tool_calls)
-# normalize_prompt strips ids, paths, quoted literals and numbers, then collapses whitespace
+def bootstrap_capture(result: TaskResult) -> None: ...
 ```
 
-Per cluster the distiller ranks the member traces by latency and tokens, keeps the **top 3
-lowest-latency / lowest-token examples**, and writes one record:
+Called from the same `finally:` block, after `record_run`:
+
+```python
+try:
+    return executor.run(task)
+finally:
+    record_run(result)
+    bootstrap_capture(result)   # structured entry, every outcome
+```
+
+Entry shape (one line per completed task, all outcomes):
 
 ```json
 {
-  "id": "sig-7c1a9e",
-  "task_signature": "refactor:extract-wrapper|read->edit->bash",
-  "canonical_steps": ["read call site", "extract wrapper", "rewrite retry loop", "run tests"],
-  "avg_latency_ms": 9120,
-  "avg_tokens": 16480,
-  "success_count": 41,
-  "source_trace_ids": ["9f2c4be6-...", "3b81d0aa-...", "c40e7712-..."],
-  "created_at": "2024-05-14T00:00:00Z"
-}
-```
-
-Field notes:
-
-| Field | Type | Notes |
-| --- | --- | --- |
-| `id` | str | stable cluster id derived from the signature hash |
-| `task_signature` | str | normalised prompt template + `->`-joined tool sequence |
-| `canonical_steps` | [str] | step names from the retained exemplars, merged and ordered |
-| `avg_latency_ms` | int | mean wall-clock duration across all cluster members |
-| `avg_tokens` | int | mean token consumption across all cluster members |
-| `success_count` | int | total traces in the cluster (not just the 3 retained) |
-| `source_trace_ids` | [str] | the ≤3 retained exemplar trace ids |
-| `created_at` | iso8601 | distill run timestamp |
-
-Properties:
-
-1. Target output is **~40-80 entries from 590 traces** — dense first-day coverage rather than slow
-   accumulation. Clusters below the 3-trace floor are still emitted if their signature is unique.
-2. Averages are computed over **all** cluster members; only the exemplar set is truncated to 3, so
-   `success_count` reflects true cluster mass.
-3. The seed run is idempotent: re-running against the same trace set replaces the seeded block
-   rather than duplicating it, keyed on `id`.
-4. Seeded entries are stamped `provenance: "auto"` and are indistinguishable from hook-written
-   records at query time; `human` curation can promote or evict them later.
-5. Distillation is read-only over the traces and never touches the task executor; a failure leaves
-   `kb
+  "task_id": "9f2c4be6-1d47-4a05-9c3e-7b1a8d0e5f21",
+  "timestamp": "2024-05-1

@@ -59,6 +59,57 @@ task_classification:
       populated before execution.
 
 # -----------------------------------------------------------------------------
+# GRADED OUTCOME SCHEMA
+# Replaces the binary success/failure gate. Every completed task is stamped
+# with exactly one outcome value; `failure` is the only non-success value.
+# -----------------------------------------------------------------------------
+outcome_schema:
+  values:
+    - success                        # completed, non-empty, zero retries
+    - success_degraded               # completed but empty/trivially short result
+    - success_with_retry             # completed only after >= 1 retry
+    - success_empty_result           # completed with a legitimately empty result
+    - failure                        # did not complete or failed verification
+  precedence:                        # first match wins when several apply
+    - failure
+    - success_degraded
+    - success_with_retry
+    - success_empty_result
+    - success
+  counts_toward_success_rate:
+    - success
+    - success_degraded
+    - success_with_retry
+    - success_empty_result
+
+  rules:
+    # (1) empty or trivially short result -> degraded, queued for review
+    empty_result:
+      applies_when: >
+        result is empty, or result length < min_result_chars for the task_type
+      mark: success_degraded
+      log_to: quality_review
+      queue: quality_review
+      min_result_chars:
+        default: 40
+        by_task_type:
+          code_review: 120
+          documentation: 200
+          research: 200
+          data_query: 20
+    # (2) any retry consumed -> success_with_retry
+    retries:
+      applies_when: retries_used > 0
+      mark: success_with_retry
+      record: retries_used            # integer, carried into weekly aggregates
+    # (3) legitimately empty result (e.g. zero matching rows) is not degraded
+    legitimate_empty:
+      applies_when: result is empty AND task_type in [data_query, research]
+                     AND verifier reports no_expected_rows
+      mark: success_empty_result
+      log_to: null
+
+# -----------------------------------------------------------------------------
 # ROUTING
 # Per-task-type success thresholds and retry budgets. A task is counted as a
 # success only if it completes within `expected_duration_ms` and passes the
@@ -134,6 +185,8 @@ regression_watch:
     long_window_days: 30
     long_window_excludes_short: true        # 30-day mean excludes the 7 days
     rate: success_count / attempt_count
+    degraded_rate: success_degraded_count / attempt_count
+    avg_retries: sum(retries_used) / attempt_count
   trigger:
     condition: drop
     threshold_percentage_points: 10
@@ -143,3 +196,26 @@ regression_watch:
   monitored_task_types:
     - code_edit
     - code
+
+# -----------------------------------------------------------------------------
+# WEEKLY QUALITY REVIEW
+# (3) Weekly flagging rule. Any task_type breaching either threshold is listed
+# for prompt review in reports/quality_weekly.md. Flagging is advisory only; it
+# does not block execution or change routing thresholds.
+# -----------------------------------------------------------------------------
+weekly_quality_review:
+  enabled: true
+  window_days: 7
+  report_path: reports/quality_weekly.md
+  min_attempts: 20                          # suppress on thin samples
+  thresholds:
+    avg_retries: 0.5                        # strictly greater than -> flag
+    success_degraded_rate: 0.10             # > 10% of attempts -> flag
+  condition: avg_retries > 0.5 OR success_degraded_rate > 0.10
+  action:
+    - append_task_type_to_report
+    - include_sample_of_degraded_outcomes   # up to 5 per task_type
+    - include_avg_retries_and_degraded_rate
+  excludes:
+    - unclassified
+```
