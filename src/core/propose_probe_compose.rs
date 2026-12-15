@@ -1,6 +1,8 @@
 use anyhow::Result;
 use crate::llm::client::LlmClient;
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 pub struct ProposeProbeCompose {
     llm_client: LlmClient,
@@ -11,6 +13,13 @@ pub struct HarnessProposal {
     pub dimension: String,
     pub edit_description: String,
     pub expected_effect: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProbeResult {
+    pub proposal: HarnessProposal,
+    pub observed_effect: String,
+    pub success: bool,
 }
 
 impl ProposeProbeCompose {
@@ -88,6 +97,50 @@ Report what actually happened vs expected."#,
         )
     }
 
+    pub fn probe_parallel(&self, proposals: &[HarnessProposal], task_description: &str) -> Vec<ProbeResult> {
+        let results: Arc<Mutex<Vec<ProbeResult>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut handles = Vec::new();
+
+        for proposal in proposals.iter() {
+            let prop = proposal.clone();
+            let task = task_description.to_string();
+            let client = self.llm_client.clone();
+            let res: Arc<Mutex<Vec<ProbeResult>>> = results.clone();
+
+            let handle = thread::spawn(move || {
+                let ppc = ProposeProbeCompose { llm_client: client };
+                match ppc.probe(&prop, &task) {
+                    Ok(observed) => {
+                        let success = observed.to_lowercase().contains("improv") 
+                            || observed.to_lowercase().contains("better")
+                            || observed.to_lowercase().contains("positive")
+                            || observed.to_lowercase().contains("success");
+                        res.lock().unwrap().push(ProbeResult {
+                            proposal: prop,
+                            observed_effect: observed,
+                            success,
+                        });
+                    }
+                    Err(e) => {
+                        res.lock().unwrap().push(ProbeResult {
+                            proposal: prop,
+                            observed_effect: format!("Error: {}", e),
+                            success: false,
+                        });
+                    }
+                }
+            });
+            handles.push(handle);
+        }
+
+        for handle in handles {
+            let _ = handle.join();
+        }
+
+        let final_results = results.lock().unwrap().clone();
+        final_results
+    }
+
     pub fn compose(&self, proposals: &[HarnessProposal], probe_results: &[String], base_harness: &str) -> Result<String> {
         let mut context = String::from("BASE HARNESS:\n");
         context.push_str(base_harness);
@@ -112,5 +165,51 @@ Respond with ONLY the final composed harness."#,
             &prompt,
             "llama3.2",
         )
+    }
+
+    pub fn compose_from_probes(&self, probe_results: &[ProbeResult], base_harness: &str) -> Result<String> {
+        let successful: Vec<&ProbeResult> = probe_results.iter().filter(|r| r.success).collect();
+        
+        if successful.is_empty() {
+            return Ok(base_harness.to_string());
+        }
+
+        let mut context = String::from("BASE HARNESS:\n");
+        context.push_str(base_harness);
+        context.push_str("\n\nSUCCESSFUL EDITS (probe-verified):\n");
+        
+        for r in &successful {
+            context.push_str(&format!("\n- {} edit: {}\n  Observed: {}\n",
+                r.proposal.dimension, r.proposal.edit_description, r.observed_effect));
+        }
+
+        let prompt = format!(
+            r#"Compose a refined harness from the base and the successful edits above. Only keep edits that showed positive observed effects.
+
+{}
+
+Respond with ONLY the final composed harness."#,
+            context
+        );
+
+        self.llm_client.simple_complete(
+            "You are a harness composer. Combine base + successful edits.",
+            &prompt,
+            "llama3.2",
+        )
+    }
+
+    pub fn run_full_cycle(&self, task_description: &str, base_harness: &str) -> Result<String> {
+        let proposals = self.propose(task_description, base_harness)?;
+        
+        if proposals.is_empty() {
+            return Ok(base_harness.to_string());
+        }
+
+        let probe_results = self.probe_parallel(&proposals, task_description);
+        
+        let composed = self.compose_from_probes(&probe_results, base_harness)?;
+        
+        Ok(composed)
     }
 }

@@ -5,6 +5,7 @@ use super::knowledge_builder::KnowledgeBuilder;
 use super::auto_committer::AutoCommitter;
 use crate::llm::client::LlmClient;
 use crate::core::propose_probe_compose::ProposeProbeCompose;
+use crate::core::contrastive_evaluator::ContrastiveEvaluator;
 use crate::core::harness_ledger::HarnessLedger;
 use std::fs;
 use std::path::Path;
@@ -16,6 +17,7 @@ pub struct RealEnhancementAgent {
     committer: AutoCommitter,
     llm_client: LlmClient,
     ppc: ProposeProbeCompose,
+    evaluator: ContrastiveEvaluator,
 }
 
 #[derive(Debug, Clone)]
@@ -35,8 +37,29 @@ impl RealEnhancementAgent {
             knowledge_builder: KnowledgeBuilder::new("logs/knowledge")?,
             committer: AutoCommitter::new(repo_path),
             ppc: ProposeProbeCompose::new(llm_client.clone()),
+            evaluator: ContrastiveEvaluator::new(llm_client.clone()),
             llm_client,
         })
+    }
+
+    pub fn run_harness_refinement(&mut self, task_description: &str, base_harness: &str) -> Result<String> {
+        println!("Running Harness2-style refinement for: {}", &task_description.chars().take(50).collect::<String>());
+        
+        let refined = self.ppc.run_full_cycle(task_description, base_harness)?;
+        
+        // Contrastive evaluation: only keep if improved
+        let eval_result = self.evaluator.evaluate(task_description, base_harness, &refined)?;
+        
+        println!("Contrastive eval: base={:.1} refined={:.1} improvement={:.1} verdict={}",
+            eval_result.base_score, eval_result.refined_score, eval_result.improvement, eval_result.verdict);
+        
+        if self.evaluator.should_keep(&eval_result) {
+            println!("Keeping refined harness (improvement confirmed)");
+            Ok(refined)
+        } else {
+            println!("Rejecting refinement (no significant improvement)");
+            Ok(base_harness.to_string())
+        }
     }
 
     pub fn run_real_enhancement(&mut self) -> Result<Vec<ProposedImprovement>> {

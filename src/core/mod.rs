@@ -11,3 +11,4 @@ pub mod knowledge_builder;
 pub mod real_enhancement_agent;
 pub mod harness_ledger;
 pub mod propose_probe_compose;
+pub mod contrastive_evaluator;
