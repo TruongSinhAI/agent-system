@@ -2,22 +2,24 @@
 """
 Canary regression suite.
 
-Runs on every deploy and every 6 hours (see .github/workflows/canary.yml and
+Runs on every deploy and daily at 06:00 (see .github/workflows/canary.yml and
 deploy/hooks/post_deploy.sh). It:
 
-  1. selects the 20 highest-frequency intent_class recipes from knowledge/entries.yaml
-  2. appends 5 hand-written edge-case recipes (CANARY_EDGE_CASES)
-  3. executes each recipe in a sandbox, recording output shapes and
-     tool-call signatures
-  4. diffs the result against tests/canary_baseline.json
-  5. fails the run on any signature mismatch, any new unexpected tool call,
-     or a >25% p95 latency regression
-  6. writes results to reports/canary_<date>.json
+  1. selects the 25 highest-seen_count task signatures from knowledge/entries.yaml
+  2. freezes their inputs as fixtures in tests/canary/fixtures/
+  3. appends 5 hand-written edge-case recipes (CANARY_EDGE_CASES)
+  4. executes each recipe in a sandbox, recording output shapes, QualityScore
+     and tool-call signatures
+  5. asserts output schema validity, QualityScore >= 80, and latency within
+     1.5x of the recorded baseline
+  6. writes results to reports/canary/<date>.json
+  7. exits non-zero on any regression so the deploy hook blocks the release
 
 Usage:
-    python tests/canary_regression.py                 # check against baseline
-    python tests/canary_regression.py --update-baseline
-    python tests/canary_regression.py --limit 5 --verbose
+    sysctl canary run                       # run suite; non-zero exit blocks deploy
+    sysctl canary report                    # summarise the latest report
+    sysctl canary run --update-baseline     # re-freeze fixtures + baseline
+    sysctl canary run --limit 5 --verbose
 """
 
 from __future__ import annotations
@@ -41,10 +43,12 @@ except ImportError:  # pragma: no cover
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENTRIES_PATH = REPO_ROOT / "knowledge" / "entries.yaml"
 BASELINE_PATH = REPO_ROOT / "tests" / "canary_baseline.json"
-REPORT_DIR = REPO_ROOT / "reports"
+FIXTURE_DIR = REPO_ROOT / "tests" / "canary" / "fixtures"
+REPORT_DIR = REPO_ROOT / "reports" / "canary"
 
-TOP_N_INTENT_CLASSES = 20
-LATENCY_REGRESSION_THRESHOLD = 0.25  # 25% p95 regression
+TOP_N_SIGNATURES = 25
+QUALITY_SCORE_MIN = 80
+LATENCY_FACTOR = 1.5  # fail when p95 exceeds 1.5x the recorded baseline
 SANDBOX_TIMEOUT_S = 30.0
 SANDBOX_ROOT = REPO_ROOT / ".canary_sandbox"
 
@@ -106,6 +110,7 @@ class RunResult:
     output_shape: Dict[str, Any]
     tool_calls: List[str]
     latency_ms: float
+    quality_score: float
     error: Optional[str] = None
     notes: str = ""
 
@@ -127,65 +132,14 @@ class SuiteResult:
             "pass": not self.failures,
             "failures": self.failures,
             "baseline_updated": self.baseline_updated,
+            "thresholds": {
+                "quality_score_min": QUALITY_SCORE_MIN,
+                "latency_factor": LATENCY_FACTOR,
+            },
             "summary": {
                 "total": len(self.results),
                 "passed": sum(1 for r in self.results if r.ok),
                 "failed": sum(1 for r in self.results if not r.ok),
                 "p95_latency_ms": p95([r.latency_ms for r in self.results]),
-            },
-            "results": [r.__dict__ for r in self.results],
-        }
-
-
-# --------------------------------------------------------------------------
-# Helpers
-# --------------------------------------------------------------------------
-def p95(values: Sequence[float]) -> float:
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    idx = max(0, min(len(ordered) - 1, int(round(0.95 * (len(ordered) - 1)))))
-    return float(ordered[idx])
-
-
-def shape_of(value: Any) -> Any:
-    """Structural fingerprint of a value: types + container shapes, no data."""
-    if isinstance(value, dict):
-        return {"__type__": "object", "keys": sorted(map(str, value.keys()))}
-    if isinstance(value, (list, tuple)):
-        return {"__type__": "array", "len": len(value), "item": shape_of(value[0]) if value else None}
-    if isinstance(value, str):
-        return {"__type__": "string", "len_bucket": min(64, (len(value) // 64) * 64)}
-    if isinstance(value, bool):
-        return {"__type__": "bool"}
-    if isinstance(value, (int, float)):
-        return {"__type__": "number"}
-    if value is None:
-        return {"__type__": "null"}
-    return {"__type__": type(value).__name__}
-
-
-def load_entries() -> List[Dict[str, Any]]:
-    if yaml is None:
-        raise SystemExit("PyYAML is required to read knowledge/entries.yaml")
-    with ENTRIES_PATH.open("r", encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh) or {}
-    entries = doc.get("entries") if isinstance(doc, dict) else doc
-    return list(entries or [])
-
-
-def select_top_recipes(entries: Iterable[Dict[str, Any]], n: int = TOP_N_INTENT_CLASSES) -> List[Dict[str, Any]]:
-    """Pick the n highest-frequency intent_class recipes."""
-    freq: Dict[str, int] = {}
-    for e in entries:
-        ic = str(e.get("intent_class", "__unknown__"))
-        freq[ic] = freq.get(ic, 0) + int(e.get("frequency", e.get("count", 1)) or 1)
-    ranked = sorted(freq.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
-    keep = {ic for ic, _ in ranked}
-    selected = [e for e in entries if str(e.get("intent_class", "__unknown__")) in keep]
-    selected.sort(key=lambda e: (-freq[str(e.get("intent_class"))], str(e.get("id", ""))))
-    return selected[:n]
-
-
-def sandbox_run(recipe: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str], float, Optional[str]]:
-    """Execute a recipe in the sandbox; return (output, tool_calls
+                "min_quality_score": min(
+                    (r.quality_score for r in self.results),

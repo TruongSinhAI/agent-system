@@ -4,147 +4,86 @@
 Quality scoring for agent tasks.
 
 The raw success rate is binary and saturates at 100%, so it carries no signal.
-This module derives three informative metrics per task and folds them into a
-single `quality_score` in [0, 1], then aggregates it into a p10/p50/p90 trend
-with a low-tail alert.
+This module derives a single `QualityScore` in [0, 100] per task from four
+weighted signals, persists every score to `metrics/quality.db`, and exposes a
+`sysctl metrics` CLI for windowed reporting and worst-signature triage.
 
-Derived metrics
----------------
-1. self_consistency  -- rerun the task's final step at temperature 0 and compare
-                        outputs; similarity in [0, 1].
-2. revision_count    -- how many times the agent re-edited its own output before
-                        committing; higher is worse.
-3. human_override    -- set when the task is re-issued within 10 minutes with a
-                        similar prompt_hash.
+Signals
+-------
+a. validity      -- schema/parse check passed (1.0) or failed (0.0).
+b. confidence    -- verifier pass (1.0) or self-reported confidence in [0, 1].
+c. retry         -- retry/repair count; 0 retries = full marks, decaying as
+                    1 / (1 + retries).
+d. latency       -- latency against the p95 baseline for that task_signature;
+                    at-or-under baseline = full marks, over baseline the ratio
+                    baseline / latency.
 
 Aggregation
 -----------
-`quality_score = 0.50 * self_consistency
-               * (0.60 + 0.40 * exp(-revision_count))
-               * (1.0 if not human_override else 0.5)`
+`QualityScore = 100 * (W_VALIDITY * validity
+                     + W_CONFIDENCE * confidence
+                     + W_RETRY * retry
+                     + W_LATENCY * latency)`
 
-Trend: daily p10/p50/p90 of quality_score.
-Alert: p10 < 0.60 for 3 consecutive days.
+CLI
+---
+`sysctl metrics --window 7d`
+    prints p50/p95 latency, token cost per task, retry rate and mean
+    QualityScore over the trailing window.
+`sysctl metrics --worst 10`
+    prints the lowest-scoring task signatures over the trailing window.
 """
 
 from __future__ import annotations
 
+import argparse
 import math
+import os
+import sqlite3
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Iterable, Sequence
 
-# --- thresholds / weights ---------------------------------------------------
+# --- configuration ---------------------------------------------------------
 
-OVERRIDE_WINDOW_SECONDS = 10 * 60  # 10 minutes
-PROMPT_HASH_SIMILARITY = 0.85      # trigram similarity for "similar prompt_hash"
-P10_ALERT_THRESHOLD = 0.60
-P10_ALERT_CONSECUTIVE_DAYS = 3
+DB_PATH = Path(os.environ.get("SYSTCTL_QUALITY_DB", "metrics/quality.db"))
 
-W_SELF_CONSISTENCY = 0.50
-REVISION_DECAY = 0.40              # penalty = 0.6 + 0.4 * exp(-revision_count)
-OVERRIDE_PENALTY = 0.50
+W_VALIDITY = 0.35
+W_CONFIDENCE = 0.25
+W_RETRY = 0.20
+W_LATENCY = 0.20
+
+# Latency at or below the signature p95 baseline scores full marks; the decay
+# floor keeps a pathological run from scoring exactly zero.
+LATENCY_FLOOR = 0.10
+
+SCHEMA_VERSION = 1
 
 
 # --- helpers ----------------------------------------------------------------
 
-def trigram_similarity(a: str, b: str) -> float:
-    """Jaccard similarity over character trigrams; 1.0 for identical strings."""
-    if a == b:
-        return 1.0
-    if not a or not b:
-        return 0.0
-
-    def grams(s: str) -> set[str]:
-        pad = f"  {s} "
-        return {pad[i:i + 3] for i in range(len(pad) - 2)}
-
-    ga, gb = grams(a), grams(b)
-    union = ga | gb
-    if not union:
-        return 0.0
-    return len(ga & gb) / len(union)
+def task_signature(prompt_text: str) -> str:
+    """Stable signature for a task family: whitespace-folded, lowercased prompt."""
+    return " ".join(prompt_text.lower().split())[:120]
 
 
-def output_similarity(a: str, b: str) -> float:
-    """Blend exact match, line-set overlap and trigram similarity into [0, 1]."""
-    if a == b:
-        return 1.0
-    la = [ln.strip() for ln in a.splitlines() if ln.strip()]
-    lb = [ln.strip() for ln in b.splitlines() if ln.strip()]
-    sa, sb = set(la), set(lb)
-    union = sa | sb
-    line_overlap = len(sa & sb) / len(union) if union else 0.0
-    return 0.5 * line_overlap + 0.5 * trigram_similarity(a, b)
+def parse_window(spec: str) -> timedelta:
+    """Parse a window spec such as `7d`, `36h`, `30m` or `90s`."""
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    text = spec.strip().lower()
+    if not text:
+        raise ValueError("empty window spec")
+    unit = text[-1]
+    if unit not in units:
+        raise ValueError(f"unknown window unit in {spec!r}")
+    try:
+        magnitude = float(text[:-1])
+    except ValueError as exc:
+        raise ValueError(f"bad window spec {spec!r}") from exc
+    return timedelta(seconds=magnitude * units[unit])
 
-
-# --- model ------------------------------------------------------------------
-
-@dataclass
-class TaskRun:
-    task_id: str
-    prompt_hash: str
-    prompt_text: str
-    committed_at: datetime
-    final_step_output: str
-    rerun_outputs: Sequence[str] = field(default_factory=tuple)
-    revision_count: int = 0
-    success: bool = False
-
-
-@dataclass
-class ScoredTask:
-    task_id: str
-    committed_at: datetime
-    quality_score: float
-    self_consistency: float
-    revision_count: int
-    human_override: bool
-
-
-# --- per-task scoring -------------------------------------------------------
-
-def self_consistency_score(outputs: Sequence[str]) -> float:
-    """Similarity of the temperature-0 reruns against the committed output."""
-    if not outputs:
-        return 0.0
-    base = outputs[0]
-    return sum(output_similarity(base, o) for o in outputs[1:]) / max(1, len(outputs) - 1) \
-        if len(outputs) > 1 else 1.0
-
-
-def detect_human_override(task: TaskRun, recent: Iterable[TaskRun]) -> bool:
-    """True if the task was re-issued within 10 minutes with a similar prompt."""
-    for other in recent:
-        if other.task_id == task.task_id:
-            continue
-        dt = (task.committed_at - other.committed_at).total_seconds()
-        if 0 <= dt <= OVERRIDE_WINDOW_SECONDS:
-            if trigram_similarity(task.prompt_text, other.prompt_text) >= PROMPT_HASH_SIMILARITY:
-                return True
-    return False
-
-
-def score_task(task: TaskRun, recent: Iterable[TaskRun]) -> ScoredTask:
-    sc = self_consistency_score([task.final_step_output, *task.rerun_outputs])
-    override = detect_human_override(task, recent)
-    revision_penalty = 0.60 + 0.40 * math.exp(-max(0, task.revision_count))
-    score = W_SELF_CONSISTENCY * sc * revision_penalty * (OVERRIDE_PENALTY if override else 1.0)
-    return ScoredTask(
-        task_id=task.task_id,
-        committed_at=task.committed_at,
-        quality_score=max(0.0, min(1.0, score)),
-        self_consistency=sc,
-        revision_count=task.revision_count,
-        human_override=override,
-    )
-
-
-def score_tasks(tasks: Sequence[TaskRun]) -> list[ScoredTask]:
-    return [score_task(t, tasks) for t in tasks]
-
-
-# --- trend aggregation ------------------------------------------------------
 
 def percentile(values: Sequence[float], q: float) -> float:
     """Linear-interpolated percentile; q in [0, 1]."""
@@ -158,14 +97,18 @@ def percentile(values: Sequence[float], q: float) -> float:
     return xs[lo] + (xs[hi] - xs[lo]) * (pos - lo)
 
 
-def daily_trend(scored: Sequence[ScoredTask]) -> list[dict]:
-    """One row per UTC day: {date, p10, p50, p90, n}."""
-    by_day: dict[datetime, list[float]] = {}
-    for s in scored:
-        day = s.committed_at.astimezone(timezone.utc).replace(
-            hour=0, minute=0, second=0, microsecond=0)
-        by_day.setdefault(day, []).append(s.quality_score)
-    return [
-        {
-            "date": day.date().isoformat(),
-            "
+# --- signals ----------------------------------------------------------------
+
+def validity_signal(schema_ok: bool) -> float:
+    return 1.0 if schema_ok else 0.0
+
+
+def confidence_signal(confidence: float | None, verifier_passed: bool | None) -> float:
+    """Verifier pass dominates; otherwise use the self-reported confidence."""
+    if verifier_passed is True:
+        return 1.0
+    if verifier_passed is False:
+        return 0.0
+    if confidence is None:
+        return 0.0
+    return max(0.0

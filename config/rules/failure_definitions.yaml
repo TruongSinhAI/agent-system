@@ -1,0 +1,192 @@
+"""Graded outcome taxonomy and success-rate calculator.
+
+Replaces the previous binary pass/fail definition with a graded taxonomy and
+explicit near-miss rules:
+
+* ``SOFT_FAIL``        -- output is non-empty but fails schema validation or a
+                          verifier check.
+* ``RETRY_RECOVERED``  -- the first attempt failed but a retry succeeded.
+* ``DEGRADED``         -- latency > 2x p95 or token cost > 2x median.
+* ``EMPTY_OUTPUT``     -- the task returns success with zero-length content.
+
+The headline metrics are reported separately as ``hard_success_rate`` and
+``near_miss_rate``; an alert fires when ``near_miss_rate > 5%`` or
+``hard_success_rate < 99%``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from statistics import median
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+# --------------------------------------------------------------------------
+# Thresholds
+# --------------------------------------------------------------------------
+
+HARD_SUCCESS_RATE_FLOOR = 0.99
+NEAR_MISS_RATE_CEILING = 0.05
+LATENCY_P95_MULTIPLIER = 2.0
+TOKEN_MEDIAN_MULTIPLIER = 2.0
+
+
+# --------------------------------------------------------------------------
+# Taxonomy
+# --------------------------------------------------------------------------
+
+
+class Outcome(str, Enum):
+    """Graded outcome of a single task execution."""
+
+    HARD_SUCCESS = "hard_success"
+    SOFT_FAIL = "soft_fail"
+    RETRY_RECOVERED = "retry_recovered"
+    DEGRADED = "degraded"
+    EMPTY_OUTPUT = "empty_output"
+
+
+#: Every outcome that is not a clean hard success counts as a near miss.
+NEAR_MISS_OUTCOMES: frozenset[Outcome] = frozenset(
+    {
+        Outcome.SOFT_FAIL,
+        Outcome.RETRY_RECOVERED,
+        Outcome.DEGRADED,
+        Outcome.EMPTY_OUTPUT,
+    }
+)
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """One execution attempt of a task."""
+
+    succeeded: bool
+    content: str = ""
+    latency_ms: float = 0.0
+    token_cost: int = 0
+
+
+@dataclass(frozen=True)
+class TaskResult:
+    """Full record of a task execution, including retries."""
+
+    task_id: str
+    attempts: Sequence[Attempt]
+    schema_valid: bool = True
+    verifier_passed: bool = True
+    baseline_p95_latency_ms: float = 0.0
+    baseline_median_token_cost: float = 0.0
+
+    @property
+    final_attempt(self) -> Attempt:
+        return self.attempts[-1]
+
+    @property
+    first_attempt(self) -> Attempt:
+        return self.attempts[0]
+
+
+def classify(result: TaskResult) -> Outcome:
+    """Apply the graded taxonomy to a task result.
+
+    Ordering matters: emptiness and soft failures are evaluated before retry
+    recovery and degradation so that a single task is never double-counted.
+    """
+
+    if not result.attempts:
+        raise ValueError(f"task {result.task_id!r} has no attempts")
+
+    final = result.final_attempt
+
+    # EMPTY_OUTPUT: success reported, but zero-length content.
+    if final.succeeded and len(final.content) == 0:
+        return Outcome.EMPTY_OUTPUT
+
+    # SOFT_FAIL: non-empty output that fails schema validation or a verifier.
+    if final.succeeded and (not result.schema_valid or not result.verifier_passed):
+        return Outcome.SOFT_FAIL
+
+    if not final.succeeded:
+        return Outcome.SOFT_FAIL
+
+    # RETRY_RECOVERED: first attempt failed, a later attempt succeeded.
+    if any(not a.succeeded for a in result.attempts[:-1]):
+        return Outcome.RETRY_RECOVERED
+
+    # DEGRADED: latency > 2x p95 or token cost > 2x median.
+    if result.baseline_p95_latency_ms > 0 and final.latency_ms > (
+        LATENCY_P95_MULTIPLIER * result.baseline_p95_latency_ms
+    ):
+        return Outcome.DEGRADED
+
+    if result.baseline_median_token_cost > 0 and final.token_cost > (
+        TOKEN_MEDIAN_MULTIPLIER * result.baseline_median_token_cost
+    ):
+        return Outcome.DEGRADED
+
+    return Outcome.HARD_SUCCESS
+
+
+# --------------------------------------------------------------------------
+# Calculator
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class SuccessRateReport:
+    """Headline metrics plus the alert state derived from them."""
+
+    total: int
+    counts: Mapping[Outcome, int]
+    hard_success_rate: float
+    near_miss_rate: float
+    alerts: list[str] = field(default_factory=list)
+
+    @property
+    def alerting(self) -> bool:
+        return bool(self.alerts)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "total": self.total,
+            "counts": {o.value: self.counts[o] for o in Outcome},
+            "hard_success_rate": self.hard_success_rate,
+            "near_miss_rate": self.near_miss_rate,
+            "alerts": list(self.alerts),
+        }
+
+
+class SuccessRateCalculator:
+    """Computes ``hard_success_rate`` and ``near_miss_rate`` separately."""
+
+    def __init__(
+        self,
+        hard_success_floor: float = HARD_SUCCESS_RATE_FLOOR,
+        near_miss_ceiling: float = NEAR_MISS_RATE_CEILING,
+    ) -> None:
+        self.hard_success_floor = hard_success_floor
+        self.near_miss_ceiling = near_miss_ceiling
+
+    def compute(self, results: Iterable[TaskResult]) -> SuccessRateReport:
+        results = list(results)
+        counts = {outcome: 0 for outcome in Outcome}
+        for result in results:
+            counts[classify(result)] += 1
+
+        total = len(results)
+        hard_successes = counts[Outcome.HARD_SUCCESS]
+        near_misses = sum(counts[o] for o in NEAR_MISS_OUTCOMES)
+
+        hard_success_rate = hard_successes / total if total else 1.0
+        near_miss_rate = near_misses / total if total else 0.0
+
+        alerts: list[str] = []
+        if near_miss_rate > self.near_miss_ceiling:
+            alerts.append(
+                f"near_miss_rate {near_miss_rate:.2%} exceeds "
+                f"{self.near_miss_ceiling:.2%} ceiling"
+            )
+        if hard_success_rate < self.hard_success_floor:
+            alerts.append(
+                f"

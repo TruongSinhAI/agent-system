@@ -129,3 +129,18 @@ produce a new line, which is what keeps the store from filling with one record p
 task.
 
 Frequency gate
+
+Automatic post-task capture hook
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+On top of the hooks above, an automatic post-task capture hook runs after every successful task and
+writes one structured entry to the knowledge base. It is attached to the same success branch of the
+runner's completion path, fires unconditionally on finish, and never blocks or fails the task: any
+exception it raises is logged and swallowed. The entry it writes carries the full shape of the run::
+
+    {
+      "task_signature":   "file-edit:python:tests",
+      "inputs":           {"module": "src/edit.py", "symbol": "apply_edit", "test_selector": "-k edit"},
+      "final_output":     {"path": "src/edit.py", "schema": "python-module", "tests": "pass"},
+      "tool_calls":       ["edit", "pytest"],
+     
