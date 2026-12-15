@@ -148,6 +148,31 @@ success_criteria:
   unverified_is_not_success: true
   unverified_excluded_from_success_counts: true
   never_reclassify_unverified_as_success: true
+  verifiable_evidence_required_before_success: true
+  applies_to: every_task
+  minimum_evidence_items_per_task: 3
+  required_evidence_items:
+    - executable_check
+    - captured_check_output
+    - explicit_acceptance_assertion
+  accepted_executable_checks:
+    - test_run
+    - lint_pass
+    - build
+    - diff_against_spec
+  executable_check_must_be_run_not_asserted: true
+  captured_output_required: true
+  captured_output_must_be_actual_output_not_claim: true
+  explicit_acceptance_assertion_required: true
+  explicit_acceptance_assertion_must_state_criteria_met: true
+  missing_any_evidence_item_outcome: unverified
+  unverified_is_not_success: true
+  never_reclassify_unverified_as_success: true
+  schema:
+    success:
+      evidence_type: enum[test|lint|build|manual]
+      evidence_ref: string
+      criteria_met: boolean
   machine_checkable_gates:
     - tests_pass
     - build_succeeds
@@ -177,51 +202,4 @@ success_criteria:
         - failing_repro_case_now_passes
 
 completion_criteria:
-  version: 1
-  requires_verification_artifact_before_success: true
-  no_artifact_no_success: true
-  artifact_must_be_attached_to_task_record: true
-  artifact_must_be_actual_output_not_assertion: true
-  applies_to_all_tasks: true
-  code_tasks:
-    requires_verification_artifact: true
-    minimum_artifacts: 1
-    required_any_of:
-      - passing_test_run
-      - successful_lint
-      - successful_build
-      - documented_manual_verification_step
-    passing_test_run:
-      evidence_required:
-        - command_executed
-        - exit_code
-        - test_summary_output
-    successful_lint_or_build:
-      evidence_required:
-        - command_executed
-        - exit_code_zero
-        - captured_output
-    documented_manual_verification_step:
-      must_be_recorded_in: task_log
-      required_fields:
-        - performed_by
-        - performed_at
-        - procedure_followed
-        - observed_result
-        - matched_expected_result
-      claim_only_entry_is_invalid: true
-  non_code_tasks:
-    requires_explicit_acceptance_check: true
-    acceptance_check_target: stated_request
-    minimum_acceptance_checks: 1
-    accepted_acceptance_checks:
-      - requirement_by_requirement_confirmation_against_request
-      - produced_output_inspected_against_stated_request
-      - recorded_stakeholder_confirmation
-    required_record_fields:
-      - stated_request_reference
-      - check_performed
-      - observed_result
-      - verdict
-    acceptance_check_must_be_performed_not_asserted: true
-  statuses:
+ 

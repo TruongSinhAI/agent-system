@@ -117,3 +117,4 @@ difficulty_calibration_and_anti_workaround: |
   2. `unresolved` LIST (MANDATORY IN EVERY TASK RESPONSE):
      Every task response must contain an `unresolved` list enumerating anything that is uncertain,
      skipped, stubbed, simplified, deferred, or worked
+
