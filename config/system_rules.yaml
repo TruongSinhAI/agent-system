@@ -35,6 +35,59 @@ silent_failure_detection:
       status: success_with_retry
       fields: [task_type, retries_within_task, retry_delays_ms]
 
+  no_evidence_guardrail:
+    enabled: true
+    description: >
+      Guardrails that force prior-knowledge lookup, first-principles fallback,
+      and bounded silent retries when a task type is well-travelled or the
+      knowledge base is empty.
+
+    playbook_consultation:
+      trigger: task_type.run_count >= 50
+      requirement: >
+        The agent MUST consult knowledge/base and cite the matching playbook id
+        in its trace before emitting any artifact.
+      trace_field: playbook_id
+      on_no_match:
+        status: success
+        trace_field: playbook_id
+        value: none_matched
+        fallback: first_principles
+      fields: [task_type, run_count, playbook_id, kb_query_ts]
+
+    empty_kb_mode:
+      trigger: knowledge_base.size == 0
+      mode: first_principles_with_posthoc_writeback
+      requirement: >
+        Operate from first principles only (no playbook citation), and mandate
+        that a new knowledge/base entry is written on completion.
+      mandates:
+        - skip_playbook_citation
+        - derive_from_first_principles
+        - write_back_new_entry_on_completion
+      writeback:
+        required: true
+        target: knowledge/base
+        on_completion: true
+        entry_fields: [task_type, derivation, artifact_ref, created_ts]
+      on_missing_writeback:
+        status: failure
+        reason: kb_writeback_missing
+
+    silent_retry_cap:
+      max_silent_retries: 2
+      rule: >
+        Cap silent retries at 2; any retry beyond the visible record is logged
+        as a soft-failure signal to quality_scorer.
+      signal_target: quality_scorer
+      signal:
+        name: silent_retry
+        severity: soft_failure
+        fields: [task_type, retries_within_task, retry_delays_ms, playbook_id]
+      on_cap_exceeded:
+        status: failure
+        reason: silent_retry_cap_exceeded
+
   status_precedence:
     - failure
     - success_degraded

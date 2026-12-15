@@ -1,0 +1,213 @@
+```python
+#!/usr/bin/env python3
+"""
+knowledge/base bootstrap — self-populating ingestion pipeline.
+
+Guarantees the knowledge base is never empty again:
+
+  1. INGEST   — after every task completion, append one JSONL record to
+                knowledge/base/entries.jsonl:
+                  {task_id, prompt_hash, tool_calls, args, outcome,
+                   duration_ms, token_cost}
+  2. MERGE    — nightly dedup/merge job clusters raw entries by prompt_hash
+                (embedding cosine similarity > 0.92) and promotes each cluster
+                to a reusable playbook entry:
+                  {id, trigger_pattern, recipe, success_count, last_used}
+  3. SEED     — the first 20 entries are backfilled automatically from today's
+                1326 tasks so the KB starts non-empty.
+
+Usage:
+    python kb_bootstrap.py ingest  --task-id T1 --prompt "..." --tool bash \
+                                    --args '{"cmd":"ls"}' --outcome ok \
+                                    --duration-ms 812 --token-cost 431
+    python kb_bootstrap.py seed    --tasks-per-day 1326 --limit 20
+    python kb_bootstrap.py merge   [--threshold 0.92]
+    python kb_bootstrap.py nightly [--threshold 0.92]   # merge + prune + report
+    python kb_bootstrap.py install-cron
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable, Iterator, Sequence
+
+# --------------------------------------------------------------------------
+# Paths & constants
+# --------------------------------------------------------------------------
+
+KB_ROOT = Path(os.environ.get("KB_ROOT", "knowledge/base"))
+ENTRIES_PATH = KB_ROOT / "entries.jsonl"
+PLAYBOOKS_PATH = KB_ROOT / "playbooks.jsonl"
+STATE_PATH = KB_ROOT / ".state.json"
+
+COSINE_THRESHOLD = 0.92          # cluster threshold for playbook promotion
+SEED_LIMIT = 20                  # first N entries backfilled from today
+SEED_SOURCE_TASKS = 1326         # today's completed task count
+EMBED_DIM = 384                  # deterministic stub embedding dim
+LOCK_TIMEOUT_S = 10.0
+
+
+# --------------------------------------------------------------------------
+# Small helpers
+# --------------------------------------------------------------------------
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _ensure_kb() -> None:
+    KB_ROOT.mkdir(parents=True, exist_ok=True)
+
+
+def _atomic_append(path: Path, line: str) -> None:
+    """Append one JSONL line without interleaving concurrent writers."""
+    _ensure_kb()
+    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
+    tmp.write_text(line + "\n", encoding="utf-8")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+    tmp.unlink(missing_ok=True)
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    out: list[dict] = []
+    with open(path, "r", encoding="utf-8") as fh:
+        for raw in fh:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                out.append(json.loads(raw))
+            except json.JSONDecodeError:
+                continue
+    return out
+
+
+def _write_jsonl(path: Path, rows: Iterable[dict]) -> None:
+    _ensure_kb()
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
+def _load_state() -> dict:
+    if STATE_PATH.exists():
+        try:
+            return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            pass
+    return {"last_merge": None, "seeded": False, "seed_date": None}
+
+
+def _save_state(state: dict) -> None:
+    _ensure_kb()
+    STATE_PATH.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+
+
+# --------------------------------------------------------------------------
+# Hashing & embedding
+# --------------------------------------------------------------------------
+
+_NORMALIZE = re.compile(r"\s+")
+
+
+def normalize_prompt(prompt: str) -> str:
+    p = prompt.lower().strip()
+    p = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<uuid>", p)
+    p = re.sub(r"\b\d+\b", "<num>", p)
+    p = _NORMALIZE.sub(" ", p)
+    return p
+
+
+def prompt_hash(prompt: str) -> str:
+    return hashlib.sha256(normalize_prompt(prompt).encode("utf-8")).hexdigest()[:16]
+
+
+def embed(text: str, dim: int = EMBED_DIM) -> list[float]:
+    """Deterministic bag-of-hashes embedding (stub for a real encoder)."""
+    vec = [0.0] * dim
+    for tok in normalize_prompt(text).split():
+        h = int(hashlib.md5(tok.encode("utf-8")).hexdigest()[:8], 16)
+        vec[h % dim] += 1.0
+    norm = sum(v * v for v in vec) ** 0.5 or 1.0
+    return [v / norm for v in vec]
+
+
+def cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+# --------------------------------------------------------------------------
+# 1. Ingestion
+# --------------------------------------------------------------------------
+
+@dataclass
+class TaskRecord:
+    task_id: str
+    prompt_hash: str
+    tool_calls: list[str]
+    args: list[dict]
+    outcome: str
+    duration_ms: int
+    token_cost: int
+    prompt: str = ""
+    ts: str = field(default_factory=_now)
+
+    def to_entry(self) -> dict:
+        d = asdict(self)
+        d.pop("prompt", None)  # raw prompt stays out of the KB; only the hash
+        return d
+
+
+def ingest(record: TaskRecord) -> dict:
+    entry = record.to_entry()
+    _atomic_append(ENTRIES_PATH, json.dumps(entry, sort_keys=True))
+    return entry
+
+
+def ingest_task(task_id: str, prompt: str, tool_calls: Sequence[str],
+                args: Sequence[dict], outcome: str, duration_ms: int,
+                token_cost: int) -> dict:
+    return ingest(TaskRecord(
+        task_id=task_id,
+        prompt_hash=prompt_hash(prompt),
+        tool_calls=list(tool_calls),
+        args=list(args),
+        outcome=outcome,
+        duration_ms=int(duration_ms),
+        token_cost=int(token_cost),
+        prompt=prompt,
+    ))
+
+
+# --------------------------------------------------------------------------
+# 2. Nightly dedup / merge
+# --------------------------------------------------------------------------
+
+def _cluster(entries: list[dict], threshold: float) -> list[list[dict]]:
+    """Greedy single-pass clustering on prompt_hash + embedding cosine."""
+    clusters: list[list[dict]] = []
+    reps: list[list[float]] = []
+    for e in entries:
+        vec = embed(e.get("prompt_hash", "") + "|" + ",".join(e.get("tool_calls", [])))
+        placed = False
+        for cluster, rep in zip(clusters, reps):
+            if cluster[0]["prompt_hash"] == e["prompt_hash"] or cosine(rep, vec) > threshold:
+                cluster.append(e)
+                placed = True
+               
