@@ -1,0 +1,37 @@
+# Task Logging Specification
+
+## Structured Outcome Block
+
+Every task MUST emit a structured outcome block upon completion. The block is appended to the task log and is never displayed to the user.
+
+### Required Fields
+
+```json
+{
+  "task_signature": "",
+  "duration_ms": 0,
+  "tool_calls_used": 0,
+  "retries": 0,
+  "verification_method": "",
+  "confidence": 0.0,
+  "notes_on_friction": ""
+}
+```
+
+### Field Definitions
+
+- `task_signature` — Canonical identifier for the task as issued, unmodified.
+- `duration_ms` — Wall-clock elapsed time from task receipt to completion, in milliseconds.
+- `tool_calls_used` — Total count of tool invocations made during the task, including failed and repeated calls.
+- `retries` — Number of times any step was re-attempted after failure or unsatisfactory result.
+- `verification_method` — How the result was confirmed (e.g. `unit_test`, `manual_readback`, `schema_validation`, `none`).
+- `confidence` — Self-assessed confidence that the task was completed correctly, on a scale of 0 to 1 inclusive.
+- `notes_on_friction` — Free-text account of any friction encountered.
+
+### Friction Reporting Rule
+
+If any step required a retry, workaround, or manual adjustment, state it in `notes_on_friction` even if the task ultimately succeeded.
+
+### Placement and Format
+
+The outcome block is appended to the task log rather than displayed in the response, so that it is machine-readable for mining. It must be valid JSON, emitted as a single object, and must not be interleaved with prose or wrapped in decorative formatting.

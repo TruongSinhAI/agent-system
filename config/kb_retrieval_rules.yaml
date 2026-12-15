@@ -1,0 +1,74 @@
+# Knowledge Base — Retrieval & Lifecycle Rules
+
+## 1. Scope
+
+These rules govern how the knowledge base (KB) is consulted before and after task execution, how entries are aged out, and how usage is reported. They activate as soon as the KB contains at least one entry; while the KB is empty, all retrieval steps are no-ops and tasks proceed on base policy alone.
+
+---
+
+## 2. Pre-Task Retrieval
+
+Before any task starts:
+
+1. **Build the task signature.** Normalize the task into a signature tuple:
+   `(task_type, toolchain, target_shape, failure_surface, constraint_flags)`
+2. **Match against KB entries.** Score every entry whose `pattern_signature` is compatible with the task signature. Exact field matches weigh highest; partial matches are accepted only when at least the `task_type` and `toolchain` fields agree.
+3. **Inject the top-1 pattern.** Only the single highest-scoring entry is injected into the task context. Include:
+   - the pattern text,
+   - its **observed retry count** (the mean retries recorded across all prior successful applications),
+   - its entry ID and success rate, so the task can weigh the advice.
+4. **No match, no injection.** If no entry clears the match threshold, proceed without KB guidance rather than injecting a weak or speculative pattern.
+5. **Record the hit.** Increment the entry's `hit_count` and timestamp `last_used`, even if the task ultimately ignores the injected pattern.
+
+---
+
+## 3. Post-Task Reconciliation
+
+After task completion:
+
+1. Compare the observed outcome and retry behavior against any entry injected during pre-task retrieval.
+2. **Conflict detection.** If the outcome contradicts the injected entry — for example, the entry prescribed a retry strategy that did not reduce retries, the entry's pattern produced a failure the entry claims to prevent, or the entry's stated preconditions were demonstrably wrong — log a `kb_conflict` event containing:
+   - `entry_id`
+   - `task_id`
+   - `injected_pattern`
+   - `observed_outcome`
+   - `contradiction_type`
+3. Log the actual outcome against the entry regardless of conflict, updating its success tally and retry statistics.
+4. `kb_conflict` events are never silently dropped; they accumulate as evidence for demotion and review.
+
+---
+
+## 4. Auto-Demotion
+
+Entries degrade automatically rather than persisting on stale authority:
+
+- **Window:** the most recent **30 tasks** in which the entry was injected.
+- **Threshold:** if the entry's success rate over that window falls **below 80%**, the entry is auto-demoted.
+- **Action on demotion:**
+  1. Move the entry file to `knowledge_base/review/`.
+  2. Strip the entry from the active match index so it is no longer injected during pre-task retrieval.
+  3. Attach a demotion note recording the window, success rate, and any open `kb_conflict` events.
+- **Review path:** entries in `knowledge_base/review/` are either corrected and promoted back to the active index, or deleted. Promotion back requires a fresh 30-task window above the 80% threshold.
+
+---
+
+## 5. Pruning Support — `kb stats`
+
+`kb stats` emits a per-entry usage report so unused entries can be pruned:
+
+| Field | Meaning |
+|---|---|
+| `entry_id` | Stable identifier |
+| `hit_count` | Number of times injected during pre-task retrieval |
+| `hit_rate` | `hit_count` ÷ total tasks in the reporting window |
+| `last_used` | ISO date of the most recent injection |
+| `success_rate` | Successes ÷ injections over the 30-task window |
+| `conflicts` | Count of open `kb_conflict` events |
+| `status` | `active` \| `demoted` \| `stale` |
+
+**Pruning guidance:**
+- `hit_count = 0` over the reporting window, or `last_used` older than the reporting window, marks an entry as `stale` and a pruning candidate.
+- Entries with `hit_rate` near zero but high `success_rate` when used are narrow but valid — review rather than delete.
+- Entries that are both stale and carrying unresolved `kb_conflict` events should be deleted outright.
+
+Run `kb stats` on a fixed cadence so demotion and pruning decisions rest on comparable windows.
