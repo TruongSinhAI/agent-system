@@ -1,0 +1,38 @@
+require_output_nonempty: true
+require_schema_match: <task_type.schema>
+require_side_effect_confirmed: true   # applies to any task with a write side effect
+max_retries_before_degraded: 1
+
+# Post-execution assertion block (mandatory)
+# ------------------------------------------
+# Every task type MUST satisfy all of the following before it is counted as SUCCESS:
+#
+#   require_output_nonempty: true
+#     The task's output payload must be non-empty. An empty result is not a success.
+#
+#   require_schema_match: <task_type.schema>
+#     The output must validate against the schema declared by the task type.
+#     Tasks without a declared schema fail this assertion (see assertion_coverage).
+#
+#   require_side_effect_confirmed: true
+#     Mandatory for any task that performs a write side effect. The side effect
+#     must be independently confirmed (read-back, ack, or commit receipt) before
+#     the task may be counted as SUCCESS.
+#
+#   max_retries_before_degraded: 1
+#     A task failing any assertion is retried at most once; after that it is
+#     marked DEGRADED rather than SUCCESS.
+#
+# Failure handling:
+#   - A task that fails an assertion is REQUEUED, not counted. It contributes to
+#     neither the success count nor the failure count on the attempt that failed.
+#   - Requeue consumes one of the allowed retries (max_retries_before_degraded: 1).
+#   - Exhausting retries yields DEGRADED, which is reported separately from SUCCESS.
+#
+# Daily summary:
+#   assertion_coverage: <fraction of task types with a defined schema>
+#     Reported alongside the existing daily summary fields. It is the count of
+#     task types whose schema is defined, divided by the total number of task
+#     types. Task types without a schema cannot satisfy require_schema_match and
+#     are therefore always requeued/degraded, so this field quantifies how much
+#     of the workload is actually assertable.
