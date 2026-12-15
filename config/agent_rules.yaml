@@ -1,0 +1,41 @@
+```markdown
+# Knowledge Store Rules
+
+## Pre-flight retrieval (before planning)
+
+```
+on_task_start:
+  if knowledge_store.count > 0:
+      retrieve(k=3, min_score=0.75)
+      if hit:
+          include in context as 'prior_art'
+          require the planner to state explicitly whether it will reuse or diverge from the prior approach
+```
+
+- Retrieval is skipped entirely when the store is empty.
+- `k=3`, `min_score=0.75`: only the top 3 entries at or above the score threshold are considered.
+- Matches are injected into the task context under the key `prior_art`.
+- The plan must contain an explicit `prior_art_disposition` decision: `reuse` or `diverge`, with a one-line justification. A plan that ignores `prior_art` is invalid.
+
+## Post-task reflection (after execution)
+
+```
+on_task_end:
+  if outcome_score < 70 or retries > 0:
+      emit a structured 'lesson' entry with failure_mode taxonomy
+```
+
+- Trigger condition: `outcome_score < 70` **or** `retries > 0`.
+- Every emitted lesson must carry a `failure_mode` drawn from the fixed taxonomy:
+  - `timeout`
+  - `bad_param`
+  - `missing_perm`
+  - `wrong_tool`
+  - `ambiguous_intent`
+- Lessons are structured records, not free-text notes, so they remain retrievable by the pre-flight rule above.
+
+## Write gate
+
+- Never write knowledge entries for tasks whose `verification_pass` is `false`.
+- Unverified or failed work produces no knowledge-store entry, regardless of `outcome_score`, `retries`, or whether a `lesson` was emitted.
+```
