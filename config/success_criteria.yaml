@@ -32,4 +32,27 @@ replaces:
   - "implicit_success: no_exception_raised"       # deprecated, see metrics.aliases and reported_success_rate
   - "binary_success: exit_code == 0"              # deprecated, see legacy_exit_code_rule
   - "flat_verdict: PASS | FAIL | UNVERIFIED"      # deprecated, see outcome_states
-  -
+  - "implicit_success: no_exception_thrown"       # deprecated, see verification_gate
+
+# The implicit "no exception thrown = success" rule is removed. Success is now
+# established only by an explicit, per-task-type verification gate.
+verification_gate:
+  enforced_per: task_type
+  required_before_execution:
+    min_assertions: 1
+    min_acceptance_criteria: 1
+  assertion_kinds:
+    - output_schema_valid
+    - expected_artifact_exists
+    - non_empty_result
+    - downstream_validation_pass
+  on_no_assertion_satisfied: unverified
+  unverified_counts_as: not_success
+  unverified_is_reported_separately: true
+
+reported_success_rate:
+  numerator: verified
+  denominator: total
+  formula: verified / total
+  alongside: raw_rate
+  raw_rate_formula: outcome == success / total

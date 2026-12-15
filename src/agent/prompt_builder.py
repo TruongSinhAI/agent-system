@@ -1,22 +1,22 @@
 """Prompt assembly with retrieval-augmented prior experience.
 
-Adds a retrieval step that runs *before* the system prompt is rendered:
+Retrieval runs *before* the system prompt is rendered:
 
   1. embed the incoming task description,
   2. query `knowledge/entries.jsonl` and rank every candidate by cosine
      similarity against that embedding,
-  3. keep the top-3 entries whose similarity exceeds the floor (default 0.80),
-  4. inject the survivors under a `## Proven approaches for similar tasks`
-     header as compact blocks, one per hit, each carrying the entry's
-     `task_type`, its tool sequence, the key params it was recorded with and
-     its `success_count`,
+  3. keep the top-5 entries whose similarity clears the confidence floor
+     (default 0.70),
+  4. inject the survivors under a `PRIOR SUCCESSFUL APPROACHES` header as
+     compact blocks, one per hit, each carrying the entry's strategy, the
+     params it was recorded with and its observed duration,
   5. cap the whole injected block at a token budget (default 400),
   6. when zero entries clear the floor, inject
      `## No prior playbook — this is a novel task; record the winning sequence
      on completion` so the agent knows it is in exploration mode and should
      emit a KB entry on completion,
-  7. persist the retrieved entry ids onto the task trace as `kb_hits_used` so
-     retrieval precision can be measured downstream.
+  7. log the injected entry ids onto the task trace as `kb_hits_used` so
+     retrieval quality can be measured downstream.
 
 Retrieval happens *before planning*: the caller embeds the task statement,
 scores the entry corpus, and the resulting block is appended to the system
@@ -60,20 +60,20 @@ KB_SIMILARITY_FLOOR_ENV = "KB_SIMILARITY_FLOOR"
 
 KB_ENTRIES_PATH = "knowledge/entries.jsonl"
 
-KB_DEFAULT_TOP_K = 3
+KB_DEFAULT_TOP_K = 5
 KB_INJECTION_TOKEN_BUDGET = 400
-KB_SIMILARITY_FLOOR = 0.80
+KB_SIMILARITY_FLOOR = 0.70
 
-PLAYBOOK_HEADING = "## Proven approaches for similar tasks"
+PRIOR_HEADING = "PRIOR SUCCESSFUL APPROACHES"
 NO_PLAYBOOK_HEADING = (
     "## No prior playbook — this is a novel task; record the winning sequence "
     "on completion"
 )
-PLAYBOOK_INSTRUCTION = (
-    "The approaches below have been proven on comparable tasks; follow one only "
-    "when it genuinely fits, otherwise ignore them."
+PRIOR_INSTRUCTION = (
+    "The approaches below succeeded on comparable tasks; follow one only when "
+    "it genuinely fits, otherwise ignore them."
 )
-PLAYBOOK_DEVIATION_INSTRUCTION = "If you deviated from a playbook, append a diff note."
+PRIOR_DEVIATION_INSTRUCTION = "If you deviated from a prior approach, append a diff note."
 
 KB_HITS_FIELD = "kb_hits_used"
 KB_TRACE_FIELD = "kb_trace"
@@ -145,5 +145,5 @@ def _embed(text: str, kb: Optional[Any] = None) -> List[float]:
             logger.debug("kb.embed failed; falling back to hashing embedder", exc_info=True)
 
     digest = hashlib.sha256(text.encode("utf-8")).digest()
-    vector = [ (b / 127.5) - 1.0 for b in digest ]
-    # Widen to a usable dimensionality by re-hashing.
+    vector = [(b / 127.5) - 1.0 for b in digest]
+    # Widen to a usable dimensionality by re-hashing

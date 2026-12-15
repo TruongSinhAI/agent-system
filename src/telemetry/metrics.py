@@ -100,56 +100,28 @@ per line), separate from ``data/metrics/timeseries.jsonl`` so the raw
 per-task stream and the aggregated window stream can be rotated and
 compacted independently.
 
-Two consumers are added:
+Consumers are added:
 
 - ``metrics report`` -- prints the current 1h / 24h / 7d windows with
   p50 / p95 / p99 latency, token totals, and estimated cost, and accepts
   ``--window`` and ``--task-type`` filters.
+- ``metrics report --window 7d`` -- the same report pinned to the 7d
+  window, which is the widest retained view, so a week-long comparison can
+  be printed without also materialising the 1h and 24h windows.  It takes
+  the same ``--task-type`` filter and reads the window stream rather than
+  re-scanning ``logs/metrics.jsonl``.
 - a dashboard widget showing a sparkline of p95 latency over the retained
   history plus a bar chart of task-type volume.
 
-An alert fires when p95 latency rises more than 50% above its 7-day
-baseline.  The baseline is the p95 of the 7d window at the time the
-comparison is made; the trigger is ``p95_now > 1.5 * p95_baseline_7d``.
-The alert is evaluated per task type as well as globally, and is
-rate-limited so a single sustained regression produces one alert rather
-than one per evaluation tick.
+The dashboard widget renders four panels, all fed from the same window and
+daily-rollup structures so no panel re-reads the raw per-task stream:
 
-## TaskMetrics record and ``kb stats`` aggregators
-
-A dedicated ``TaskMetrics`` record carries the per-task numbers that the
-aggregators below are defined over::
-
-    {
-      "duration_ms": 1284,
-      "retry_count": 1,
-      "tool_call_count": 6,
-      "input_tokens": 3120,
-      "output_tokens": 842,
-      "success_class": "clean_with_retry"
-    }
-
-``success_class`` is one of ``'clean'`` (no retries, terminal on the first
-attempt), ``'clean_with_retry'`` (retries were attempted but the task
-still reached a terminal state), or ``'recovered'`` (the task failed at
-least once and a later attempt produced the accepted result).  It is
-derived at write time from ``retry_count`` and the attempt history, and is
-never recomputed on read, so a class assigned to a record stays stable
-across re-aggregation.
-
-``TaskMetrics`` is persisted to ``data/metrics.parquet`` by a post-task
-hook registered in the executor: the hook runs after the task reaches a
-terminal state, appends one row per task, and writes through to the
-Parquet file.  The hook is best-effort -- a failure to persist does not
-change the task's outcome, and the row is retried on the next tick rather
-than dropped.  The Parquet file is the columnar source for the aggregators
-below; ``logs/metrics.jsonl`` and ``data/metrics/timeseries.jsonl`` remain
-the raw append-only streams.
-
-Three aggregators are exposed through ``kb stats``, each taking an
-optional ``task_type`` filter and defaulting to all task types::
-
-- ``p50/p95_duration(task_type)`` -- median and 95th-percentile
-  ``duration_ms`` over the retained rows,
-- ``retry_rate(task_type)`` -- share of rows whose ``retry_count > 0``,
-  reported alongside the ``success_class`` breakdown
+1. success rate split by verified / unverified -- the share of terminal
+   tasks whose ``verification_signal.result`` is ``pass`` versus those that
+   reached a terminal state without a passing signal (``outcome`` such as
+   ``unverified_success``), reported per task type and globally;
+2. p50 / p95 task duration per ``task_type`` -- median and 95th-percentile
+   ``duration_ms`` grouped by task type, so a slow task class is visible
+   without being averaged away by the fast ones;
+3. token or cost per task per type -- ``tokens_in`` / ``tokens_out`` or
+   ``estimated_cost_usd`` normalised per task and grouped by ``task_type``,

@@ -1,4 +1,3 @@
-```python
 """Success-pattern harvesting.
 
 Walks the execution log for completed task traces, normalizes each trace into
@@ -7,12 +6,27 @@ promotes the highest-frequency clusters into the knowledge base as
 ``success_pattern`` entries.
 
 Scheduled on a daily cron and additionally after every 100th completed task.
+
+The same harvest is exposed as a CLI command::
+
+    kb harvest --days 7 --min-count 3 --out knowledge/entries.jsonl
+
+which scans the task execution log for the last N days, groups tasks by a
+normalized signature (task_type + tool sequence + input schema), and emits
+candidate knowledge entries for every signature seen at least ``--min-count``
+times. Entries are deduplicated against existing entries by signature hash; on
+collision the counters are merged instead of appending a duplicate row.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
 import logging
+import os
+import sys
+import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -22,6 +36,10 @@ log = logging.getLogger(__name__)
 
 HARVEST_INTERVAL_TASKS = 100
 HARVEST_CRON = "0 3 * * *"  # daily at 03:00
+
+ENTRIES_PATH = "knowledge/entries.jsonl"
+SIGNATURE_MIN_OCCURRENCES = 3
+DEFAULT_WINDOW_DAYS = 7
 
 
 @dataclass(frozen=True)
@@ -47,6 +65,39 @@ class TraceRecord:
         }
 
 
+def _tool_sequence_of(trace: dict) -> tuple[str, ...]:
+    steps = trace.get("tool_sequence") or trace.get("steps") or []
+    return tuple(s.get("tool", str(s)) if isinstance(s, dict) else str(s) for s in steps)
+
+
+def _input_schema_of(trace: dict) -> str:
+    """Normalized input schema fingerprint for a trace."""
+    schema = trace.get("input_schema")
+    if isinstance(schema, dict):
+        fields = sorted(str(k) for k in schema)
+    elif isinstance(schema, (list, tuple, set)):
+        fields = sorted(str(f) for f in schema)
+    else:
+        payload = trace.get("input") or trace.get("params") or {}
+        fields = sorted(str(k) for k in payload) if isinstance(payload, dict) else []
+    return ",".join(fields)
+
+
+def normalize_signature(trace: dict) -> str:
+    """task_type + tool sequence + input schema, in a stable comparable form."""
+    return "|".join(
+        (
+            str(trace.get("task_type", "unknown")),
+            ">".join(_tool_sequence_of(trace)),
+            "in(" + _input_schema_of(trace) + ")",
+        )
+    )
+
+
+def signature_hash(signature: str) -> str:
+    return hashlib.sha256(signature.encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
 class Harvester:
     """Harvests recurring success patterns from completed task traces."""
 
@@ -60,107 +111,17 @@ class Harvester:
     # ------------------------------------------------------------------
     # Trace iteration / normalization
     # ------------------------------------------------------------------
-    def _iter_completed_traces(self, days: int) -> Iterator[dict]:
+    def _in_window(self, trace: dict, cutoff: datetime) -> bool:
+        ts = trace.get("completed_at") or trace.get("started_at")
+        return ts is None or ts >= cutoff
+
+    def _iter_traces(self, days: int) -> Iterator[dict]:
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
         for trace in self.execution_log.iterate():
-            if trace.get("status") != "completed":
-                continue
-            ts = trace.get("completed_at")
-            if ts is not None and ts < cutoff:
+            if not self._in_window(trace, cutoff):
                 continue
             yield trace
 
-    @staticmethod
-    def _checksum(payload) -> str:
-        blob = repr(payload).encode("utf-8", errors="replace")
-        return hashlib.sha256(blob).hexdigest()[:16]
-
-    def _normalize(self, trace: dict) -> TraceRecord:
-        steps = trace.get("tool_sequence") or trace.get("steps") or []
-        return TraceRecord(
-            task_type=trace.get("task_type", "unknown"),
-            prompt_template=trace.get("prompt_template", ""),
-            tool_sequence=tuple(s.get("tool", str(s)) if isinstance(s, dict) else str(s) for s in steps),
-            duration_ms=int(trace.get("duration_ms", 0)),
-            token_cost=int(trace.get("token_cost", 0)),
-            output_checksum=self._checksum(trace.get("output")),
-            task_id=trace.get("task_id", ""),
-        )
-
-    # ------------------------------------------------------------------
-    # Clustering
-    # ------------------------------------------------------------------
-    def _cluster(self, records: Sequence[TraceRecord]) -> dict[str, list[TraceRecord]]:
-        """Group records by task_type, then by embedding similarity."""
-        by_type: dict[str, list[TraceRecord]] = defaultdict(list)
-        for rec in records:
-            by_type[rec.task_type].append(rec)
-
-        clusters: dict[str, list[TraceRecord]] = defaultdict(list)
-        for task_type, group in by_type.items():
-            for rec in group:
-                placed = False
-                for bucket in clusters[task_type]:
-                    if self._similar(rec, bucket[0]):
-                        bucket.append(rec)
-                        placed = True
-                        break
-                if not placed:
-                    clusters[task_type].append([rec])
-        return clusters
-
-    def _similar(self, a: TraceRecord, b: TraceRecord, min_similarity: float) -> bool:
-        if a.tool_sequence != b.tool_sequence:
-            return False
-        if self.embedder is None:
-            return a.prompt_template == b.prompt_template
-        return self.embedder.similarity(a.prompt_template, b.prompt_template) >= min_similarity
-
-    # ------------------------------------------------------------------
-    # Harvest
-    # ------------------------------------------------------------------
-    def harvest_successes(self, days: int = 7, min_similarity: float = 0.85) -> int:
-        records = [self._normalize(t) for t in self._iter_completed_traces(days)]
-        if not records:
-            log.info("harvest: no completed traces in last %s day(s)", days)
-            return 0
-
-        total = len(records)
-        clusters = self._cluster(records)
-        ranked = sorted(
-            ((t, c) for t, cs in clusters.items() for c in cs),
-            key=lambda tc: len(tc[1]),
-            reverse=True,
-        )[: self.top_n]
-
-        written = 0
-        for task_type, cluster in ranked:
-            count = len(cluster)
-            self.knowledge_base.write(
-                kind="success_pattern",
-                key=f"{task_type}:{cluster[0].output_checksum}",
-                value=cluster[0].as_dict(),
-                confidence=count / total,
-                provenance=[r.task_id for r in cluster if r.task_id],
-            )
-            written += 1
-
-        self._completed_since_last_run = 0
-        log.info("harvest: wrote %s pattern(s) from %s traces", written, total)
-        return written
-
-    # ------------------------------------------------------------------
-    # Scheduling hooks
-    # ------------------------------------------------------------------
-    def on_task_completed(self) -> int:
-        self._completed_since_last_run += 1
-        if self._completed_since_last_run >= HARVEST_INTERVAL_TASKS:
-            return self.harvest_successes()
-        return 0
-
-    def cron_spec(self) -> str:
-        return HARVEST_CRON
-
-    def run_daily(self) -> int:
-        return self.harvest_successes()
-```
+    def _iter_completed_traces(self, days: int) -> Iterator[dict]:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+       
