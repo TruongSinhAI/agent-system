@@ -1,0 +1,129 @@
+```yaml
+# anti-degenerate-feedback.yaml
+#
+# Rule set that fires on suspiciously CLEAN telemetry, not only on failures.
+# Rationale: a pipeline that reports 100% success, zero knowledge growth, and
+# unclassified outcomes is more likely to be lying than to be healthy. These
+# rules exist to force the system to prove it is working.
+
+version: 1
+scope: all_automated_workflows
+evaluation:
+  cadence: daily
+  telemetry_window_days: 7
+  on_violation: apply_action   # actions are declared per-rule below
+
+rules:
+
+  # ---------------------------------------------------------------------
+  # RULE 1: TOO CLEAN TO BE TRUE
+  # ---------------------------------------------------------------------
+  - id: degenerate_feedback_perfect_success
+    name: verbose_mode_on_suspicious_perfection
+    description: >
+      A 7-day streak of near-perfect success is treated as evidence that the
+      success signal has degenerated into a tautology. Force verbose outcome
+      logging and tighten the DEGRADED thresholds so that marginal regressions
+      surface instead of being absorbed as "still fine".
+    condition:
+      metric: success_rate
+      operator: ">="
+      value: 0.999
+      consecutive_days: 7
+      comparison: percent
+    actions:
+      enable_verbose_outcome_logging:
+        enabled: true
+        duration_tasks: 100          # next 100 tasks only, then re-evaluate
+        fields:
+          - task_id
+          - started_at
+          - finished_at
+          - raw_model_output
+          - tool_calls
+          - tool_results
+          - retry_count
+          - outcome_classification
+          - confidence_score
+      degrade_thresholds:
+        latency:
+          p95: p75                   # DEGRADED now triggers at p75 latency
+        token_budget:
+          value: 0.80                # DEGRADED at 80% of budget (was 100%)
+    reset:
+      after: 100_tasks_completed
+      on: success_rate_drops_below
+      reset_value: 0.999
+
+  # ---------------------------------------------------------------------
+  # RULE 2: KNOWLEDGE BASE NOT POPULATING
+  # ---------------------------------------------------------------------
+  - id: knowledge_not_populating
+    name: block_promotion_without_extractor
+    description: >
+      Work is completing but nothing is being learned. Until the extractor has
+      actually run at least once, no new automated workflow may be promoted.
+    condition:
+      all:
+        - metric: knowledge_base_entries
+          operator: "=="
+          value: 0
+        - metric: tasks_completed
+          operator: ">"
+          value: 50
+    emit:
+      severity: WARNING
+      code: WARNING:knowledge_not_populating
+      message: >
+        tasks_completed > 50 while knowledge_base_entries == 0. The extraction
+        stage is not producing durable knowledge. Promotion of new automated
+        workflows is blocked until the extractor runs at least once.
+    actions:
+      block_workflow_promotion: true
+      block_scope: new_automated_workflows   # existing workflows unaffected
+    unblock_when:
+      metric: extractor_runs_total
+      operator: ">="
+      value: 1
+      since: rule_first_triggered_at
+    actions_on_unblock:
+      block_workflow_promotion: false
+      clear_warning: WARNING:knowledge_not_populating
+
+  # ---------------------------------------------------------------------
+  # RULE 3: NULL OUTCOME IS A FAILURE, NOT A SUCCESS
+  # ---------------------------------------------------------------------
+  - id: require_outcome_classification
+    name: null_outcome_is_silent_failure
+    description: >
+      Every task record must carry a non-null outcome_classification. A null
+      is never coerced to success; it is recorded and aggregated as
+      SILENT_FAILURE.
+    condition:
+      metric: task_record.outcome_classification
+      operator: is_null
+      applies_to: every_task_record
+    allowed_values:
+      - SUCCESS
+      - PARTIAL_SUCCESS
+      - FAILURE
+      - SILENT_FAILURE
+      - ABORTED
+    actions:
+      on_null:
+        coerce_to: SILENT_FAILURE
+        never_default_to: SUCCESS
+        record:
+          flag: outcome_was_null
+          flag_value: true
+          log_severity: WARNING
+        count_as: failure_for_all_aggregates
+        include_in:
+          - success_rate
+          - degraded_threshold_evaluation
+          - rule_1_consecutive_streak   # breaks the perfect-success streak
+    validation:
+      reject_record_without_classification: false   # reject the record is NOT
+                                                    # allowed; coerce and flag
+      schema_enforcement: error_on_write_if_null_and_coercion_disabled
+```

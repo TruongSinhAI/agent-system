@@ -1,165 +1,95 @@
-Post-task learning pipeline.
+Knowledge-base ingestion pipeline (``learning.ingest``)
+-------------------------------------------------------
 
-After every task completes, an extractor turns the task record into a
-structured `KnowledgeEntry` which is:
+The hook above only records *what happened*; this section builds the
+ingestion path that turns those records into retrievable knowledge.
+``KnowledgeExtractor`` is the single end-of-task entry point: it runs the
+three extractors below against the finished task record, normalizes every
+result into a ``KnowledgeEntry``, and appends it to
+``data/knowledge_base/entries.jsonl`` (the same JSONL store the recall path
+reads and the FTS5 index is built from).
 
-  1. appended to ``data/knowledge_base/entries.jsonl`` (JSONL, one entry/line),
-  2. indexed into a SQLite FTS5 table at ``data/knowledge_base/index.db`` for
-     keyword + tag retrieval,
-  3. kept bounded by an LRU-by-recency eviction policy (max 5000 entries) so the
-     knowledge base compounds without unbounded growth.
+  ResolutionExtractor -- fires when a task needed **more than one attempt** or
+  **exceeded its baseline latency**.  The first attempt and the final attempt
+  are diffed (prompt normalization, tool-call deltas, error messages, retry
+  notes) and a ``resolution`` entry is emitted mapping the observed
+  ``failure_pattern`` onto the procedure that actually closed it out.  Tasks
+  that succeeded on the first attempt inside baseline latency emit nothing.
 
-On top of that, an auto-extraction pass runs after *every* completed task (not
-only failures): ``KnowledgeExtractor.extract(task_record)`` parses the task's
-prompt, plan, tool calls and final output and emits typed ``CandidateEntry``
-objects carrying ``{category, trigger_pattern, procedure, confidence,
-source_task_id}``.  Candidates scoring >= 0.7 are auto-committed to
-``kb/entries/`` as JSON; those scoring 0.4-0.7 are parked in ``kb/pending/``
-for human review.  Wire the pass into the task lifecycle with
-``wire_into_scheduler(scheduler)`` (or ``scheduler.add_post_completion_hook(
-PostCompletionHook().run)``) from ``src/core/scheduler.py`` so it fires for all
-318 daily tasks.
+  ProcedureExtractor -- fires when a task's **prompt hash recurs >= 3 times**
+  in the store's history.  The recurring prompts are clustered (hash bucket
+  first, then embedding clustering inside the bucket) and a single canonical
+  ``procedure`` entry is emitted for the cluster: the canonical prompt, the
+  merged tool-call sequence, and the argument schema shared by the cluster
+  members.  Sub-threshold clusters (1-2 occurrences) are not emitted.
 
-Typical use::
+  CorrectionExtractor -- fires when a **human edit, a revert, or negative
+  feedback** touches a task's output.  The original prompt pattern is linked to
+  the corrected output so the next retrieval surfaces the fix rather than the
+  mistake.  Untouched outputs emit nothing.
 
-    from learning.pipeline import LearningPipeline, PostCompletionHook
+Every emitted entry is written as one JSON line with the full ingestion
+schema::
 
-    pipeline = LearningPipeline()
-    hook = PostCompletionHook(pipeline=pipeline)
+    {
+      "id": "ke_9f2c1ab7",
+      "kind": "resolution",            # resolution | procedure | correction
+      "trigger_pattern": {
+        "embedding": [0.0, -0.13, ...], # dense vector of the trigger prompt
+        "keywords": ["sql", "migration", "lock timeout"]
+      },
+      "content": "...",                 # failure_pattern -> resolution,
+                                        # canonical procedure, or corrected output
+      "source_task_id": "task_20240612_0141",
+      "confidence": 0.5,
+      "created_at": "2024-06-12T09:14:07Z",
+      "hit_count": 0,
+      "last_hit_at": null,
+      "status": "candidate"             # candidate | promoted | archived
+    }
 
-    def on_task_done(task):
-        pipeline.learn(task)          # extract -> persist -> index -> evict
+``trigger_pattern`` always carries both forms so recall can use either: the
+embedding for similarity search and the keyword list for the FTS5 index.
+``kind`` records which extractor produced the entry; ``source_task_id`` is the
+provenance link back to the task record it was distilled from.
 
-    pipeline.recall("refactor sql migrations", tags=["sql"], limit=5)
+Entry lifecycle is driven by retrieval, not by time spent in the store::
+
+  * entries are written as ``status='candidate'`` and are only used for
+    ranking hints, never injected into prompts on their own;
+  * a **successful retrieval** (the entry was returned *and* the task it was
+    injected into completed successfully) increments ``hit_count`` and stamps
+    ``last_hit_at``; at the **3rd** successful retrieval the entry
+    auto-promotes to ``status='promoted'`` and becomes eligible for
+    retrieval-augmented prompting;
+  * entries that sit for **90 days with ``hit_count == 0``** are auto-archived
+    (``status='archived'``) by the sweeper: they stay in the JSONL for audit
+    but drop out of both the FTS5 index and recall results.
+
+The LRU-by-recency eviction described at the top of this document still
+applies on top of archiving, so the knowledge base compounds without growing
+without bound.
+
+    from learning.ingest import KnowledgeExtractor, KnowledgeEntry
+
+    extractor = KnowledgeExtractor(
+        entries_path="data/knowledge_base/entries.jsonl",
+        index_path="data/knowledge_base/index.db",
+        recurrence_threshold=3,     # prompt hash must recur >= 3 times
+        promote_after_hits=3,       # candidate -> promoted
+        archive_after_days=90,      # 0 hits -> archived
+    )
+
+    # end-of-task: run all three extractors, normalize, persist, index
+    for entry in extractor.extract(task_record):
+        assert isinstance(entry, KnowledgeEntry)
+        extractor.commit(entry)     # status='candidate' on write
+
+    # retrieval bumps hit_count / last_hit_at and auto-promotes at 3 hits
+    hits = extractor.recall("migration lock timeout", limit=5)
+
+    # lifecycle sweep (also run nightly)
+    extractor.sweep(now=None)       # promote / archive by hit_count + age
 
     # src/core/scheduler.py
-    wire_into_scheduler(scheduler)    # post-completion callback, every task
-
-Automatic post-task extraction (``knowledge.auto_extract``)
------------------------------------------------------------
-
-A second, self-contained hook runs after *every successful* task completion.
-``PostTaskAutoExtractor`` pulls four things out of the completed task record:
-
-  * the task **prompt** (``prompt`` / ``instruction`` / ``query``),
-  * the **final output** (``output`` / ``final_output`` / ``result``),
-  * the
-
-Automatic post-task knowledge distillation (``learning.distill``)
-----------------------------------------------------------------
-
-A third hook distills *every* completed task -- successful or not -- into
-durable, reusable knowledge.  On task completion the scheduler hands the raw
-record to ``distill_task()``, which serializes it into a ``TaskRecord`` and
-passes it to ``extract_entries()``.
-
-The serialized record carries four sections:
-
-  * ``spec``      -- the task spec (category, prompt, input signature, params),
-  * ``trace``     -- the full tool-call trace (tool name, args, result, status,
-                    latency, in call order),
-  * ``output``    -- the final output as delivered to the caller,
-  * ``retries``   -- any retry attempts, each with the failure reason, the
-                    correction applied, and the attempt index.
-
-``extract_entries(record) -> list[KnowledgeBase]`` then emits zero or more
-entries, each typed as one of:
-
-  * ``pattern``      -- a recurring trigger/situation and how it was resolved,
-  * ``tool_recipe``  -- an ordered, reusable sequence of tool calls that worked,
-  * ``pitfall``      -- a failure observed in the trace or retries, with the
-                       correction that avoided it.
-
-Every emitted entry carries the full provenance and lifecycle metadata::
-
-    KnowledgeBase(
-        type="tool_recipe",                 # pattern | tool_recipe | pitfall
-        source_task_id=record.task_id,      # task this was distilled from
-        trigger_conditions={                # when this entry applies
-            "category": record.spec["category"],
-            "input_signature": record.spec["input_signature"],
-        },
-        resolution="...",                   # what actually worked
-        confidence=0.5,                     # starts at 0.5, moves with evidence
-        hit_count=0,                        # incremented on every retrieval/use
-        last_used_at=None,                  # set on first retrieval or use
-    )
-
-Entries are written through ``KnowledgeBase.add(entry, dedupe=True)``.  With
-``dedupe=True`` the store embeds the entry's ``trigger_conditions`` +
-``resolution`` and merges any near-duplicate whose embedding similarity is
->= 0.92, folding the incoming evidence into the existing entry (bumping
-``confidence``, appending ``source_task_id`` to its provenance list) instead of
-storing a second copy.  Below the threshold the entry is stored as new.
-
-The hook is wired into the task-completion path and runs **asynchronously and
-non-blocking** -- it is never allowed to delay or fail the task itself -- with
-a hard **5 second timeout** after which distillation is abandoned and the
-record is dropped (logged, never raised)::
-
-    from learning.distill import distill_task, wire_distillation
-
-    # non-blocking, bounded at 5s
-    wire_distillation(scheduler, kb=kb, timeout=5.0)
-
-    # or attach directly
-    scheduler.add_post_completion_hook(
-        lambda record: distill_task(record, kb=kb, timeout=5.0),
-    )
-
-    # explicit form
-    record = serialize_task(task)              # spec + trace + output + retries
-    for entry in extract_entries(record):
-        kb.add(entry, dedupe=True)             # merge at 0.92 similarity
-
-``hit_count`` and ``last_used_at`` are maintained on retrieval, so the store
-self-prioritizes: entries that keep firing rise in ``confidence`` and recency,
-while stale ones are reclaimed by the existing LRU-by-recency eviction policy.
-
-Success patterns (``learning.success_pattern``)
------------------------------------------------
-
-A fourth hook, ``SuccessPatternExtractor``, learns from what *worked*.  For
-every task marked successful it serializes a compact procedure fingerprint and
-stores it in the knowledge store as a ``procedure`` entry with
-``confidence=0.5``:
-
-  * ``task_type``                    -- normalized task category,
-  * ``normalized_prompt_embedding``  -- embedding of the cleaned prompt,
-  * ``tool_call_sequence``           -- ordered tool names actually invoked,
-  * ``args_schema``                  -- inferred argument schema for that
-                                        sequence,
-  * ``duration_ms``                  -- wall-clock cost of the successful run,
-  * ``retry_count``                  -- retries needed before success,
-  * ``output_checksum``              -- checksum of the final output, used as a
-                                        cheap identity for the result shape.
-
-Deduplication is cosine similarity against existing ``procedure`` entries: a
-match **above 0.92** is treated as the same procedure, so instead of inserting a
-duplicate the store increments ``hit_count`` and recomputes confidence as
-``min(0.99, 0.5 + 0.05 * hit_count)``.  Anything at or below the threshold is
-inserted as a new entry at ``confidence=0.5``.
-
-``retrieve_procedure(task_type, k=3)`` returns the top-``k`` procedures for a
-task type, ranked by ``confidence`` then recency, for retrieval-augmented
-prompting::
-
-    from learning.success_pattern import SuccessPatternExtractor, wire_extractor
-
-    extractor = SuccessPatternExtractor(kb=kb)
-
-    # post-task hook: serialize -> dedupe/merge -> persist
-    wire_extractor(scheduler)
-    # or: scheduler.add_post_completion_hook(extractor.run)
-
-    # retrieval-augmented prompting
-    procedures = kb.retrieve_procedure("sql_migration_refactor", k=3)
-    prompt = render_with_procedures(task_prompt, procedures)
-
-Because the procedure store is currently empty, it is seeded by a one-off
-back-fill over the last 30 days of task logs.  The back-fill streams the logs,
-reuses the same serializer and the same 0.92 cosine deduplication rule, and
-replays each successful task so that repeated procedures accumulate
-``hit_count`` (and therefore confidence) rather than being stored repeatedly --
-with 486 tasks logged today alone, the historical corpus is large enough to
-populate the store before the hook is relied on.
+    extractor.wire_into_scheduler(scheduler)   # runs once per completed task
