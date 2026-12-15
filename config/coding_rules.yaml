@@ -140,3 +140,101 @@ success_criteria:
     alert_action: surface_unverified_outcome_stream_for_review
 
 per_task_logging:
+  append_retrospective_entry: true
+  retrospective_timing: after_task_completion_and_after_verification
+  retrospective_required_when_any_trigger_present: true
+  knowledge_base_lookup_required_at_task_start: true
+  knowledge_base_lookup_recorded_in_task_record: true
+
+post_task_retrospective:
+  enabled: true
+  applies_to: every_task
+  position_in_lifecycle: after_task_end_and_verification
+  must_not_be_skipped_when_trigger_present: true
+  triggers:
+    - novel_error
+    - non_obvious_fix
+    - rejected_approach
+    - repeated_pattern
+  trigger_detection:
+    novel_error:
+      definition: error_signature_not_present_in_knowledge_base
+      detection_source: error_signature_match_against_knowledge_base
+    non_obvious_fix:
+      definition: resolution_required_reasoning_not_directly_implied_by_error_message_or_docs
+      detection_source: agent_session_trace
+    rejected_approach:
+      definition: approach_attempted_then_abandoned_without_reaching_verification
+      detection_source: agent_session_trace_and_workaround_register
+    repeated_pattern:
+      definition: same_error_signature_or_same_fix_applied_multiple_times
+      detection_source: retry_counter_and_knowledge_base_signature_index
+  knowledge_base_entry:
+    storage: knowledge_base
+    entry_format: structured_record
+    append_only: true
+    required_fields:
+      - trigger
+      - context
+      - failed_approach
+      - resolution
+      - verification_evidence
+    field_definitions:
+      trigger: the_error_signature_or_pattern_or_event_that_necessitated_the_retrospective
+      context: minimal_reproducible_situation_and_surrounding_assumptions
+      failed_approach: what_was_tried_and_why_it_was_rejected
+      resolution: the_change_that_satisfied_the_required_conditions
+      verification_evidence: artifact_reference_proving_the_resolution_held
+    verification_evidence_requirements:
+      must_reference_artifact: true
+      acceptable_artifact_sources:
+        - test_runner_exit_code
+        - build_runner_exit_code
+        - linter_exit_code
+        - schema_validator_exit_code
+        - human_confirmation_record
+      entry_incomplete_without_evidence: true
+      entry_without_evidence_status: unverified
+    incomplete_entry_status: incomplete
+    recorded_at: task_end
+  minimum_capture_threshold:
+    auto_generate_entry_when_any_condition_holds: true
+    conditions:
+      attempts_greater_than: 2
+      user_correction_count_greater_than: 0
+      retries_greater_than: 0
+      workarounds_applied_greater_than: 0
+      human_confirmation_required: true
+    attempt_counting:
+      source: retry_counter_and_agent_session_trace
+      counts:
+        - implementation_attempts
+        - verification_attempts_after_failure
+    threshold_evaluation: automatic
+    threshold_bypasses_trigger_judgment: true
+    below_threshold_still_logged_when_trigger_present: true
+  knowledge_base_lookup:
+    required_at: task_start
+    performed_before_planning_and_before_coding: true
+    lookup_keys:
+      - error_signature
+      - component_path
+      - task_type
+    lookup_result_required_in_task_record: true
+    matched_entry_must_be_applied_or_explicitly_rejected_with_reason: true
+    lookup_skipped_status: unverified
+    lookup_record_fields:
+      - lookup_performed_at
+      - query_keys
+      - matched_entries
+      - applied_or_rejected_with_reason
+  enforcement:
+    retrospective_missing_status: unverified
+    retrospective_missing_blocks_verified_success: true
+    threshold_hit_without_entry_status: unverified
+    entry_appended_without_verification_evidence_status: unverified
+    tracked_metrics:
+      - retrospective_entries_appended
+      - threshold_triggered_tasks
+      - tasks_missing_retrospective
+      - knowledge_base_hit_rate_at_task_start
