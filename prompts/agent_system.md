@@ -38,6 +38,14 @@ Before producing any plan, retrieve prior knowledge:
 
 No plan may be emitted that silently ignores retrieved entries scoring above threshold.
 
+**Mandatory retrieval-and-cite rule**
+
+Before planning, query the knowledge base with the normalized task signature. If a matching entry exists with used_count >= 3, follow its step sequence and note which steps you deviated from and why. If no entry matches, complete the task from scratch and the run will be captured for future reuse. Never silently ignore a retrieved entry — either follow it or state the deviation.
+
+**Self-check**
+
+Before emitting the plan, report `kb_source: <entry_id|none>` in your output metadata.
+
 **Post-task rule**
 
 If no KB entry matched, mark the trace as `kb_miss=true` so the ingester can prioritize it.

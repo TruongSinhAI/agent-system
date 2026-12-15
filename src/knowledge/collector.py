@@ -157,20 +157,4 @@ fires on success and failure alike, and schedules the nightly promotion job::
 
     install_post_task_collector(task_runner)
 
-:func:`install_auto_capture` wires :meth:`KnowledgeCollector.record` into the
-executor's success branch and schedules the nightly ``kb dedupe`` job::
-
-    from src.core.knowledge import install_auto_capture
-
-    install_auto_capture(executor)
-
-:func:`install_post_task_extractor` wires :meth:`PostTaskExtractor.record`
-into the same completion callback (success branch only), honours the
-``dry_run`` flag and the task-type allowlist, and schedules the nightly
-:func:`promote_verified` job::
-
-    from src.core.knowledge import install_post_task_extractor
-
-    install_post_task_extractor(
-        task_runner,
-        dry_run=False,
+:func:`install_auto_capture` wires :meth
