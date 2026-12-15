@@ -133,4 +133,9 @@ quality = w1 * output_validated
 
 | Term | Range | Definition |
 | --- | --- | --- |
-| `output_validated` | 0–1 | 1.0 if the artifact is non-empty, schema-valid, and free of
+| `output_validated` | 0–1 | 1.0 if the artifact is non-empty, schema-valid, and free of |
+|  |  | truncation markers; otherwise the fraction of those three checks that pass |
+| `latency_percentile_score` | 0–1 | `1 - percentile_rank(latency_ms)` within the 30-day |
+|  |  | distribution for the same `task_type`; 0.5 when the distribution is empty |
+| `normalized_token_cost` | 0–1 | `min(1, tokens_consumed / token_budget)` for the task class |
+| `user_acceptance` | 0–

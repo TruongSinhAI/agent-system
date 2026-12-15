@@ -1,26 +1,21 @@
-"""Silent-failure detector.
+"""Scheduled anomaly-detection agent.
 
-Runs hourly over the trailing 24h window of traces and flags five classes of
-silent failure:
+Runs hourly over ``metrics/quality_history.jsonl`` and ``knowledge/base.jsonl``
+and flags three conditions:
 
-  1. ``retry``            -- tasks with ``attempts > 1``
-  2. ``latency_spike``    -- task latency > 3x the rolling median for its
-                             ``task_signature``
-  3. ``tool_loop``        -- the same tool called > 5 times within one trace
-  4. ``empty_success``    -- a step reported ``success`` but produced an empty
-                             output payload
-  5. ``automation_candidate`` -- a ``task_signature`` recurring > 10x/day
+  1. ``duration_rise``   -- a ``task_type`` whose mean duration rises more than
+                            40% over the trailing 24h window
+  2. ``stale_knowledge`` -- a knowledge entry retrieved more than 20 times with
+                            a below-0.6 average quality score
+  3. ``zero_volume``     -- a ``task_type`` with zero volume for 3 consecutive
+                            days (silent regression or dead code path)
 
-Findings are appended to ``data/anomalies.jsonl`` (one JSON object per line,
-deduplicated by ``fingerprint`` within the run) and exposed to the dashboard
-via ``load_findings`` / ``dashboard_payload``.
+Findings are appended to ``reports/anomalies.md`` (one Markdown section per run,
+deduplicated by ``fingerprint`` within the run) and surfaced by the
+``status --anomalies`` CLI subcommand.
 
-A scheduled agent (``agent run anomaly --window 24h``) additionally compares
-the current window against a 7-day rolling baseline on four axes: task-type mix
-shift, p95 latency drift, retry-rate increase, and tool-call-count increase.
-Any breach is written to the KB tagged ``anomaly``, summarised on one line, and
-appended to ``reports/anomalies.log``. The agent is installed as a cron entry
-(see ``install_cron``).
+The agent is installed as a cron entry (see ``install_cron``) and can be run
+manually with ``python -m anomaly_agent agent run --window 24h``.
 """
 
 from __future__ import annotations
@@ -30,43 +25,29 @@ import json
 import os
 import statistics
 import subprocess
-import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 WINDOW_HOURS = 24
-RETRY_ATTEMPT_THRESHOLD = 1
-LATENCY_MULTIPLIER = 3.0
-TOOL_REPEAT_THRESHOLD = 5
-AUTOMATION_MIN_PER_DAY = 10
+DURATION_RISE_THRESHOLD = 0.40
+KB_MIN_RETRIEVALS = 20
+KB_QUALITY_THRESHOLD = 0.6
+ZERO_VOLUME_DAYS = 3
 
-BASELINE_DAYS = 7
-MIX_SHIFT_THRESHOLD = 0.15
-LATENCY_DRIFT_THRESHOLD = 25.0
-RETRY_RATE_DELTA = 0.05
-TOOL_CALL_DELTA = 0.25
-
-ANOMALIES_PATH = Path(os.environ.get("ANOMALIES_PATH", "data/anomalies.jsonl"))
-TRACES_PATH = Path(os.environ.get("TRACES_PATH", "data/traces.jsonl"))
-KB_PATH = Path(os.environ.get("KB_PATH", "data/kb.jsonl"))
-ANOMALY_LOG_PATH = Path(os.environ.get("ANOMALY_LOG_PATH", "reports/anomalies.log"))
+HISTORY_PATH = Path(os.environ.get("QUALITY_HISTORY_PATH", "metrics/quality_history.jsonl"))
+KB_PATH = Path(os.environ.get("KB_PATH", "knowledge/base.jsonl"))
+ANOMALIES_PATH = Path(os.environ.get("ANOMALIES_PATH", "reports/anomalies.md"))
 KB_TAG = "anomaly"
 CRON_SCHEDULE = "0 * * * *"
-CRON_COMMAND = "python -m silent_failure_agent agent run anomaly --window 24h"
+CRON_COMMAND = "python -m anomaly_agent agent run --window 24h"
 
 SEVERITY = {
-    "retry": "low",
-    "latency_spike": "medium",
-    "tool_loop": "high",
-    "empty_success": "high",
-    "automation_candidate": "low",
-    "mix_shift": "medium",
-    "latency_drift": "medium",
-    "retry_rate": "medium",
-    "tool_call_increase": "high",
+    "duration_rise": "medium",
+    "stale_knowledge": "medium",
+    "zero_volume": "high",
 }
 
 
@@ -92,6 +73,14 @@ class Finding:
             sort_keys=True,
         )
 
+    def to_markdown(self) -> str:
+        summary = self.detail.get("summary", "")
+        return (
+            f"- **{self.kind}** (`{self.severity}`) — {summary}\n"
+            f"  - fingerprint: `{self.fingerprint}`\n"
+            f"  - detail: `{json.dumps(self.detail, sort_keys=True)}`\n"
+        )
+
 
 def _fp(*parts: Any) -> str:
     raw = "|".join(str(p) for p in parts)
@@ -115,4 +104,59 @@ def _parse_ts(value: Any) -> datetime | None:
 
 
 def _parse_window(value: Any) -> timedelta:
-    text
+    text = str(value).strip().lower()
+    if text.endswith("h"):
+        return timedelta(hours=float(text[:-1]))
+    if text.endswith("d"):
+        return timedelta(days=float(text[:-1]))
+    return timedelta(hours=float(text or WINDOW_HOURS))
+
+
+def _iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
+    if not path.exists():
+        return
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                yield row
+
+
+def _mean(values: Sequence[float]) -> float:
+    return statistics.fmean(values) if values else 0.0
+
+
+def _mean_duration(rows: Iterable[Mapping[str, Any]]) -> float:
+    durations = [
+        float(row["duration_s"])
+        for row in rows
+        if row.get("duration_s") is not None
+    ]
+    return _mean(durations)
+
+
+def detect_duration_rise(
+    rows: Sequence[Mapping[str, Any]], now: datetime | None = None
+) -> list[Finding]:
+    """Flag task types whose mean duration rose > 40% over the trailing 24h."""
+    reference = now or _now()
+    current_start = reference - timedelta(hours=WINDOW_HOURS)
+    previous_start = current_start - timedelta(hours=WINDOW_HOURS)
+
+    current: dict[str, list[float]] = defaultdict(list)
+    previous: dict[str, list[float]] = defaultdict(list)
+    for row in rows:
+        ts = _parse_ts(row.get("ts") or row.get("timestamp"))
+        duration = row.get("duration_s")
+        task_type = row.get("task_type")
+        if ts is None or duration is None or not task_type:
+            continue
+        bucket = current if ts >= current_start else previous if ts >= previous_start else None
+        if bucket is not None:
+            bucket[str(task_type)].append(float

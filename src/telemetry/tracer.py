@@ -81,6 +81,28 @@ Field notes:
 
 The record is written once, on task completion, as the final line of the task's span group. It is append-only like every other span.
 
+## Per-step trace records
+
+In addition to spans, every tool invocation emits one structured **step record** — a single JSON line appended to the same date partition as the trace. Step records are the flat, query-friendly view of a task: they can be scanned and filtered without reconstructing the span tree.
+
+```json
+{"task_id":"task_01JQ...","step_index":0,"tool_name":"search","args_hash":"sha256:4ab1...","latency_ms":412,"status":"ok","retry_of":null}
+{"task_id":"task_01JQ...","step_index":1,"tool_name":"write_file","args_hash":"sha256:77de...","latency_ms":88,"status":"ok","retry_of":null}
+{"task_id":"task_01JQ...","step_index":2,"tool_name":"write_file","args_hash":"sha256:77de...","latency_ms":95,"status":"ok","retry_of":1}
+```
+
+Field notes:
+
+- `task_id` — the task the step belongs to; the join key to the root task record.
+- `step_index` — zero-based position of the step within the task, assigned in start order. Gaps never occur; a retried invocation consumes a new index.
+- `tool_name` — the tool invoked.
+- `args_hash` — digest of the rendered tool arguments. Two steps with the same `tool_name` and `args_hash` are the same logical call.
+- `latency_ms` — wall-clock duration of the invocation, in milliseconds.
+- `status` — `ok | error | cancelled`.
+- `retry_of` — `null` for a first attempt; otherwise the `step_index` of the invocation being retried.
+
+Step records are written once, immediately after the invocation completes, and are append-only. They mirror the `tool` spans one-for-one; the span carries the tree position, the step record carries the flat ordering.
+
 ## Hourly rollup
 
 On the hour boundary, a rollup job reads the previous hour's partitions and aggregates task records into `rollups/hourly/YYYY-MM-DD-HH.jsonl`, grouped by `task_class` and tool name:
@@ -109,50 +131,4 @@ On the hour boundary, a rollup job reads the previous hour's partitions and aggr
 - Path: `traces/YYYY-MM-DD.jsonl`
 - Append-only. Lines are never rewritten; a span is written once on completion.
 - Rotation is by date only. No in-place compaction.
-- Rollups: `rollups/hourly/YYYY-MM-DD-HH.jsonl`, one file per hour.
-
-## Log propagation
-
-All log lines for a task carry `trace_id`:
-
-```json
-{"ts":"2025-01-01T00:00:01.000Z","level":"info","trace_id":"01JQ...","msg":"tool started","tool":"search"}
-```
-
-## Knowledge base propagation
-
-Every knowledge base record written during a task carries the originating `trace_id`:
-
-```json
-{"id":"kb_...","trace_id":"01JQ...","content":"...","created_at":"2025-01-01T00:00:02.000Z"}
-```
-
-## Replay
-
-```
-traces replay --trace-id <id>
-```
-
-Reconstructs the exact execution sequence for a trace by reading `traces/*.jsonl`, selecting spans with the matching `trace_id`, ordering them by `started_at` (ties broken by `span_id`), and rendering them as a tree via `parent_span_id`.
-
-Options:
-
-- `--trace-id <id>` — required. The trace to reconstruct.
-- `--from <date>` / `--to <date>` — restrict the date partitions scanned (default: all).
-- `--format text|json` — output rendering (default: `text`).
-
-Exit status is `0` if the trace is found, `3` if no spans match `--trace-id`.
-
-## Trace CLI
-
-```
-traces trace <task_id>
-```
-
-Reconstructs a single task's full timeline: the root task record (including `task_class`, `prompt_hash`, `tool_calls[]`, token totals, `retry_count`, and `outcome`) followed by every child span in `started_at` order, indented under its parent.
-
-Options:
-
-- `--from <date>` / `--to <date>` — restrict the date partitions scanned (default: all).
-- `--format text|json` — output rendering (default: `text`).
-- `--spans-only` — omit the task record header and render only the span tree.
+- Rollups: `rollups/hourly/YYYY-MM-DD-HH.jsonl`, one file per hour

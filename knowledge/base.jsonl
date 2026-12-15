@@ -59,6 +59,13 @@ The empty base is now bootstrapped by an auto-capture pipeline: after each task 
 store, and a `kb query --type <task_type>` lookup injects the top-3 matching prior traces into the planner prompt as
 few-shot exemplars.
 
+The empty base is now bootstrapped by an automatic post-task distillation step: after every completed task a structured
+entry
+`{task_id, timestamp, task_type, prompt_hash, tools_used, duration_ms, tokens, outcome, extracted_pattern, reusable_snippet}`
+is written to `knowledge/base.jsonl`, the file is backfilled by seeding it with 20 entries derived from today's 1143
+tasks (clustered by `task_type`, keeping the highest-frequency pattern per cluster), and a retrieval hook injects the
+top-3 semantically similar entries into the system prompt before execution.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
@@ -69,15 +76,4 @@ few-shot exemplars.
   (see below)
 - Post-task capture hook: `kb_capture` post-execution step in the task runner, appending one JSON line per completed
   task to `knowledge/base.jsonl` (see below)
-- Automatic writer: after every task completes, appends one structured entry
-  `{task_type, input_signature, approach_taken, tool_sequence, duration_ms, outcome, timestamp}` to
-  `knowledge/base.jsonl` (see below)
-- Auto-capture record: after every successful task, appends one structured record
-  `{task_id, intent, tool_sequence, params_hash, duration_ms, tokens, outcome_signature}` to `knowledge/base.jsonl`
-- Distillation step: after each successful task, `distill(task_result)` writes a compact
-  `{task_type, inputs_signature, winning_approach, output_hash, seen_count}` entry to `knowledge/base.jsonl` (see below)
-- Ingestion pipeline: after each task completion, writes one structured record
-  `{task_id, intent, tools_used, params_hash, duration_ms, outcome, reusable_pattern}` to `knowledge/base.jsonl` (see below)
-- Compaction job: `scripts/kb_compact.py`, nightly, clusters records
-- Auto-capture pipeline: after every completed task, appends one structured record
-  `{task_id, timestamp, task_type, input_signature, tool_sequence, duration_ms, outcome, notes}` to
+- Automatic writer: after every task completes, appends
