@@ -7,6 +7,29 @@ pre_completion_self_check: |
   most likely to be wrong; (3) the specific check that would falsify it; (4) anything you could
   not verify. If verification was not possible, say so explicitly rather than inferring success.
 
+  INDEPENDENT VERIFICATION & FAILURE REPORTING (MANDATORY BEFORE MARKING A TASK COMPLETE):
+  Before marking any task complete, state explicitly whether the result was independently
+  verified versus merely asserted:
+  - independently_verified: true only if the result was confirmed by an external, observable
+    means — the code/command was actually executed, a test was run and passed, the change was
+    diff-checked or read back from the file/system, or an equivalent observable check was
+    performed.
+  - verification_method: the specific check used (e.g. `pytest tests/test_x.py`, `diff`,
+    read-back of the edited file, live API response). Empty only when independently_verified
+    is false.
+  - verification_status: exactly one of the following enum values:
+    `verified_success | unverified_success | failed`
+      - verified_success: task completed AND the result was independently verified.
+      - unverified_success: task appears complete but NO independent verification was
+        possible or performed — say so plainly; do not present it as verified.
+      - failed: the task could not be completed, or completion is uncertain.
+  If a task could not be completed, or if completion is uncertain or unconfirmed, it MUST be
+  reported as `failed` with the specific reason (what blocked it, what remains unresolved, and
+  what would be needed to finish it). Never default to success, never report a partial or
+  speculative result as a clean success, and never substitute an inferred outcome for an
+  observed one. A task with no independent verification is at most `unverified_success` and must
+  never be recorded as `verified_success`.
+
   PRE-COMPLETION DISCLOSURE (MANDATORY BEFORE MARKING A TASK COMPLETE):
   Before marking any task complete, state all three of the following explicitly:
   - confidence: a confidence level in the completed result (high / medium / low)
@@ -106,17 +129,4 @@ pre_completion_self_check: |
   NEAR-MISS & UNCERTAINTY REPORTING (MANDATORY ON EVERY COMPLETED TASK):
   Surface soft failures explicitly rather than letting them disappear into a success flag.
   Report all of the following for each completed task:
-  - workarounds_used: any workaround, hack, substitution, or undocumented behavior you had to
-    work around to get the task done
-  - failed_and_retried: any step that failed and was retried, including what failed and how many
-    attempts it took
-  - assumptions_made: every assumption made where a requirement was ambiguous or unconfirmed
-  - confidence_level: one of high / medium / low on the completed task
-
-  STATUS LABELING RULE — "SUCCEEDED AFTER RETRY" IS NOT A CLEAN SUCCESS:
-  A task that "succeeded after retry" or "succeeded with a workaround" must NOT be reported as a
-  clean success. Record it as `success_with_retry` or `success_with_workaround` (whichever applies,
-  or both) and route it to the `near_miss` log. Reserve `success` for tasks whose first attempt
-  passed verification with no retry, no workaround, and no unresolved assumption.
-
-  NEAR
+  -

@@ -139,6 +139,60 @@ success_criteria:
     alert_condition: unverified_success_rate > 0.20
     alert_action: surface_unverified_outcome_stream_for_review
 
+per_task_logging:
+  enabled: true
+  granularity: per_task
+  one_record_per_task: true
+  recorded_fields:
+    task_type:
+      kind: categorical
+      required: true
+      enumerated_per_task: true
+    attempt_count:
+      kind: integer
+      required: true
+      min_value: 1
+    tool_errors:
+      kind: composite
+      required: true
+      fields:
+        count:
+          kind: integer
+          required: true
+          min_value: 0
+        error_class:
+          kind: categorical
+          required: true
+          one_recorded_per_error: true
+          recorded_when: count > 0
+          zero_value_when_count_is_zero: none
+    latency_ms:
+      kind: integer
+      required: true
+      unit: milliseconds
+      min_value: 0
+  retention:
+    days: 30
+    applies_to: per_task_records
+    prune_policy: delete_records_older_than_30_days
+    prune_frequency: daily
+  aggregation:
+    expose_as: breakdown_by_task_type
+    group_by: task_type
+    single_aggregate_only: false
+    suppress_single_aggregate_as_primary_view: true
+    metrics_per_task_type_group:
+      - task_count
+      - attempt_count_total
+      - attempt_count_max
+      - tool_error_count_total
+      - tool_errors_by_class
+      - latency_ms_total
+      - latency_ms_p50
+      - latency_ms_p95
+      - latency_ms_max
+    breakdown_reported_alongside_any_aggregate: true
+
 knowledge_capture:
   enabled: true
   hook:
@@ -161,56 +215,4 @@ knowledge_capture:
       - problem_signature
       - approach
       - verification_command
-      - outcome
-      - reusable_pattern
-      - tags
-    fields:
-      task_type:
-        type: string
-        required: true
-      problem_signature:
-        type: string
-        required: true
-        role: dedupe_key
-      approach:
-        type: string
-        required: true
-      verification_command:
-        type: string
-        required: true
-      outcome:
-        type: enum
-        required: true
-        allowed_values:
-          - success
-          - unverified
-          - failure
-      reusable_pattern:
-        type: string
-        required: true
-      tags:
-        type: array
-        items: string
-        required: true
-        min_items: 0
-    validation: schema_must_validate_before_write
-    reject_on_invalid: true
-  dedupe:
-    key: problem_signature
-    strategy: replace_existing
-    on_duplicate: update_existing_entry
-    preserve_original_created_at: true
-    refresh_last_seen_at: true
-    increment_occurrence_count: true
-  capacity:
-    scope: per_task_type
-    max_entries: 50
-    approximate: true
-    eviction:
-      strategy: recency_based
-      order_by: last_seen_at
-      evict_oldest_first: true
-      evict_when_over_capacity: true
-  storage:
-    index_by: task_type
-    lookup_by: problem_signature
+      -
