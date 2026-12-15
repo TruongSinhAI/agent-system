@@ -54,3 +54,33 @@ Rules:
 - Assertions are evaluated **after** the task returns, by the Verifier (Section 2.3), never by the executing agent.
 - An assertion that is declared but **cannot be evaluated** (missing path, unparsable output, absent artifact) is a failure, not a pass — reason code `OV1_ASSERTION_UNEVALUABLE`.
 - Partial satisfaction of a multi-assertion contract is a failure. The unmet assertions are enumerated in `failed_assertions[]` so that the failure is explicit
+
+---
+
+## 4. Post-Completion Verification Gate
+
+A task is not finished when it returns; it is finished when it has passed the gate. Immediately after a task is marked complete — and **before** the completion is written to the run log, aggregated into any rate, or surfaced to a caller — the orchestrator must run a **lightweight self-check** that re-asserts the task's own `acceptance_criteria` against the artifact the task actually produced. The gate is cheap by design (target: < 200 ms, no re-execution of the task, no network-dependent assertions beyond the existence probes in 4.2) so that it can be applied to every task without exception.
+
+### 4.1 Gate procedure
+
+For every task marked complete, in order:
+
+1. Load the task's pre-declared `acceptance_criteria` (Section 2.1). Criteria added after emit time are ignored by the gate and logged as `GATE_CRITERIA_MUTATED`.
+2. Evaluate each assertion against the produced output, using the assertion classes of Section 3.1.
+3. Run the four **baseline checks** of Section 4.2, which apply to every task regardless of declared criteria.
+4. Classify the result as `verified`, `unverified`, or `contradicted` (Section 4.3).
+5. Write the classification, the per-check results, and the reason codes onto the **task record** as `gate_label`, `gate_checks[]`, and `gate_reasons[]` (Section 4.4).
+6. If the label is not `verified`, set `soft_fail: true` and route the task to the `soft_fail` counter instead of the success counter (Section 4.5).
+
+The gate never re-runs the task and never mutates its output. A gate that cannot run at all (checker crash, unreadable artifact) yields `unverified`, never `verified`.
+
+### 4.2 Baseline checks (mandatory for every task)
+
+These four checks run even when `acceptance_criteria` is sparse, and each produces a boolean plus a reason code on failure.
+
+| # | Check | Pass condition | Reason code on failure |
+|---|---|---|---|
+| BG-1 | Non-empty output | Declared output path exists and has ≥ `min_bytes` (default 1) | `GATE_EMPTY_OUTPUT` |
+| BG-2 | Schema / parse validity | Declared output parses under its declared format and contains all `required` fields with matching `types` | `GATE_SCHEMA_INVALID` |
+| BG-3 | Referenced files & URLs exist | Every local path referenced in the output exists and is non-empty; every referenced URL resolves with a non-error status within the probe timeout | `GATE_MISSING_REFERENCE` |
+| BG-4 | No placeholder text | Output contains no placeholder markers: `TODO`, `TBD`, `FIXME`, `XXX`, `lorem ipsum`, `<placeholder>`, `{{...}}`, `...truncated...`, or an empty template block | `GATE_PLACE

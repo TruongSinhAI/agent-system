@@ -1,47 +1,60 @@
 #!/usr/bin/env python3
 """kb — operator-facing knowledge-base CLI.
 
-Provides the ``kb`` subcommand group with four actions:
+Provides the ``kb`` subcommand group with four verbs:
 
-  kb seed --from-traces [--days 7] [--json]
-                                        backfill the knowledge base from the
-                                        last 7 days of traces using
-                                        ``auto_ingest``; only traces with a
-                                        finished status are considered.
-  kb stats [--json]                     print entry count, coverage by
-                                        task_type, the top 10 reused patterns
-                                        and stale entries (>30d untouched).
-  kb prune [--stale-days 30] [--json]   archive and drop entries untouched for
-                                        longer than the window.
-  kb export --format jsonl|md [--out P] [--json]
-                                        serialise the live index to JSONL or
-                                        Markdown for sharing or re-import.
+  kb search <query> [--limit 5] [--tag T] [--kind K] [--no-embed] [--json]
+                                        BM25 over entry text, optionally
+                                        blended with an embedding score
+                                        (reciprocal-rank fusion); returns the
+                                        top N with signature, reuse_count and
+                                        last_used.
+  kb stats [--json]                     entries, top-20 signatures by reuse,
+                                        average duration by category and
+                                        stale entries (>30d untouched).
+  kb promote <id> [--json]              manually mark an entry as
+                                        canonical/preferred so retrieval and
+                                        the daily summary prefer it.
+  kb prune [--stale-days 30] [--min-reuse 1] [--dry-run] [--json]
+                                        archive low-reuse entries to
+                                        ``knowledge/archive.jsonl`` and drop
+                                        them from the live index.
 
 Every subcommand accepts ``--json`` so the output can be piped into scripts.
 
 Entries live in a single JSON index at ``data/knowledge/index.json`` (override
-with ``KB_INDEX_PATH``).  Alongside it
+with ``KB_INDEX_PATH``).  Archived entries are appended, one JSON object per
+line, to ``data/knowledge/archive.jsonl``.
 
-``kb`` also exposes a small authoring and delivery surface that sits on top of
-the same index:
-
-  kb add <text> [--tags a,b] [--kind K] [--json]
-                                        write
+``kb stats`` is also the single source of truth for the reuse curve: the daily
+summary imports :func:`stats_payload` / :func:`daily_summary_lines` so the
+operator sees reuse, not just task count.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import sys
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 DEFAULT_INDEX_PATH = Path("data/knowledge/index.json")
-DEFAULT_ARCHIVE_PATH = Path("data/knowledge/archive.json")
+DEFAULT_ARCHIVE_PATH = Path("data/knowledge/archive.jsonl")
 DEFAULT_STALE_DAYS = 30
-DEFAULT_SEED_DAYS = 7
+DEFAULT_SEARCH_LIMIT = 5
+DEFAULT_TOP_SIGNATURES = 20
+DEFAULT_MIN_REUSE = 1
+
+BM25_K1 = 1.5
+BM25_B = 0.75
+RRF_K = 60
+
+_TOKEN_RE = re.compile(r"[a-z0-9_]+")
 
 
 def _now() -> datetime:
@@ -59,6 +72,12 @@ def _index_path() -> Path:
     import os
 
     return Path(os.environ.get("KB_INDEX_PATH", DEFAULT_INDEX_PATH))
+
+
+def _archive_path() -> Path:
+    import os
+
+    return Path(os.environ.get("KB_ARCHIVE_PATH", DEFAULT_ARCHIVE_PATH))
 
 
 def _load_index(path: Optional[Path] = None) -> List[Dict[str, Any]]:
@@ -90,111 +109,50 @@ def _age_days(entry: Dict[str, Any]) -> float:
     return (_now() - ts).total_seconds() / 86400.0
 
 
-def cmd_seed(args: argparse.Namespace) -> int:
-    from src.traces.auto_ingest import auto_ingest
-
-    days = args.days
-    cutoff = _now() - timedelta(days=days)
-    added = auto_ingest(since=cutoff, dry_run=args.dry_run)
-    payload = {"days": days, "since": cutoff.isoformat(), "added": added}
-    if args.json:
-        print(json.dumps(payload, indent=2, sort_keys=True))
-    else:
-        print(f"seeded {added} entries from the last {days} day(s) of traces")
-    return 0
+def _signature(entry: Dict[str, Any]) -> str:
+    sig = entry.get("signature")
+    if sig:
+        return str(sig)
+    parts = [str(entry.get("task_type") or entry.get("category") or "unknown")]
+    parts.extend(str(t) for t in entry.get("tags", [])[:3])
+    return ":".join(parts)
 
 
-def cmd_stats(args: argparse.Namespace) -> int:
-    entries = _load_index()
-    by_type: Dict[str, int] = {}
-    for e in entries:
-        key = e.get("task_type") or "unknown"
-        by_type[key] = by_type.get(key, 0) + 1
-    top = sorted(entries, key=lambda e: e.get("reuse_count", 0), reverse=True)[:10]
-    stale = [e for e in entries if _age_days(e) > DEFAULT_STALE_DAYS]
-    if args.json:
-        print(
-            json.dumps(
-                {
-                    "count": len(entries),
-                    "coverage_by_task_type": by_type,
-                    "top_reused": [
-                        {"id": e.get("id"), "reuse_count": e.get("reuse_count", 0)}
-                        for e in top
-                    ],
-                    "stale": len(stale),
-                },
-                indent=2,
-                sort_keys=True,
-            )
-        )
-    else:
-        print(f"entries: {len(entries)}")
-        for k, v in sorted(by_type.items()):
-            print(f"  {k}: {v}")
-        print("top reused:")
-        for e in top:
-            print(f"  {e.get('id')} x{e.get('reuse_count', 0)}")
-        print(f"stale (>{DEFAULT_STALE_DAYS}d untouched): {len(stale)}")
-    return 0
+def _tokenize(text: str) -> List[str]:
+    return _TOKEN_RE.findall(text.lower())
 
 
-def cmd_prune(args: argparse.Namespace) -> int:
-    entries = _load_index()
-    keep, dropped = [], []
-    for e in entries:
-        (dropped if _age_days(e) > args.stale_days else keep).append(e)
-    if not args.dry_run and dropped:
-        archive = DEFAULT_ARCHIVE_PATH
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        existing = json.loads(archive.read_text()) if archive.exists() else []
-        archive.write_text(json.dumps(existing + dropped, indent=2), encoding="utf-8")
-        _save_index(keep)
-    if args.json:
-        print(json.dumps({"stale_days": args.stale_days, "pruned": len(dropped)}, indent=2))
-    else:
-        print(f"pruned {len(dropped)} entries older than {args.stale_days}d")
-    return 0
+def _entry_text(entry: Dict[str, Any]) -> str:
+    chunks = [
+        str(entry.get("title") or ""),
+        str(entry.get("body") or ""),
+        str(entry.get("signature") or ""),
+        " ".join(str(t) for t in entry.get("tags", [])),
+        str(entry.get("task_type") or ""),
+    ]
+    return " ".join(chunks)
 
 
-def cmd_export(args: argparse.Namespace) -> int:
-    entries = _load_index()
-    if args.format == "jsonl":
-        text = "\n".join(json.dumps(e, sort_keys=True) for e in entries)
-    else:
-        text = "\n\n".join(f"## {e.get('title', e.get('id'))}\n\n{e.get('body', '')}" for e in entries)
-    if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
-    else:
-        print(text)
-    if args.json:
-        print(json.dumps({"format": args.format, "entries": len(entries)}))
-    return 0
-
-
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="kb", description="knowledge-base CLI")
-    sub = p.add_subparsers(dest="command", required=True)
-
-    s = sub.add_parser("seed", help="backfill the KB from recent traces")
-    s.add_argument("--from-traces", action="store_true", required=True)
-    s.add_argument("--days", type=_parse_days, default=DEFAULT_SEED_DAYS)
-    s.add_argument("--dry-run", action="store_true")
-    s.add_argument("--json", action="store_true")
-    s.set_defaults(func=cmd_seed)
-
-    s = sub.add_parser("stats", help="entry count, coverage, top reused, stale")
-    s.add_argument("--json", action="store_true")
-    s.set_defaults(func=cmd_stats)
-
-    s = sub.add_parser("prune", help="archive stale entries")
-    s.add_argument("--stale-days", type=_parse_days, default=DEFAULT_STALE_DAYS)
-    s.add_argument("--dry-run", action="store_true")
-    s.add_argument("--json", action="store_true")
-    s.set_defaults(func=cmd_prune)
-
-    s = sub.add_parser("export", help="serialise the live index")
-    s.add_argument("--format", choices=["jsonl", "md"], required=True)
-    s.add_argument("--out")
-    s.add_argument("--json", action="store_true")
-    s.set_defaults(func=
+def _bm25(
+    query_terms: Sequence[str], docs: Sequence[List[str]]
+) -> List[float]:
+    if not docs or not query_terms:
+        return [0.0] * len(docs)
+    lengths = [len(d) or 1 for d in docs]
+    avgdl = sum(lengths) / len(lengths)
+    tf: List[Counter] = [Counter(d) for d in docs]
+    df: Counter = Counter()
+    for term in query_terms:
+        if any(term in d for d in docs):
+            df[term] += 1
+    n = len(docs)
+    scores = [0.0] * n
+    for term in query_terms:
+        if term not in df:
+            continue
+        idf = math.log(1.0 + (n - df[term] + 0.5) / (df[term] + 0.5))
+        for i in range(n):
+            f = tf[i][term]
+            if not f:
+                continue
+            denom = f + BM25_K1 * (1.0 - BM2
