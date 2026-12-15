@@ -74,12 +74,4 @@ the same index:
                                         task type and prepends them to that task's
                                         system prompt as a ``## Retrieved
                                         knowledge`` block, each line prefixed with
-                                        its entry id.
-
-``kb inject`` is wired into the task dispatcher: before a task is handed to its
-executor, the dispatcher calls it with the task's type, splices the returned
-block into the head of the system prompt, and appends one record per injected
-entry to ``data/knowledge/injections.jsonl`` (task id, entry id, score, rank).
-Those records are what ``kb stats`` counts as reuse, so an entry that is
-repeatedly injected scores higher and survives ``kb prune``, while one that is
-never retrieved drifts into the archive.
+                                        its entry

@@ -1,23 +1,23 @@
 """Prompt assembly with retrieval-augmented prior experience.
 
-Adds a `retrieve_context(task)` step that runs *before* prompt assembly:
+Adds a retrieval step that runs *before* the system prompt is rendered:
 
-  1. embed the task statement,
-  2. query the knowledge base for the top-k (default 3) entries whose
-     signature similarity exceeds the floor (default 0.70),
-  3. inject the survivors under a clearly delimited
-     `<retrieved_prior_experience>` block that instructs the model to apply
-     them only when relevant,
-  4. log the retrieved entry IDs into the task trace so retrieval quality is
-     measurable downstream.
+  1. embed the current task description,
+  2. query `knowledge/entries` and rank every candidate by cosine similarity
+     against that embedding,
+  3. keep the top-k (default 3) entries whose similarity exceeds the floor
+     (default 0.80),
+  4. inject the survivors under a clearly delimited `PROVEN PATTERNS` block,
+     one line per hit, formatted as
+     `- [score 92, applied 14x] <pattern>`,
+  5. cap the whole block at a token budget (default 600),
+  6. log the injected entry ids onto the task record as `kb_hits_used` so
+     retrieval effectiveness can be measured downstream.
 
-Prior-experience injection happens *before planning*: the caller runs
-`knowledge.search(task_description, k=3)` and the resulting heuristics are
-appended to the system prompt inside a fenced
-`### Prior successful approaches` block, each hit carrying its entry id,
-approach, tools and parameters. The prompt also requires a post-task
-`knowledge_feedback` field (`none | confirmed | contradicted` plus the
-consulted entry ids) so the ingest pipeline can score and retire weak entries.
+Retrieval happens *before planning*: the caller embeds the task statement,
+scores the entry corpus, and the resulting patterns are appended to the
+system prompt. Each injected line carries the entry's rounded similarity
+score and its application count.
 
 After the task completes, `record_outcome()` updates the rolling
 `usefulness_score` of every consulted entry: +1 when the task succeeded fast
@@ -26,7 +26,7 @@ correction. Entries whose rolling score drops below 0 are pruned by `prune()`
 and removed from `knowledge/entries/` on the next flush.
 
 The whole feature is gated behind the `KB_INJECTION_ENABLED` environment flag
-and bounded by a max injected-token budget (default 800). When the flag is off,
+and bounded by a max injected-token budget (default 600). When the flag is off,
 the knowledge base is empty/unreachable, or every candidate falls below the
 similarity floor, the step degrades gracefully to a zero-context result: the
 prompt is assembled exactly as it would have been without retrieval.
@@ -53,15 +53,19 @@ logger = logging.getLogger(__name__)
 KB_INJECTION_ENABLED_ENV = "KB_INJECTION_ENABLED"
 KB_TOP_K_ENV = "KB_TOP_K"
 KB_INJECTION_TOKEN_BUDGET_ENV = "KB_INJECTION_TOKEN_BUDGET"
+KB_SIMILARITY_FLOOR_ENV = "KB_SIMILARITY_FLOOR"
 
 KB_DEFAULT_TOP_K = 3
 KB_INJECTION_TOKEN_BUDGET = 600
+KB_SIMILARITY_FLOOR = 0.80
 
-PRIOR_EPISODES_HEADING = "## Relevant prior episodes"
-PRIOR_EPISODES_INSTRUCTION = (
-    "Apply the episodes below only when they are relevant to the current task; "
-    "they are precedent, not instructions."
+PROVEN_PATTERNS_HEADING = "PROVEN PATTERNS"
+PROVEN_PATTERNS_INSTRUCTION = (
+    "The patterns below have been proven on comparable tasks; apply one only "
+    "when it genuinely fits, otherwise ignore them."
 )
+
+KB_HITS_FIELD = "kb_hits_used"
 
 # --------------------------------------------------------------------------- #
 # Token budgeting
@@ -91,6 +95,15 @@ def _top_k() -> int:
     return value if value > 0 else KB_DEFAULT_TOP_K
 
 
+def _similarity_floor() -> float:
+    raw = os.environ.get(KB_SIMILARITY_FLOOR_ENV, "")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return KB_SIMILARITY_FLOOR
+    return value if 0.0 < value <= 1.0 else KB_SIMILARITY_FLOOR
+
+
 def _flag_enabled() -> bool:
     return os.environ.get(KB_INJECTION_ENABLED_ENV, "").strip().lower() in {
         "1",
@@ -101,89 +114,67 @@ def _flag_enabled() -> bool:
 
 
 # --------------------------------------------------------------------------- #
-# Prior-episode rendering
+# Embedding + cosine similarity
 # --------------------------------------------------------------------------- #
 
 
-def _one_line_note(hit: Mapping[str, Any]) -> str:
-    note = str(hit.get("note") or hit.get("summary") or "").strip()
-    if not note:
-        approach = str(hit.get("approach") or "").strip()
-        note = approach or "prior episode with a comparable signature"
-    return " ".join(note.split())[:160]
+def _embed(text: str, kb: Optional[Any] = None) -> List[float]:
+    """Embed `text`, preferring the knowledge base's own embedder.
 
-
-def _render_hit(index: int, hit: Mapping[str, Any]) -> str:
-    tool_sequence = hit.get("tool_sequence") or hit.get("tools") or []
-    if isinstance(tool_sequence, str):
-        tool_sequence = [tool_sequence]
-    tools = " -> ".join(str(step) for step in tool_sequence) or "n/a"
-    duration = hit.get("duration_ms")
-    duration_text = f"{int(duration)} ms" if isinstance(duration, (int, float)) else "n/a"
-    entry_id = hit.get("id") or hit.get("entry_id") or "unknown"
-    return (
-        f"{index}. [{entry_id}] tools: {tools} | duration: {duration_text} | "
-        f"note: {_one_line_note(hit)}"
-    )
-
-
-def render_prior_episodes(hits: Sequence[Mapping[str, Any]], budget: int) -> str:
-    """Render the `## Relevant prior episodes` section, capped at `budget` tokens.
-
-    Returns an empty string when there are no hits or no hit fits the budget,
-    so the caller can skip the section entirely.
+    Falls back to a deterministic hashing embedding so retrieval still works
+    (degraded, but non-crashing) when the kb exposes no embedder.
     """
-    if not hits:
-        return ""
+    embedder = getattr(kb, "embed", None)
+    if callable(embedder):
+        try:
+            vector = embedder(text)
+            if vector:
+                return [float(x) for x in vector]
+        except Exception:  # pragma: no cover - defensive
+            logger.debug("kb.embed failed; falling back to hashing embedder", exc_info=True)
 
-    lines: List[str] = [PRIOR_EPISODES_HEADING, PRIOR_EPISODES_INSTRUCTION, ""]
-    used = _approx_tokens("\n".join(lines))
-    emitted = 0
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    vector = [ (b / 127.5) - 1.0 for b in digest ]
+    # Widen to a usable dimensionality by re-hashing.
+    while len(vector) < 64:
+        digest = hashlib.sha256(digest).digest()
+        vector.extend([ (b / 127.5) - 1.0 for b in digest ])
+    return vector
 
-    for index, hit in enumerate(hits, start=1):
-        line = _render_hit(index, hit)
-        line_tokens = _approx_tokens(line)
-        if used + line_tokens > budget:
-            logger.debug(
-                "prior-episode injection budget exhausted after %d hit(s)", emitted
-            )
-            break
-        lines.append(line)
-        used += line_tokens
-        emitted += 1
 
-    if emitted == 0:
-        return ""
-    return "\n".join(lines)
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    if not a or not b:
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
 
 
 # --------------------------------------------------------------------------- #
-# Prompt assembly
+# Pattern rendering
 # --------------------------------------------------------------------------- #
 
 
-def compose_system_prompt(
-    base_prompt: str,
-    task_text: str,
-    task_type: Optional[str] = None,
-    kb: Optional[Any] = None,
-    *,
-    top_k: Optional[int] = None,
-    budget: Optional[int] = None,
-) -> Tuple[str, List[str]]:
-    """Compose the system prompt, injecting retrieved prior episodes.
+def _entry_id(hit: Mapping[str, Any]) -> str:
+    return str(hit.get("id") or hit.get("entry_id") or "unknown")
 
-    Runs `kb.search(task_text, top_k=3, filter_tags=task_type)` before the
-    prompt is finalized and appends a `## Relevant prior episodes` section for
-    each hit. The section is capped at 600 tokens and omitted entirely when
-    there are zero hits. Returns the prompt plus the hit ids used, which the
-    caller logs as `kb_hits_used`.
-    """
-    if kb is None or not _flag_enabled():
-        return base_prompt, []
 
-    k = top_k if top_k is not None else _top_k()
-    token_budget = budget if budget is not None else _injection_budget()
+def _pattern_text(hit: Mapping[str, Any]) -> str:
+    text = str(hit.get("pattern") or hit.get("approach") or hit.get("note") or "").strip()
+    if not text:
+        text = "proven pattern with a comparable signature"
+    return " ".join(text.split())[:200]
 
-    try:
-        hits = kb.search(task_text, top
+
+def _applied_count(hit: Mapping[str, Any]) -> int:
+    for key in ("applied", "applications", "applied_count", "use_count"):
+        value = hit.get(key)
+        if isinstance(value, (int, float)) and value >= 0:
+            return int(value)
+    return 0
+
+
+def _render_pattern
