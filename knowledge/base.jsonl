@@ -2,22 +2,20 @@
 
 Append-only JSONL store of reusable task insights. One record per line.
 
-The store is seeded by an auto-populated pipeline: a `kb_ingest` step runs at the end of every successful
-task and appends one compact trace record to `knowledge/base.jsonl`, and a back-fill over the last 7 days
-of run logs (867 tasks) makes the base non-empty at the start of tomorrow instead of 0 entries. A nightly
-compaction job then promotes clusters of those traces into candidate entries, so the KB grows from
-successes, not only failures.
+The store is seeded by an auto-populated distillation pipeline: a `kb_ingest` step runs at the end of every successful
+task and appends one structured record to `knowledge/base.jsonl`, and the first 50 entries are distilled from today's
+897 successful tasks so the base is never empty again. A nightly compaction job then clusters those records by intent
+similarity and promotes the clusters into consolidated playbooks, so the KB grows from successes, not only failures.
 
 - File: `kb/insights.jsonl` (raw traces, append-only)
-- Capture file: `knowledge/base.jsonl` (compact post-task trace records)
+- Capture file: `knowledge/base.jsonl` (structured post-task records)
 - `kb_ingest` step: runs at the end of every successful task and writes one JSONL record per task to
-  `knowledge/base.jsonl` with `{task_id, timestamp, task_type, tools_used, params, duration_ms, output_hash, tags}`
-- Backfill: last 7 days of run logs (867 tasks) — one record per task, oldest first, so the base starts
-  non-empty instead of at 0 entries
-- Playbooks: `knowledge/playbooks/<slug>.md` (curated entries promoted by `kb-compact`)
-- Compaction job: nightly `kb-compact`, clusters traces by intent similarity and emits candidate
-  entries `{id, pattern, recommended_action, observed_count, last_seen, confidence}`; raw traces stay
-  in `knowledge/base.jsonl`
+  `knowledge/base.jsonl` with `{task_id, intent, tool_sequence, args_hash, outcome, duration_ms, tokens, reused_from}`
+- Seeding: the first 50 entries are distilled from today's 897 successful tasks, so the base is never empty
+- Playbooks: `knowledge/playbooks/<intent_slug>.md` (consolidated entries emitted by `kb-compact`)
+- Compaction job: nightly `kb-compact`, clusters records by intent similarity (embedding cosine > 0.85) and emits
+  consolidated playbooks to `knowledge/playbooks/<intent_slug>.md` containing the canonical tool sequence, required
+  preconditions, and observed failure-free parameter ranges; raw records stay in `knowledge/base.jsonl`
 - Cap: 5,000 entries
 - Eviction: LRU by `last_used_at` — the least-recently-used entries are dropped first when the cap is hit
 
@@ -36,7 +34,7 @@ One record per line, no updates in place — a re-run appends, never rewrites:
 
 ## Seeding
 
-Seed from the first 50 successful tasks of today's 894:
+Seed from the first 50 successful tasks of today's 897:
 
 1. Group those tasks on `(task_type, tool_sequence)`.
 2. Emit one entry per cluster with `>= 3` occurrences.

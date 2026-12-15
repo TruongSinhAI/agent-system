@@ -10,6 +10,15 @@ ai-learn review [--pending] [--format md|json] [--dry-run]
 ai-learn prune  [--stale <dur>] [--format md|json] [--dry-run]
 ```
 
+`system learn` is the operator-facing front end over the same store:
+
+```
+system learn harvest [--since <dur>] [--format md|json] [--dry-run]
+system learn promote --entry <id> [--format md|json] [--dry-run]
+system learn prune   [--stale <dur>] [--format md|json] [--dry-run]
+system learn stats   [--format md|json]
+```
+
 Global flags
 
 | Flag | Default | Meaning |
@@ -103,5 +112,54 @@ diff: 2 demoted, 41 kept
 
 ---
 
-Duration syntax: `<n>d`, `<n>h`, `<n>m`, `<n>w`. Durations are relative to the current
-time at invocation.
+## system learn
+
+`system learn` is the CLI surface for operating the knowledge base end to end: harvest
+candidates from successful traces, promote them into trusted playbooks, retire stale
+entries, and report on the health of the corpus. It is a thin wrapper over the same
+store and the same `--dry-run` / `--format` flags as `ai-learn`.
+
+```
+system learn harvest [--since 7d] [--format md|json] [--dry-run]
+system learn promote --entry <id> [--format md|json] [--dry-run]
+system learn prune   [--stale 30d] [--format md|json] [--dry-run]
+system learn stats   [--format md|json]
+```
+
+| Subcommand | Default window | Effect |
+| --- | --- | --- |
+| `harvest --since <dur>` | `7d` | Pull successful traces from the task log and emit candidate knowledge entries with `status: pending`. |
+| `promote --entry <id>` | — | Mark one entry as a trusted playbook (`status: trusted`); it is admitted to the active index unconditionally. |
+| `prune --stale <dur>` | `30d` | Retire entries not retrieved in `dur` by setting `status: demoted` and dropping them from the active index. |
+| `stats` | — | Print entry counts by status, hit rate, and average retrieval rank. Read-only. |
+
+`harvest` selects only traces that completed successfully, groups them by the same
+normalized signature used by `ai-learn mine`, and writes one candidate per signature.
+Existing signatures are updated rather than duplicated, so repeated nightly runs are
+idempotent.
+
+`promote` requires `--entry <id>`; promoting an unknown id is an error, and promoting an
+already-trusted entry is a no-op that reports `unchanged`.
+
+`prune` and `harvest` are the two ends of the same lifecycle: `harvest` refills the
+corpus, `prune` retires what nothing retrieves. A pruned entry that is later re-harvested
+returns as `pending` and must be promoted again.
+
+`--dry-run` is available on `harvest`, `promote`, and `prune`. It prints the diff of
+proposed entries — additions, updates, promotions, demotions — and writes nothing.
+
+```
+$ system learn harvest --since 7d --dry-run
+scan: 63 successful traces in window (2024-05-08..2024-05-15)
+  + new   fix-flaky-test-retry       status=pending
+  ~ update run-lint-before-commit    hits 11->14
+diff: 1 added, 1 updated
+(nothing written)
+```
+
+```
+$ system learn promote --entry e-0142
+promoted e-0142 fix-flaky-test-retry  pending -> trusted
+```
+
+```
