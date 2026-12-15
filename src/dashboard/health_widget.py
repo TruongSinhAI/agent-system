@@ -3,10 +3,13 @@
 Raw success rates are trivially gameable: a run that never exercises a
 verification gate, or one that only ever replays trivial tasks, reports 100%
 while proving very little.  This module computes *integrity* signals and
-exposes them through two surfaces:
+exposes them through three surfaces:
 
   * CLI  -- ``system health`` (subcommand of the ``system`` CLI group), with
     ``check`` and ``widget`` actions plus a ``--json`` payload.
+  * CLI  -- ``system dashboard show``, the four-panel operator dashboard
+    (trust / trend / learning / friction), with ``--json`` and
+    ``--alert-threshold`` for CI and cron.
   * UI   -- :func:`render_health_widget`, the dashboard panel body.
 
 Integrity signals implemented:
@@ -32,19 +35,8 @@ four panels *beyond* the raw success rate:
      volume rests on unmeasured quality or an empty knowledge base.
 
 The same payload is available to scripts via ``metrics health --json``.
-"""
 
-from __future__ import annotations
+:class:`SystemHealthDashboard` renders the wider operator view used by
+``system dashboard show``:
 
-import argparse
-import json
-import sys
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
-
-__all__ = [
-    "Task",
-    "HealthSnapshot",
-    "HealthAlert",
-    "Gauge
+  1. Trust Panel    -- success rate vs. verified

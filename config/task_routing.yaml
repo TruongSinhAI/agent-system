@@ -71,22 +71,131 @@ routing:
 
     post_run:
       - id: kb_extract_candidate
-        when: task.kb_candidate == true
+        when: task.kb_candidate == true and task.status == "success"
         action: kb_extract
         source: task.trace
         write_to: knowledge_base
         key: task_signature
-        fields: [stored_plan, success_count, quality_score]
+        fields: [stored_plan, success_count, quality_score, task_class]
         note: >
-          On success, seed the new entry with success_count=1 and a measured
-          quality_score so it must earn >= 5 successes and >= 0.8 quality
-          before it can be injected as a proven approach.
+          Only verified successes are harvested. On success, seed the new entry
+          with success_count=1 and a measured quality_score so it must earn
+          >= 5 successes and >= 0.8 quality before it can be injected as a
+          proven approach. Unverified tasks are never written to the KB.
+
+  # -------------------------------------------------------------------------
+  # Task-class resolution (runs after KB lookup, before dispatch)
+  # -------------------------------------------------------------------------
+  - id: task_class_resolution
+    stage: pre_dispatch
+    order: 20
+    enabled: true
+    description: >
+      Classify the incoming task and bind the class-specific budget, quality
+      floor, preferred agent, and verification gate onto the task envelope so
+      downstream rules and the runner can enforce them.
+
+    steps:
+      - name: classify
+        action: classify_task
+        input: task
+        fields: [goal, tools, constraints, environment]
+        output: task_class
+        fallback: general
+        confidence_threshold: 0.6
+
+      - name: bind_class_policy
+        action: apply_class_policy
+        from: task_classes.classes[task_class]
+        copy:
+          - preferred_agent
+          - max_steps
+          - min_quality_threshold
+          - required_verification_steps
+          - verification
+        on_missing_class: use_defaults        # task_classes.defaults
+
+      - name: record_class_metrics
+        action: metrics_increment
+        target: metrics.task_class_total
+        dimension: task_class
+        value: task_class
+
+    post_run: []
 
     failure_policy:
-      on_kb_error:
-        planning_mode: full
-        kb_candidate: true
-        kb_match: false
-        log: metrics.kb_lookup_errors
-        continue_dispatch: true    # never block dispatch on KB failure
-```
+      on_classification_error:
+        task_class: general
+        use_defaults: true
+        log: metrics.task_class_errors
+        continue_dispatch: true
+
+  # -------------------------------------------------------------------------
+  # Verification gate (runs AFTER dispatch, before status is finalized)
+  # -------------------------------------------------------------------------
+  - id: verification_gate
+    stage: post_dispatch
+    order: 90
+    enabled: true
+    description: >
+      Run the class-specific verification checks. A task may only be marked
+      `success` when every required check for its class actually executed and
+      passed. If any required check is skipped, unavailable, or not run, the
+      task is marked `unverified` -- never `success`.
+
+    steps:
+      - name: resolve_required_checks
+        action: resolve_verification
+        source: task.verification
+        expand: task.required_verification_steps
+        on_unresolvable: mark_unverified
+
+      - name: run_checks
+        action: run_verification_suite
+        checks: task.verification.checks
+        fail_fast: false
+        collect: verification_report
+        on_error: mark_unverified
+
+      - name: evaluate_gate
+        action: evaluate
+        expression: >
+          verification_report.executed == verification_report.required and
+          verification_report.passed == verification_report.required
+        output: gate_passed
+
+      - name: finalize_status
+        action: switch
+        on: gate_passed
+        cases:
+          - when: "gate_passed and task.quality_score >= task.min_quality_threshold"
+            then:
+              - set:
+                  status: success
+                  verified: true
+                  verification_state: passed
+
+          - when: "gate_passed and task.quality_score < task.min_quality_threshold"
+            then:
+              - set:
+                  status: failed
+                  verified: true
+                  verification_state: passed_below_threshold
+                  reason: quality_score below min_quality_threshold
+
+          - when: "otherwise"
+            then:
+              # The class-specific check did not run, was skipped, or errored.
+              - set:
+                  status: unverified
+                  verified: false
+                  verification_state: not_run
+                  reason: "required verification step did not execute"
+              - set:
+                  kb_candidate: false        # unverified work is not KB-worthy
+              - metrics_increment:
+                  metrics.verification_skipped_total: 1
+
+      - name: record_verification_metrics
+        action: metrics_increment
+        target: metrics.verification_outcome
