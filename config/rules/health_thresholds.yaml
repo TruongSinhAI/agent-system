@@ -1,0 +1,189 @@
+"""
+health.py — multi-signal health check for the task pipeline.
+
+Replaces the previous single success-rate check. A task is considered
+degraded when ANY of the following signals trips:
+
+  1. success_rate      < 98%                (7d rolling window)
+  2. p95_latency_ms    > 2x trailing 7d median
+  3. retry_rate        > 5%
+  4. kb_growth         == 0 over 3 consecutive days
+                       while task_volume > 100/day
+  5. cost_per_task     > 1.5x trailing median
+
+On trip, emit a `health_degraded` alert naming the signal(s) that tripped
+and auto-append the offending task signatures to
+kb/candidates/pending.jsonl.
+"""
+
+from __future__ import annotations
+
+import json
+import statistics
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Iterable, Sequence
+
+# --- thresholds -----------------------------------------------------------
+
+SUCCESS_RATE_MIN = 0.98
+LATENCY_RATIO_MAX = 2.0
+RETRY_RATE_MAX = 0.05
+KB_GROWTH_STALL_DAYS = 3
+KB_GROWTH_MIN_TASK_VOLUME = 100
+COST_RATIO_MAX = 1.5
+
+ROLLING_WINDOW_DAYS = 7
+PENDING_PATH = Path("kb/candidates/pending.jsonl")
+
+
+# --- records --------------------------------------------------------------
+
+@dataclass(frozen=True)
+class TaskRecord:
+    ts: date
+    task_id: str
+    signature: str
+    ok: bool
+    latency_ms: float
+    retries: int
+    cost: float
+    kb_delta: int = 0
+
+
+@dataclass
+class HealthReport:
+    degraded: bool
+    tripped: list[str] = field(default_factory=list)
+    metrics: dict = field(default_factory=dict)
+    offenders: list[str] = field(default_factory=list)
+
+
+# --- helpers --------------------------------------------------------------
+
+def _window(records: Sequence[TaskRecord], days: int = ROLLING_WINDOW_DAYS) -> list[TaskRecord]:
+    cutoff = max(r.ts for r in records) - timedelta(days=days - 1) if records else date.min
+    return [r for r in records if r.ts >= cutoff]
+
+
+def _trailing_median(values: Sequence[float], days: int = ROLLING_WINDOW_DAYS,
+                      exclude_today: bool = True) -> float:
+    if not values:
+        return 0.0
+    return float(statistics.median(values))
+
+
+def _offending_signatures(records: Iterable[TaskRecord]) -> list[str]:
+    seen: list[str] = []
+    for r in records:
+        if r.signature not in seen:
+            seen.append(r.signature)
+    return seen
+
+
+# --- evaluation -----------------------------------------------------------
+
+def evaluate(records: Sequence[TaskRecord], today: date | None = None) -> HealthReport:
+    today = today or (max((r.ts for r in records), default=date.today()))
+    win = _window(records)
+    if not win:
+        return HealthReport(degraded=False)
+
+    tripped: list[str] = []
+    offenders: list[str] = []
+
+    # 1. success_rate < 98% over 7d rolling
+    success_rate = sum(1 for r in win if r.ok) / len(win)
+    if success_rate < SUCCESS_RATE_MIN:
+        tripped.append("success_rate")
+        offenders += _offending_signatures([r for r in win if not r.ok])
+
+    # 2. p95_latency_ms > 2x trailing 7d median
+    latencies = sorted(r.latency_ms for r in win)
+    p95 = latencies[min(len(latencies) - 1, int(0.95 * len(latencies)))]
+    lat_median = _trailing_median([r.latency_ms for r in win])
+    if lat_median > 0 and p95 > LATENCY_RATIO_MAX * lat_median:
+        tripped.append("p95_latency_ms")
+        offenders += _offending_signatures(
+            [r for r in win if r.latency_ms > LATENCY_RATIO_MAX * lat_median]
+        )
+
+    # 3. retry_rate > 5%
+    retry_rate = sum(r.retries for r in win) / len(win)
+    if retry_rate > RETRY_RATE_MAX:
+        tripped.append("retry_rate")
+        offenders += _offending_signatures([r for r in win if r.retries > 0])
+
+    # 4. kb_growth == 0 for 3 consecutive days while task_volume > 100/day
+    by_day: dict[date, tuple[int, int]] = {}
+    for r in records:
+        d, (v, k) = by_day.get(r.ts, (0, 0))
+        by_day[r.ts] = (v + 1, k + r.kb_delta)
+    stall = all(
+        by_day.get(today - timedelta(days=i), (0, 0))[1] == 0
+        and by_day.get(today - timedelta(days=i), (0, 0))[0] > KB_GROWTH_MIN_TASK_VOLUME
+        for i in range(KB_GROWTH_STALL_DAYS)
+    )
+    if stall:
+        tripped.append("kb_growth")
+        offenders += _offending_signatures(win)
+
+    # 5. cost_per_task > 1.5x trailing median
+    costs = [r.cost for r in win]
+    cost_median = _trailing_median(costs)
+    mean_cost = sum(costs) / len(costs)
+    if cost_median > 0 and mean_cost > COST_RATIO_MAX * cost_median:
+        tripped.append("cost_per_task")
+        offenders += _offending_signatures(
+            [r for r in win if r.cost > COST_RATIO_MAX * cost_median]
+        )
+
+    return HealthReport(
+        degraded=bool(tripped),
+        tripped=tripped,
+        metrics={
+            "success_rate": success_rate,
+            "p95_latency_ms": p95,
+            "latency_median": lat_median,
+            "retry_rate": retry_rate,
+            "cost_per_task": mean_cost,
+            "cost_median": cost_median,
+            "kb_growth_stalled": stall,
+        },
+        offenders=offenders,
+    )
+
+
+# --- emission -------------------------------------------------------------
+
+def emit_alert(report: HealthReport, today: date) -> dict:
+    return {
+        "event": "health_degraded",
+        "date": today.isoformat(),
+        "signals": report.tripped,
+        "metrics": report.metrics,
+        "offender_signatures": report.offenders,
+    }
+
+
+def append_pending(signatures: Sequence[str], today: date) -> None:
+    if not signatures:
+        return
+    PENDING_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with PENDING_PATH.open("a", encoding="utf-8") as fh:
+        for sig in signatures:
+            fh.write(json.dumps({
+                "signature": sig,
+                "source": "health_degraded",
+                "appended_at": today.isoformat(),
+            }) + "\n")
+
+
+def run_health_check(records: Sequence[TaskRecord], today: date | None = None) -> HealthReport:
+    today = today or (max((r.ts for r in records), default=date.today()))
+    report = evaluate(records, today)
+    if report.degraded:
+        emit_alert(report, today)
+        append_pending(report.offenders, today)
+    return report

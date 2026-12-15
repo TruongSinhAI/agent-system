@@ -40,6 +40,85 @@ Webhook URLs are resolved from `--notify`, else `KB_NOTIFY_WEBHOOK`, else `notif
 
 ---
 
+## `digest weekly`
+
+A compact, ops-facing digest of the preceding ISO week. Unlike `report weekly`, which is a full analytical document, `digest weekly` is a one-screen summary intended for standups and for the dashboard's `weekly-digest-lite` widget. It writes to `reports/weekly/<iso_week>.digest.md`.
+
+### Usage
+
+```
+kb digest weekly [--week <iso_week>] [--since <date>] [--until <date>]
+                 [--top <n>] [--notify <webhook>] [--format md|json]
+                 [--dry-run] [--stdout]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--week <iso_week>` | previous ISO week | Target week, e.g. `2025-W07`. Overrides `--since`/`--until`. |
+| `--since <date>` | week start | Inclusive lower bound (ISO date). |
+| `--until <date>` | week end | Inclusive upper bound. |
+| `--top <n>` | `10` | Number of signatures to list in the volume and unautomated panels. |
+| `--notify <webhook>` | — | Deliver the digest using the same host inference and retry rules as `report weekly`. |
+| `--format` | `md` | `md` writes the digest; `json` emits the raw metrics payload. |
+| `--dry-run` | — | Compute and render without writing to disk or notifying. |
+| `--stdout` | — | Write to stdout instead of `reports/weekly/`. |
+
+### Output path
+
+`reports/weekly/<iso_week>.digest.md`, e.g. `reports/weekly/2025-W07.digest.md`. The directory is created if missing; re-running overwrites and keeps the prior version as `<iso_week>.digest.md.bak`.
+
+### Digest sections
+
+The generated Markdown contains the following sections, in order.
+
+#### 1. Headline
+
+Total tasks executed for the week and the week's success rate (tasks that completed without retry, escalation, or human hand-off), plus week-over-week deltas for both.
+
+```
+| Tasks | Success rate | Δ tasks | Δ success |
+|-------|--------------|---------|-----------|
+| 318   | 87.4%        | +6.1%   | -1.9pp    |
+```
+
+#### 2. Top signatures by volume
+
+The `--top` highest-volume task signatures, each with its **playbook coverage %** — the share of that signature's runs that were dispatched to a matching playbook rather than to the generic planner. Coverage below 50% is flagged `⚠`.
+
+```
+| Signature                                  | Runs | Playbook coverage |
+|--------------------------------------------|------|-------------------|
+| refactor/auth-middleware/retry-exhausted   | 41   | 78%               |
+| ingest/pdf-ocr/low-confidence              | 33   | 44% ⚠            |
+```
+
+#### 3. Latency trend sparkline
+
+A 7-day sparkline of `p50` and `p95` wall-clock latency across all task types, with the prior week's `p95` as a dashed reference. Rendered as inline Unicode blocks in Markdown; in `json` it is emitted as two arrays of per-day values.
+
+#### 4. Cost per task trend
+
+Cost per task (tokens × configured unit price, plus tool spend) per day for the week, with the 4-week median as a baseline overlay. Days more than 25% above the baseline are marked.
+
+#### 5. Knowledge base growth
+
+Entries **added**, **accepted** (promoted into an active playbook), and **demoted** (moved back out of active playbooks) per day, plus net growth and cumulative KB size at week end.
+
+#### 6. Top unautomated signatures
+
+The `--top` highest-volume signatures still routed to `planned` — i.e. signatures with no active playbook, so every run falls through to the generic planner. Each row shows estimated **daily time savings** and **token savings** if the signature were promoted to a playbook, derived from the median planner-run duration and token cost minus the median playbook-run duration and token cost for the same task type.
+
+```
+| Signature                                  | Runs | Status  | Est. daily time saved | Est. daily tokens saved |
+|--------------------------------------------|------|---------|-----------------------|-------------------------|
+| ingest/pdf-ocr/low-confidence              | 33   | planned | 26m                   | 148k                    |
+| sync/notion-conflict/last-write-wins       | 21   | planned | 14m                   | 71k                     |
+```
+
+Savings are estimates, not measurements; they assume the promoted playbook reproduces the median playbook-run profile for that task type.
+
+---
+
 ## Digest sections
 
 The generated Markdown contains the following sections, in order.
@@ -67,71 +146,4 @@ For each task type: `declared_rate` (what the agent claimed) and `verified_rate`
 `p50` and `p95` wall-clock duration grouped by task type.
 
 ```
-| Task type      | n  | p50  | p95  | p95/median |
-|----------------|----|------|------|------------|
-| refactor       | 18 | 4m12 | 21m03| 5.0x       |
-```
-
-### 5. Top-5 task types by frequency
-
-Ranked by count, with share of total volume and count trend vs prior week.
-
-### 6. KB growth curve
-
-Entries **added**, **promoted**, and **evicted** per day, plus net growth and cumulative KB size at week end.
-
-### 7. Probe pass rate
-
-Pass/fail counts for the probe suite run during the week, broken out by probe category, with the failing probe list.
-
-### 8. Knowledge gaps
-
-Task-type signatures observed **>= 5 times** in the window that produced **no matching KB entry**. A signature is the normalized tuple `(task_type, tool_sequence, error_class)`; "no matching entry" means no KB entry with similarity score `>= 0.75` against the signature embedding at the time any of the tasks ran.
-
-```
-| Signature                                  | Seen | Last seen | Nearest entry (score) |
-|--------------------------------------------|------|-----------|-----------------------|
-| refactor/auth-middleware/retry-exhausted   | 11   | 2025-02-14| kb#482 (0.61)         |
-```
-
-Threshold is configurable via `gaps.min_observations` (default `5`) and `gaps.similarity_floor` (default `0.75`).
-
-### 9. Notes & follow-ups
-
-Auto-generated: newly surfaced gaps, probes failing more than once, and task types whose verified/declared gap widened week over week.
-
----
-
-## Dashboard widget
-
-The dashboard renders a `weekly-digest` widget backed by the same metrics payload as `report weekly`, so the numbers always agree.
-
-Widget configuration:
-
-```yaml
-widgets:
-  - type: weekly-digest
-    title: "This week"
-    refresh: 15m
-    panels:
-      - volume_trend
-      - verified_vs_declared
-      - duration_percentiles
-      - top_task_types
-      - kb_growth
-      - probe_pass_rate
-      - knowledge_gaps
-    link: "reports/weekly/{iso_week}.md"
-```
-
-Panel behaviour:
-
-- **Volume trend** — line chart, this week vs 4-week median band.
-- **Verified vs declared** — diverging bar per task type; bars beyond ±10pp render amber.
-- **Duration percentiles** — paired bars (p50/p95) per task type, log-scaled y-axis when spread exceeds 10x.
-- **Top-5 task types** — horizontal bar with count labels.
-- **KB growth** — stacked area (added / promoted / evicted) with a net-growth line.
-- **Probe pass rate** — donut plus a failing-probe list.
-- **Knowledge gaps** — table of signatures at or above the observation threshold, with nearest-entry similarity; rows are clickable through to the underlying task runs.
-
-The widget header includes a link to the current week's digest file and a "Send now" action that triggers `report weekly --notify <configured webhook>`.
+| Task type      | n  |
