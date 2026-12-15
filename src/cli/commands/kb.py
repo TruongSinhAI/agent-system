@@ -1,3 +1,4 @@
+```python
 """Command-line entry point.
 
 Command groups
@@ -16,12 +17,23 @@ Command groups
             ``kb export --format md``  generate a human-readable runbook from the
                                        blessed recipes, e.g.
                                        ``kb export --format md > docs/runbook.md``
+            ``kb query "<text>"``      semantic search over knowledge-base entries;
+                                       prints the entry summary, the source task,
+                                       ``times_applied`` and the ``task_type`` the
+                                       entry applies to
+            ``kb stats`` (insight view) total entries, entries per ``task_type``,
+                                       the top 10 most-applied patterns and a
+                                       "knowledge coverage gap" list of
+                                       ``task_type`` values that appear often in
+                                       the run history but have zero KB entries
 
 Every ``kb`` subcommand accepts ``--json`` so the dashboard can consume the
 output programmatically:
 
     python -m src.cli kb stats --json
     python -m src.cli kb search "flaky http retry"
+    python -m src.cli kb query "how should I retry a flaky http call" \
+        --task-type http --top-k 5 --json
     python -m src.cli kb promote --min-reuse 3
     python -m src.cli kb export --format md > docs/runbook.md
 
@@ -40,15 +52,4 @@ import sys
 import textwrap
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, asdict
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
-
-__all__ = ["build_parser", "main", "register_kb_commands"]
-
-DEFAULT_KB_PATH = Path(os.environ.get("KB_HOME", Path.home() / ".local" / "share" / "kb")) / "rules.jsonl"
-EMBEDDING_DIM = 256
-_STOPWORDS = frozenset(
-    """a an the and or but if then else of for to in on at by with without from into
-    is are was were be been being do does did doing have has had it its this that
-    these those as when while
+from datetime import datetime, timedelta

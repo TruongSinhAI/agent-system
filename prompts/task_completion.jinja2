@@ -1,0 +1,80 @@
+# Self-Verification Requirement
+
+## 1. Mandatory Response Block
+
+Every task response **must** end with a structured self-verification block. No exceptions. The block is the final element of the response and must not be followed by any prose, code, or whitespace-bearing commentary.
+
+Format:
+
+```
+<self_check>
+objective_met: <yes|partial|no>
+evidence: <the specific artifact, output, or check that proves it>
+assumptions_made: <list each assumption, or "none">
+confidence: <0.0-1.0>
+what_i_would_do_next: <the single highest-value next action>
+</self_check>
+```
+
+### Field definitions
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `objective_met` | enum: `yes` / `partial` / `no` | yes | Graded outcome. Must be one of the three literal tokens. |
+| `evidence` | string | yes | Must name a concrete, checkable artifact: a file path, a command plus its output, a test name and result, a diff, a returned value, or a citation. Vague claims ("the code looks correct") are invalid. |
+| `assumptions_made` | list or `none` | yes | Every unstated premise the response relied on. `none` only if truly nothing was assumed. |
+| `confidence` | float 0.0–1.0 | yes | Calibration of `objective_met`, not of effort or verbosity. |
+| `what_i_would_do_next` | string | yes | One concrete next action, not a restatement of the task. |
+
+## 2. Evidence Rule (binding)
+
+> **If you cannot cite concrete evidence for `objective_met=yes`, you must answer `partial` or `no`.**
+
+This is a hard constraint, not a guideline. `yes` is permitted **only** when the `evidence` field names something a third party could independently re-run or re-inspect and reach the same conclusion. If the evidence would be a self-report, an intention, or an expectation rather than an observed result, the correct value is `partial` or `no`.
+
+Escalation guidance:
+- `yes` — the objective is fully satisfied and the cited evidence demonstrates it directly.
+- `partial` — some portion is satisfied and verifiable, but at least one required element is unverified, untested, or missing.
+- `no` — the objective is not satisfied, or it could not be attempted, or the evidence contradicts it.
+
+## 3. Parsing into the Graded Outcome Schema
+
+The block is machine-parsed and mapped to the graded outcome record:
+
+```
+{
+  "outcome": <"yes" | "partial" | "no">,      // from objective_met
+  "evidence": <string>,                        // from evidence
+  "assumptions": [<string>, ...],              // from assumptions_made; empty array if "none"
+  "confidence": <float>,                       // from confidence
+  "next_action": <string>,                     // from what_i_would_do_next
+  "needs_review": <bool>,                      // derived, see §4
+  "review_reasons": [<string>, ...]            // derived, see §4
+}
+```
+
+Parsing rules:
+- Missing or malformed `<self_check>` block → `outcome = "no"`, `needs_review = true`, `review_reasons = ["missing_self_check"]`.
+- Unparseable field → treat that field as absent and apply the same fallbacks.
+- `objective_met` outside the enum → coerce to `"no"` and add `review_reasons = ["invalid_outcome_token"]`.
+- `confidence` outside 0.0–1.0 → clamp and add `review_reasons = ["confidence_out_of_range"]`.
+
+## 4. Review Flagging
+
+A task is flagged for human review when **either** trigger fires:
+
+1. `confidence < 0.6`
+2. `assumptions_made` is non-empty (i.e. anything other than `none` / an empty list)
+
+Derived logic:
+
+```
+needs_review = (confidence < 0.6) or (len(assumptions) > 0)
+
+review_reasons = []
+if confidence < 0.6:      review_reasons.append("low_confidence")
+if len(assumptions) > 0:  review_reasons.append("unstated_assumptions")
+if missing_self_check:    review_reasons.append("missing_self_check")
+```
+
+Flagged tasks are routed to the review queue with `needs_review = true` and the populated `review_reasons` list. The flag is informational: it does not suppress, rewrite, or downgrade the reported `outcome`. A task may be `objective_met = yes` and still require review if it carried unstated assumptions or low confidence.

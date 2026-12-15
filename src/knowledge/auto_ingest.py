@@ -1,4 +1,3 @@
-```python
 #!/usr/bin/env python3
 """
 Automatic knowledge-base writer.
@@ -51,3 +50,27 @@ record above is serialized into `plan_json`. Repeat observations of the same
 signature bump `hit_count` / `last_used` instead of inserting a new row.
 
 The distiller is installed as a *post-hook* in the task orchestrator's
+
+Post-task distillation pipeline
+-------------------------------
+A third ingestion path runs after *every* task completion, successful or not.
+It is registered on the task lifecycle hook `on_task_complete`:
+
+    orchestrator.register_hook("on_task_complete", distill_after_task)
+
+The hook invokes a deliberately cheap summarizer (a single small-model pass,
+no replanning, no extra tool calls) that extracts five things from the
+finished task:
+
+    task_type            coarse classification of the work performed
+    pattern_used         the strategy/recipe the agent converged on
+    tool_sequence        ordered list of tools invoked
+    gotchas              pitfalls hit, and how each was resolved
+    verification_result  pass/fail plus the evidence used to verify
+
+Those fields are folded into one structured knowledge-base entry:
+
+    {
+      "id":              "<uuid4>",
+      "task_type":       "<task_type>",
+      "summary":         "<one-paragraph dist
