@@ -5,6 +5,7 @@
 Usage:
     retro run --window 24h
     retro run --window 24h --apply
+    retro run --schedule weekly
 
 Pipeline:
   1. Load tasks completed inside the window and cluster them by task_signature.
@@ -17,6 +18,12 @@ Pipeline:
 
 `--apply` additionally auto-accepts any draft whose confidence >= 0.9, moving
 it straight into knowledge/accepted.jsonl and removing it from the inbox queue.
+
+`--schedule weekly` selects the weekly retrospective agent instead of the
+nightly one: it reads the last 7 days of task records, verification verdicts
+and cost data, renders a markdown retrospective to reports/retro-YYYY-WW.md
+and appends a one-line delta to reports/trend.log for week-over-week
+comparison.
 """
 
 from __future__ import annotations
@@ -39,10 +46,19 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 KNOWLEDGE_DIR = os.path.join(ROOT, "knowledge")
 INBOX_PATH = os.path.join(KNOWLEDGE_DIR, "inbox.jsonl")
 ACCEPTED_PATH = os.path.join(KNOWLEDGE_DIR, "accepted.jsonl")
+REPORTS_DIR = os.path.join(ROOT, "reports")
+TREND_LOG_PATH = os.path.join(REPORTS_DIR, "trend.log")
 
 MIN_CLUSTER_OCCURRENCES = 3
 AUTO_ACCEPT_CONFIDENCE = 0.9
 DIGEST_LINES = 5
+
+# weekly retrospective knobs
+WEEKLY_WINDOW = timedelta(days=7)
+TOP_TASK_TYPES = 5
+SLOWEST_TASK_TYPES = 3
+RECOMMENDATION_COUNT = 3
+LOW_CONFIDENCE_CUTOFF = 0.6
 
 
 # --------------------------------------------------------------------------
@@ -67,6 +83,13 @@ def parse_window(spec: str) -> timedelta:
         return timedelta(hours=float(spec))
     except ValueError:
         raise ValueError(f"unparsable window spec: {spec!r}")
+
+
+def iso_week_label(now: Optional[datetime] = None) -> str:
+    """'2026-W07' for the ISO year/week containing `now`."""
+    now = now or datetime.now(timezone.utc)
+    year, week, _ = now.isocalendar()
+    return f"{year}-W{week:02d}"
 
 
 # --------------------------------------------------------------------------
@@ -164,41 +187,4 @@ def load_near_misses(window: timedelta, now: Optional[datetime] = None) -> List[
         LOG.debug("telemetry.outcomes unavailable (%s); reading raw log", exc)
 
     rows: List[Dict[str, Any]] = []
-    for path in (os.path.join(ROOT, "telemetry", "outcomes.jsonl"),
-                 os.path.join(ROOT, "logs", "outcomes.jsonl")):
-        for row in _load_jsonl(path):
-            if row.get("outcome") not in (None, "near_miss", "partial"):
-                continue
-            if _in_window(row, cutoff, now):
-                rows.append(row)
-    return rows
-
-
-def _in_window(row: Dict[str, Any], cutoff: datetime, now: datetime) -> bool:
-    ts = _parse_ts(row.get("ts") or row.get("recorded_at"))
-    return ts is not None and cutoff <= ts <= now
-
-
-def _parse_ts(value: Any) -> Optional[datetime]:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(value, tz=timezone.utc)
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    try:
-        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-
-
-# --------------------------------------------------------------------------
-# clustering
-# --------------------------------------------------------------------------
-
-
-def cluster_by_signature(tasks: Sequence[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
-    clusters: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for task in tasks:
-        sig
+    for path in (os.path.join(ROOT, "telemetry",

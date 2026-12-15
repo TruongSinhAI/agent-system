@@ -1,19 +1,18 @@
-```tsx
 /**
- * Quality & Latency Dashboard Widget
- * ---------------------------------
- * Goes beyond the binary success flag on task execution. Four panels:
- *   1. p50 / p95 / p99 task duration histogram, bucketed per task_type
- *   2. Token-cost-per-task trend line
- *   3. Retry / repair count distribution (tasks that only succeeded on attempt N)
- *   4. "Silent failure" watchlist — tasks that returned success but scored
- *      below the verification threshold
+ * Quality & Cost Dashboard Widget
+ * -------------------------------
+ * Replaces the single success-rate tile. Four series are rendered over a
+ * selectable 7- or 30-day window, each with its own sparkline:
+ *   1. p50 / p95 task duration per task_type
+ *   2. Tokens + cost per task
+ *   3. Mean self-reported confidence
+ *   4. "Silent failure" proxy — tasks with confidence < 0.7 or that were
+ *      retried / edited within 60s of completion
  *
- * Every panel carries a 7-day sparkline so regressions are visible before
- * they become failures.
+ * A per-task-type breakdown table (sorted by cost) sits underneath.
  */
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -32,6 +31,7 @@ export interface TaskRecord {
   task_id: string;
   task_type: TaskType;
   started_at: string; // ISO-8601
+  completed_at: string; // ISO-8601
   duration_ms: number;
   attempts: number; // 1 == first attempt succeeded
   repairs: number; // repair loops before success
@@ -40,35 +40,47 @@ export interface TaskRecord {
   cost_usd: number;
   succeeded: boolean;
   verification_score: number; // 0..1
+  confidence: number; // 0..1, self-reported by the agent
+  edited_at?: string | null; // ISO-8601, human edit after completion
 }
 
-export interface QualityLatencyProps {
+export type WindowDays = 7 | 30;
+
+export interface QualityCostProps {
   tasks: TaskRecord[];
-  /** Tasks scoring below this are added to the silent-failure watchlist. */
-  verificationThreshold?: number;
-  /** Number of sparkline days. Defaults to 7. */
-  sparklineDays?: number;
-  /** Panel visibility toggles. */
-  panels?: {
-    latencyHistogram?: boolean;
-    tokenCostTrend?: boolean;
-    retryDistribution?: boolean;
-    silentFailures?: boolean;
-  };
+  /** 7 or 30 day window. Defaults to 7. */
+  windowDays?: WindowDays;
+  /** Tasks below this confidence count as silent failures. Defaults to 0.7. */
+  confidenceThreshold?: number;
+  /** Edit/retry window after completion, in ms. Defaults to 60_000. */
+  editWindowMs?: number;
   onInspectTask?: (taskId: string) => void;
 }
 
-interface DayBucket {
+interface DaySlice {
   day: string; // YYYY-MM-DD
-  values: number[];
+  tasks: TaskRecord[];
+}
+
+interface TypeBreakdown {
+  task_type: TaskType;
+  count: number;
+  p50: number;
+  p95: number;
+  avgTokens: number;
+  avgCost: number;
+  totalCost: number;
+  meanConfidence: number;
+  silentFailures: number;
 }
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
 
-const DEFAULT_THRESHOLD = 0.75;
-const SPARKLINE_DAYS = 7;
+const DEFAULT_WINDOW: WindowDays = 7;
+const CONFIDENCE_THRESHOLD = 0.7;
+const EDIT_WINDOW_MS = 60_000;
 
 const dayKey = (iso: string): string => iso.slice(0, 10);
 
@@ -91,112 +103,45 @@ const quantile = (sorted: number[], q: number): number => {
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
 };
 
-const median = (xs: number[]): number => quantile([...xs].sort((a, b) => a - b), 0.5);
+const p50 = (xs: number[]): number => quantile([...xs].sort((a, b) => a - b), 0.5);
+const p95 = (xs: number[]): number => quantile([...xs].sort((a, b) => a - b), 0.95);
 
-/** Log-scale histogram buckets, 50ms .. 60s. */
-const BUCKET_EDGES = [50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000];
+const mean = (xs: number[]): number =>
+  xs.length === 0 ? 0 : xs.reduce((a, b) => a + b, 0) / xs.length;
 
-const bucketIndex = (ms: number): number => {
-  for (let i = 0; i < BUCKET_EDGES.length; i++) {
-    if (ms <= BUCKET_EDGES[i]) return i;
-  }
-  return BUCKET_EDGES.length; // overflow
+const tokensOf = (t: TaskRecord): number => t.tokens_in + t.tokens_out;
+
+/**
+ * Silent-failure proxy: the task claimed success but the agent was not
+ * confident, or a human retried / edited it almost immediately.
+ */
+const isSilentFailure = (
+  t: TaskRecord,
+  confidenceThreshold: number,
+  editWindowMs: number,
+): boolean => {
+  if (t.confidence < confidenceThreshold) return true;
+  if (!t.edited_at) return false;
+  const delta = new Date(t.edited_at).getTime() - new Date(t.completed_at).getTime();
+  return delta >= 0 && delta <= editWindowMs;
 };
 
-const bucketLabel = (i: number): string => {
-  if (i >= BUCKET_EDGES.length) return '60s+';
-  const lo = i === 0 ? 0 : BUCKET_EDGES[i - 1];
-  return `${lo}–${BUCKET_EDGES[i]}ms`;
-};
+const fmtMs = (ms: number): string =>
+  ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`;
+
+const fmtUsd = (usd: number): string => `$${usd.toFixed(4)}`;
 
 /* ------------------------------------------------------------------ */
 /* Sparkline                                                           */
 /* ------------------------------------------------------------------ */
 
-const Sparkline: React.FC<{ values: number[]; width?: number; height?: number; stroke?: string }> = ({
-  values,
-  width = 120,
-  height = 24,
-  stroke = '#4c8bf5',
-}) => {
+const Sparkline: React.FC<{
+  values: number[];
+  width?: number;
+  height?: number;
+  stroke?: string;
+  label?: string;
+}> = ({ values, width = 120, height = 24, stroke = '#4c8bf5', label = 'trend' }) => {
   const path = useMemo(() => {
     if (values.length < 2) return '';
-    const max = Math.max(...values);
-    const min = Math.min(...values);
-    const span = max - min || 1;
-    return values
-      .map((v, i) => {
-        const x = (i / (values.length - 1)) * width;
-        const y = height - ((v - min) / span) * (height - 2) - 1;
-        return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
-  }, [values, width, height]);
-
-  const delta =
-    values.length >= 2 && values[0] !== 0
-      ? ((values[values.length - 1] - values[0]) / Math.abs(values[0])) * 100
-      : 0;
-
-  return (
-    <svg width={width} height={height} role="img" aria-label="7-day trend">
-      <path d={path} fill="none" stroke={stroke} strokeWidth={1.5} />
-      <title>{`7-day delta: ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%`}</title>
-    </svg>
-  );
-};
-
-/* ------------------------------------------------------------------ */
-/* Panel shell                                                         */
-/* ------------------------------------------------------------------ */
-
-const Panel: React.FC<{
-  title: string;
-  subtitle?: string;
-  sparkValues: number[];
-  sparkStroke?: string;
-  children: React.ReactNode;
-}> = ({ title, subtitle, sparkValues, sparkStroke, children }) => (
-  <section className="ql-panel" style={{ border: '1px solid #e2e2e2', borderRadius: 6, padding: 12 }}>
-    <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-      <div>
-        <h3 style={{ margin: 0, fontSize: 14 }}>{title}</h3>
-        {subtitle && <p style={{ margin: 0, fontSize: 11, color: '#666' }}>{subtitle}</p>}
-      </div>
-      <Sparkline values={sparkValues} stroke={sparkStroke} />
-    </header>
-    <div style={{ marginTop: 8 }}>{children}</div>
-  </section>
-);
-
-/* ------------------------------------------------------------------ */
-/* Widget                                                              */
-/* ------------------------------------------------------------------ */
-
-const QualityLatencyDashboard: React.FC<QualityLatencyProps> = ({
-  tasks,
-  verificationThreshold = DEFAULT_THRESHOLD,
-  sparklineDays = SPARKLINE_DAYS,
-  panels = {},
-  onInspectTask,
-}) => {
-  const days = useMemo(() => lastNDays(sparklineDays), [sparklineDays]);
-
-  const byDay = useMemo(() => {
-    const map = new Map<string, TaskRecord[]>();
-    for (const d of days) map.set(d, []);
-    for (const t of tasks) {
-      const k = dayKey(t.started_at);
-      if (map.has(k)) map.get(k)!.push(t);
-    }
-    return map;
-  }, [tasks, days]);
-
-  /* ---- Panel 1: latency histogram per task_type ------------------- */
-  const histogram = useMemo(() => {
-    const types = Array.from(new Set(tasks.map((t) => t.task_type))).sort();
-    return types.map((type) => {
-      const rows = tasks.filter((t) => t.task_type === type);
-      const counts = new Array(BUCKET_EDGES.length + 1).fill(0);
-      for (const r of rows) counts[bucketIndex(r.duration_ms)]++;
-     
+   

@@ -12,6 +12,7 @@ on_task_complete(task):
     capture_run_record(task)   # see §7 — append to data/knowledge/entries.jsonl
     if env("KB_CAPTURE", "0") == "1":
         capture_success(task.trace)   # see §8 — persist one KB entry per completed task
+    kb.ingest(serialize_task_record(task))   # see §9 — automatic post-task write hook
 ```
 
 ## 2. Parse Phase
@@ -164,14 +165,4 @@ capture_success(trace):
 | `task_type` | Class of the completed task (e.g. `extract`, `refactor`, `query`) |
 | `prompt_hash` | SHA1 of the prompt that produced the run — groups runs by prompt |
 | `tool_call_sequence` | Ordered list of tool names invoked, in execution order |
-| `duration_ms` | Wall-clock duration of the task |
-| `token_cost` | Total tokens consumed (prompt + completion) |
-| `retry_count` | Number of retries performed before the successful result |
-| `output_checksum` | SHA256 of `task.output` — detects identical outputs across runs |
-
-### Backfill
-
-Scan the last **7 days** of execution logs and emit one entry per task through `capture_success`, in chronological order, so the KB is seeded with the 669 historical successes rather than starting empty:
-
-```
-for log in scan
+| `duration_ms`
