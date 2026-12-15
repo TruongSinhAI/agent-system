@@ -49,7 +49,7 @@ A metrics collector appends one JSONL row per completed task to
 ``logs/telemetry.jsonl`` (override with ``$TASK_TELEMETRY_PATH``).  The row
 is intentionally narrow — one flat record per task, no nesting — so it can be
 streamed, grepped, and loaded by the rollup without parsing the richer
-``logs/metrics.jsonl`` envelope:
+``logs/metrics.jsonl`` envelope::
 
     {
       "ts": "2024-05-17T09:12:44.512310Z",
@@ -58,9 +58,11 @@ streamed, grepped, and loaded by the rollup without parsing the richer
       "duration_ms": 1284,
       "token_in": 3120,
       "token_out": 842,
+      "token_cost": 0.0418,
       "tool_calls": 6,
       "retry_count": 1,
-      "success": true
+      "outcome": "unverified_success",
+      "first_attempt": false
     }
 
 Field notes:
@@ -70,11 +72,20 @@ Field notes:
 * ``duration_ms`` — the same wall-clock value written to ``duration_ms`` in
   ``logs/metrics.jsonl``; the collector never recomputes it.
 * ``token_in`` / ``token_out`` — prompt and completion tokens for the task.
+* ``token_cost`` — priced cost of the task in USD, the same quantity as
+  ``estimated_cost_usd`` above, renamed for the narrow row.
 * ``tool_calls`` — total tool invocations, including failed ones.
 * ``retry_count`` — retries beyond the first attempt (``0`` means clean).
-* ``success`` — boolean, derived from ``status == "success"``.  A task that
-  succeeded only after a degraded retry still reports ``success: true``; the
-  retry is visible in ``retry_count``.
+* ``outcome`` — the task's outcome label, copied verbatim from
+  ``outcome`` in ``logs/metrics.jsonl`` (``success``,
+  ``unverified_success``, ``degraded_success``, ``failure``, ``cancelled``).
+  This replaces the old single boolean ``success`` scalar: a task that
+  succeeded only after a degraded retry reports ``outcome:
+  "unverified_success"``, not a bare ``true``.
+* ``first_attempt`` — boolean, true when the task succeeded with zero retries
+  and no human escalation.  It is derived from ``retry_count == 0`` and the
+  absence of an escalation record, and is the sole input to the first-attempt
+  rate below.
 
 The collector is best-effort: a write failure is logged and never propagates
 into the task result, so telemetry can never fail a task.
@@ -103,31 +114,4 @@ path append-only and makes a window read a bounded set of file opens::
 
     metrics/daily/2024-05-17.jsonl
 
-    {"ts":"2024-05-17T09:12:44.512310Z","task_id":"task-0187","task_type":"refactor","duration_ms":1284,"token_cost":0.0418,"tool_call_count":6,"retry_count":1,"success":true}
-
-The collector owns no scheduling and no buffering policy beyond the per-row
-flush; it is a pure append path over the four dimensions above.
-
-### Wiring into the task executor
-
-The collector is registered as a single post-task hook on the task executor,
-so no call site changes are needed.  Every completion path — success,
-degraded retry, failure, and cancellation — already funnels through the
-executor's post-task hook list, and the collector occupies exactly one slot
-in that list:
-
-    executor.register_post_task_hook(MetricsCollector())
-
-Because the hook is invoked by the executor rather than by callers, adding or
-removing the collector touches one line and no task implementation.  The hook
-receives the finished task record and reads the four dimensions off it; it
-never recomputes them, so the narrow row cannot drift from
-``logs/metrics.jsonl``.  As with the telemetry collector, a write failure is
-logged and swallowed, so telemetry can never fail a task.
-
-### stats CLI
-
-``stats`` prints a 7-day table over the daily files, one row per
-``task_type``, plus an ``ALL`` row::
-
-    $ stats --
+    {"ts":"2024-05-17T09:12:44.512310Z

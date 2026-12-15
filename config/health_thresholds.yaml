@@ -5,3 +5,23 @@ empty_result_rate_warn: 0.02
 retry_rate_warn: 0.05
 streak_ceiling: 50
 health_report_path: data/metrics/daily.jsonl
+
+health_states:
+  no_signal:
+    # Supersedes the 'healthy — no action needed' verdict when the window is
+    # silent but the workload is not idle: absence of failures is not evidence
+    # of health when nothing observable was ever emitted.
+    triggers:
+      failed_tasks_7d: 0
+      total_tasks_gt: 100
+    suppresses:
+      - healthy — no action needed
+    emits:
+      advisory: blind_spot
+      lists_zero_event_subsystems:
+        - knowledge_writes
+        - retries
+        - escalations
+        - tool_errors_swallowed_by_fallbacks
+    requires:
+      instrumentation_change_before_next_cycle: 1

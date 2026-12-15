@@ -1,4 +1,3 @@
-```python
 """Automatic knowledge seeding from the task execution log.
 
 This module turns the raw task execution log into durable, reusable knowledge.
@@ -31,6 +30,19 @@ Wiring
 
 Only entries previously written by this seeder (``source: 'auto-seeded'``) are
 overwritten; hand-authored pattern files are never touched.
+
+Cold start
+----------
+An empty knowledge base is bootstrapped by :class:`ColdStartSeeder`, which runs
+once (guarded by ``knowledge/.cold-start``) and ingests three sources:
+
+* the repo's README/docs, split into ~200-token chunks;
+* the last 30 days of git commit messages;
+* the hand-authored ``knowledge/seed/operating_constraints.md`` hard rules.
+
+Every cold-start entry carries ``provenance`` and ``expires_at`` frontmatter;
+:func:`demote_stale_seeds` moves entries whose ``expires_at`` has passed (90
+days by default) into ``knowledge/patterns/demoted/``.
 """
 
 from __future__ import annotations
@@ -40,11 +52,12 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Sequence, Tuple
 
@@ -69,6 +82,30 @@ COMPLETED_OUTCOMES = SUCCESS_OUTCOMES | {"done", "finished", "closed"}
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _WS_RE = re.compile(r"\s+")
+
+# --------------------------------------------------------------------------- #
+# Cold-start configuration
+# --------------------------------------------------------------------------- #
+
+#: Documents scanned on the very first seeding run.
+COLD_START_DOC_GLOBS = ("README.md", "README.rst", "README", "docs/**/*.md", "docs/**/*.rst")
+#: Each documentation chunk is sized to roughly this many tokens.
+CHUNK_TOKEN_BUDGET = 200
+#: Rough characters-per-token estimate; avoids pulling in a tokenizer.
+_CHARS_PER_TOKEN = 4
+#: Only this many days of git history are ingested.
+GIT_LOG_DAYS = 30
+#: Cold-start seeds are demoted once this many days have elapsed.
+SEED_STALE_DAYS = 90
+#: Hand-authored hard rules (rate limits, forbidden APIs, retry budgets, ...).
+OPERATING_CONSTRAINTS_PATH = Path("knowledge") / "seed" / "operating_constraints.md"
+#: Marker written once the cold start has completed.
+COLD_START_MARKER = Path("knowledge") / ".cold-start"
+DEMOTE_DIR = KNOWLEDGE_DIR / "demoted"
+
+PROVENANCE_DOCS = "repo-docs"
+PROVENANCE_GIT = "git-log"
+PROVENANCE_CONSTRAINTS = "operating-constraints"
 
 
 def _utcnow() -> str:
@@ -104,35 +141,4 @@ class TaskRecord:
 
 @dataclass
 class PatternCandidate:
-    """A clustered, ranked candidate knowledge entry."""
-
-    task_type: str
-    task_signature: str
-    occurrences: int
-    success_rate: float
-    approaches: Counter
-    tools: Counter
-    mean_duration: float | None
-    mean_confidence: float
-    examples: List[TaskRecord] = field(default_factory=list)
-
-    @property
-    def slug(self) -> str:
-        return slugify(self.task_signature)
-
-    @property
-    def filename(self) -> str:
-        digest = hashlib.sha1(self.task_signature.encode("utf-8")).hexdigest()[:8]
-        return f"{slugify(self.task_type, max_len=48)}--{digest}.md"
-
-    def render(self, *, source: str = FRONTMATTER_SOURCE, timestamp: str | None = None) -> str:
-        stamp = timestamp or _utcnow()
-        lines: List[str] = ["---"]
-        lines.append(f"source: '{source}'")
-        lines.append(f"task_type: {yaml_scalar(self.task_type)}")
-        lines.append(f"occurrences: {self.occurrences}")
-        lines.append(f"success_rate: {self.success_rate:.3f}")
-        lines.append(f"last_updated: {stamp}")
-        lines.append("---")
-        lines.append("")
-       
+    """A clustered

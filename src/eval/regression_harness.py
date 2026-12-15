@@ -12,22 +12,40 @@ system eval run
     goldens regress on output shape or tool sequence. Prints a pass/fail
     summary plus the diff of any regressed fixture.
 
+system eval golden --pin [--last N] [--k 20]
+    Build the `GoldenSet`: cluster recent task signatures by embedding and
+    pin the K (default 20) most-representative signatures — one medoid per
+    cluster — into eval/golden_tasks.jsonl together with their expected tool
+    sequence, output schema and baseline latency.
+
+cli eval --golden
+    Replay eval/golden_tasks.jsonl on every deploy in CI. Fails the build on
+    any schema break, any unexpected tool, or any >40% latency regression, and
+    appends the resulting `regression_rate` to the dashboard trend line.
+
 Wired into the pre-deploy hook (see .githooks/pre-deploy / Makefile `predeploy`).
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 GOLDEN_DIR = Path("tests/regression/golden")
 TRACE_STORE = Path(".system/traces")
+GOLDEN_TASKS = Path("eval/golden_tasks.jsonl")
+TREND_LINE = Path("eval/trends/regression_rate.jsonl")
 REGRESSION_THRESHOLD = 0.02  # 2%
+GOLDEN_SET_SIZE = 20  # one pinned signature per cluster
+LATENCY_REGRESSION_THRESHOLD = 0.40  # 40%
 
 
 # --------------------------------------------------------------------------
@@ -127,49 +145,27 @@ def run_task(task_input: dict[str, Any]) -> dict[str, Any]:  # pragma: no cover 
 
 
 # --------------------------------------------------------------------------
-# entrypoints
+# GoldenSet — clustered, representative task signatures
 # --------------------------------------------------------------------------
-def cmd_snapshot(argv: Sequence[str]) -> int:
-    last = 100
-    if "--last" in argv:
-        last = int(argv[argv.index("--last") + 1])
-    written = snapshot(last)
-    print(f"system eval snapshot: wrote {written} golden fixtures to {GOLDEN_DIR}")
-    return 0
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if not na or not nb:
+        return 0.0
+    return dot / (na * nb)
 
 
-def cmd_run() -> int:
-    total, regressions = replay()
-    failed_ids = {r.trace_id for r in regressions}
-    failed = len(failed_ids)
-    rate = (failed / total) if total else 0.0
-
-    print(f"system eval run: {total - failed}/{total} goldens passed ({rate:.2%} regressed)")
-    for r in regressions:
-        print(r.diff())
-
-    if rate > REGRESSION_THRESHOLD:
-        print(f"FAIL: {rate:.2%} of goldens regressed (threshold {REGRESSION_THRESHOLD:.0%})")
-        return 1
-    print("PASS")
-    return 0
-
-
-def predeploy() -> int:
-    return cmd_run()
-
-
-def main(argv: Sequence[str]) -> int:
-    if not argv:
-        print("usage: system eval {snapshot --last N | run}")
-        return 2
-    if argv[0] == "snapshot":
-        return cmd_snapshot(argv[1:])
-    if argv[0] == "run":
-        return cmd_run()
-    print(f"unknown subcommand: {argv[0]}")
-    return 2
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+def _kmeans(vectors: list[list[float]], k: int, iters: int = 25) -> list[list[int]]:
+    """Deterministic k-means (farthest-point init) returning cluster membership."""
+    if not vectors:
+        return []
+    k = max(1, min(k, len(vectors)))
+    centroids = [vectors[0]]
+    while len(centroids) < k:
+        best = max(
+            range(len(vectors)),
+            key=lambda i: min(_cosine(vectors[i], c) for c in centroids),
+        )
+        centroids.append(vectors[best])
+    members:

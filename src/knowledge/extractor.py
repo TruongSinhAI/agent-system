@@ -167,3 +167,5 @@ serializes a fixed record and appends it as one JSON line to
 
 The append is fire-and-forget and non-blocking: a failed write never fails the
 task, and the capture path performs no clustering, no embedding, and no
+
+Success-pattern extractor (``SuccessPattern
