@@ -9,16 +9,35 @@ and injects the top-k resolved step sequences into the planner prompt as a
 A confidence score (mean similarity of the retrieved precedents) is computed
 and precedents are only injected when confidence > ``CONFIDENCE_THRESHOLD``
 (0.72) so that weak / noisy matches never reach the planner.
+
+On top of the embedding path this module exposes ``retrieve(query, k=3)``, a
+ranked search over the knowledge base that scores every entry by
+
+  (a) exact ``task_type`` match,
+  (b) token overlap against ``input_signature``,
+  (c) recency decay with a 30-day half-life,
+  (d) the stored ``confidence`` weight of the entry.
+
+``retrieve`` is reachable from the command line as::
+
+    kb search "<query>" [--k 3] [--json]
+
+and every hit carries ``source_task_id`` so provenance is traceable.  The same
+function is wired into :class:`TaskDispatcher`, which runs retrieval *before*
+planning and injects the top hits as context.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
 import re
+import sys
 from dataclasses import dataclass, field
-from typing import Iterable, List, Sequence
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 KNOWLEDGE_BASE_PATH = os.environ.get(
     "PRECEDENT_KB_PATH", os.path.join("knowledge", "base.jsonl")
@@ -26,6 +45,16 @@ KNOWLEDGE_BASE_PATH = os.environ.get(
 CONFIDENCE_THRESHOLD = 0.72
 DEFAULT_K = 3
 EMBEDDING_DIM = 512
+
+# --------------------------------------------------------------------------- #
+# Ranking knobs for retrieve()
+# --------------------------------------------------------------------------- #
+RECENCY_HALF_LIFE_DAYS = 30.0
+
+WEIGHT_TASK_TYPE = 0.35
+WEIGHT_OVERLAP = 0.30
+WEIGHT_RECENCY = 0.15
+WEIGHT_CONFIDENCE = 0.20
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-_][a-z0-9]+)*")
 _STOPWORDS = frozenset(
@@ -97,132 +126,3 @@ class TaskSignature:
         if self.domain:
             parts.append("domain: " + self.domain.strip())
         return "\n".join(p for p in parts if p)
-
-
-def make_task_signature(
-    description: str, tools: Iterable[str] = (), domain: str = ""
-) -> TaskSignature:
-    return TaskSignature(
-        description=description, tools=list(tools), domain=domain
-    )
-
-
-# --------------------------------------------------------------------------- #
-# Knowledge base
-# --------------------------------------------------------------------------- #
-@dataclass
-class Precedent:
-    case_id: str
-    text: str
-    steps: List[str]
-    similarity: float = 0.0
-
-    def as_prompt_block(self) -> str:
-        body = "\n".join(f"  {i + 1}. {s}" for i, s in enumerate(self.steps))
-        return (
-            f"[{self.case_id}] (similarity {self.similarity:.2f})\n{body}"
-        )
-
-
-def load_knowledge_base(path: str = KNOWLEDGE_BASE_PATH) -> List[Precedent]:
-    precedents: List[Precedent] = []
-    if not os.path.exists(path):
-        return precedents
-    with open(path, "r", encoding="utf-8") as fh:
-        for lineno, line in enumerate(fh, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            text = rec.get("task") or rec.get("description") or ""
-            steps = rec.get("steps") or rec.get("resolved_steps") or []
-            if not text or not steps:
-                continue
-            precedents.append(
-                Precedent(
-                    case_id=str(rec.get("id") or f"case-{lineno}"),
-                    text=text,
-                    steps=[str(s) for s in steps],
-                )
-            )
-    return precedents
-
-
-# --------------------------------------------------------------------------- #
-# Retriever
-# --------------------------------------------------------------------------- #
-PRIOR_BLOCK_HEADER = "Prior successful approaches"
-
-
-def retrieve_precedent(
-    task_signature,
-    k: int = DEFAULT_K,
-    threshold: float = CONFIDENCE_THRESHOLD,
-    kb_path: str = KNOWLEDGE_BASE_PATH,
-    kb: Sequence[Precedent] | None = None,
-):
-    """Return ``(precedents, confidence)`` for the given task signature.
-
-    ``precedents`` is empty whenever the mean similarity of the top-k matches
-    does not exceed ``threshold`` (0.72 by default), so the planner prompt is
-    left untouched on noisy retrievals.
-    """
-    if isinstance(task_signature, str):
-        task_signature = make_task_signature(task_signature)
-
-    query_vec = embed(task_signature.to_text())
-    precedents = list(kb) if kb is not None else load_knowledge_base(kb_path)
-    if not precedents or k <= 0:
-        return [], 0.0
-
-    scored = []
-    for p in precedents:
-        sim = cosine_similarity(query_vec, embed(p.text))
-        scored.append((sim, p))
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-
-    top = scored[:k]
-    confidence = sum(sim for sim, _ in top) / len(top)
-    if confidence <= threshold:
-        return [], confidence
-
-    for sim, p in top:
-        p.similarity = sim
-    return top, confidence
-
-
-def build_prior_block(precedents: Sequence[Precedent]) -> str:
-    if not precedents:
-        return ""
-    lines = [PRIOR_BLOCK_HEADER + ":"]
-    lines.extend(p.as_prompt_block() for p in precedents)
-    return "\n".join(lines)
-
-
-def inject_precedents(
-    planner_prompt: str,
-    task_signature,
-    k: int = DEFAULT_K,
-    threshold: float = CONFIDENCE_THRESHOLD,
-    kb_path: str = KNOWLEDGE_BASE_PATH,
-) -> str:
-    """Inject the 'Prior successful approaches' block into the planner prompt."""
-    precedents, confidence = retrieve_precedent(
-        task_signature, k=k, threshold=threshold, kb_path=kb_path
-    )
-    block = build_prior_block(precedents)
-    if not block:
-        return planner_prompt
-    marker = f"{PRIOR_BLOCK_HEADER}:"
-    if marker in planner_prompt:
-        return re.sub(
-            rf"{re.escape(marker)}.*?(?=\n\n|\Z)",
-            block,
-            planner_prompt,
-            flags=re.DOTALL,
-        )
-    return f"{planner_prompt.rstrip()}\n\n{block}\n"
-```

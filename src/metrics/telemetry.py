@@ -3,7 +3,8 @@ Per-task structured telemetry collection, persistence, and aggregation.
 Success rate is the only recorded metric and it is saturated at 100.0%, so it
 carries zero signal. Every task executed by the system is instrumented with
 **raw counters and raw latency samples only** -- no pre-computed rates or
-percentiles are ever persisted:
+percentiles are ever persisted. Per-task records are appended, one JSON object
+per line, to `metrics/daily.jsonl`:
 
   * ``task_type``
   * ``duration_ms`` (alias of ``latency_ms``; wall-clock duration of the task,
@@ -47,8 +48,8 @@ extra dimensions that are collected per task and aggregated at query time:
 
 Daily rollup table
 ------------------
-The raw per-task rows are rolled up once per day into a daily rollup table
-keyed by ``(day, task_type)``. Each rollup row persists:
+The raw per-task rows in ``metrics/daily.jsonl`` are rolled up once per day into
+a daily rollup table keyed by ``(day, task_type)``. Each rollup row persists:
 
   * ``tasks`` -- total tasks executed for that type on that day
   * ``completed`` / ``failed`` / ``timeout`` / ``skipped`` -- outcome counts
@@ -66,23 +67,26 @@ the rollup for a day replaces that day's rows rather than duplicating them, so
 backfills are safe. Raw per-task rows are retained for the rollup window and
 are never the source of the daily report once a rollup exists.
 
-CLI: ``system report --daily``
-------------------------------
-``system report --daily`` reads the daily rollup table for the requested day
-(default: yesterday) and prints:
+CLI: ``metrics report --window 7d``
+-----------------------------------
+``metrics report --window 7d`` reads the daily rollup table for the requested
+window (default: the last 7 days, ending yesterday) and prints:
 
-  * ``tasks`` -- total tasks executed that day
-  * ``success rate`` -- completed / tasks, as a percentage
-  * ``p95 latency`` -- the p95 of ``duration_ms`` across all task types
-  * ``total cost`` -- sum of ``total_cost_usd``
-  * ``cost delta vs. prior day`` -- the change in total cost against the
-    previous day's rollup, signed and expressed both absolutely and as a
-    percentage; printed as ``n/a`` when no prior-day rollup exists
-  * ``top-5 slowest task types`` -- the five ``task_type`` values with the
+  * ``p50 latency`` / ``p95 latency`` / ``p99 latency`` -- the p50, p95 and p99
+    of ``duration_ms`` across all task types in the window
+  * ``token cost per task_type`` -- ``total_cost_usd`` and
+    ``total_tokens_in`` / ``total_tokens_out`` broken down by ``task_type``,
+    with cost-per-task for each type
+  * ``top-10 slowest task types`` -- the ten ``task_type`` values with the
     highest ``p95_latency_ms``, each with its p95, task count, and
     cost-per-task
+  * ``tasks`` -- total tasks executed in the window
+  * ``total cost`` -- sum of ``total_cost_usd``
+  * ``cost delta vs. prior window`` -- the change in total cost against the
+    preceding window of equal length, signed and expressed both absolutely and
+    as a percentage; printed as ``n/a`` when no prior-window rollup exists
 
-``--daily`` accepts ``--day YYYY-MM-DD`` to report on a specific day and
-``--window N`` to print N consecutive days. Exit status is non-zero if the
-rollup for the requested day is missing, so the command is usable as a
-scheduled check that the rollup job ran.
+``--window`` accepts ``Nd`` (e.g. ``7d``) to print N consecutive days and
+``--day YYYY-MM-DD`` to report on a single specific day. Exit status is
+non-zero if the rollup for any day in the window is missing, so the command is
+usable as a scheduled check that the rollup job ran.
