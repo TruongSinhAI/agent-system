@@ -1,0 +1,49 @@
+```yaml
+# Task execution & retry policy
+retry:
+  max_retries: 3
+  record_retry_as: degraded_success   # retries are no longer silently reported as plain successes
+  emit_event_on_retry: true           # every retry emits an event for downstream accounting
+
+# Metrics aggregation
+metrics:
+  aggregator:
+    # Tasks are bucketed by attempt count so that recoveries are never
+    # folded into first-attempt success totals.
+    success_buckets:
+      - id: success_first_attempt
+        description: Task succeeded on the first attempt.
+        criteria:
+          attempt_count: 1
+          outcome: success
+      - id: success_degraded
+        description: Task succeeded only after one or more retries.
+        criteria:
+          attempt_count: ">=2"
+          outcome: success
+        label: degraded_success
+      - id: success_exhausted
+        description: Task failed after all retries were consumed.
+        criteria:
+          attempt_count: ">max_retries"
+          outcome: failure
+    report_separately:
+      - success_first_attempt
+      - success_degraded
+    derived:
+      retry_rate: success_degraded.count / (success_first_attempt.count + success_degraded.count)
+      # per-task-type breakdown is required for the health report rule below
+      group_by: task_type
+
+# Health report rules
+health_report:
+  rules:
+    - id: high_retry_rate_review
+      description: Any task type whose retry rate exceeds 15% is flagged for review.
+      scope: task_type
+      metric: retry_rate
+      condition: "> 0.15"
+      action: flag_for_review
+      severity: warning
+      include_in_summary: true
+```
