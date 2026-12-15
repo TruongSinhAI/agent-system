@@ -1,3 +1,29 @@
+## Mandatory retrieval, hit logging, and distillation rules
+
+```
+retrieval:
+  enabled: true
+  top_k: 3
+  min_similarity: 0.72
+  inject_as: 'system_context'
+
+post_task:
+  on_success_and_signature_unseen: queue_for_distillation
+  on_failure: write_trace_to knowledge/inbox.jsonl with type: failure_postmortem
+
+kb_hit_logging: true
+  # every retrieval records which entry id was injected
+
+monthly_job: kb_demote_cold_entries
+  schedule: monthly
+  demote entries with hit_count=0 over 30 days to knowledge/archive.jsonl
+```
+
+- Retrieval is mandatory: `enabled: true`, top 3 entries, minimum similarity `0.72`, injected into the prompt as `system_context`.
+- After a task, a success whose task signature has not been seen before is queued for distillation; a failure writes its trace to `knowledge/inbox.jsonl` with `type: failure_postmortem`.
+- `kb_hit_logging: true` means every retrieval records which entry id was injected, so hit counts stay accurate.
+- A monthly job demotes entries with `hit_count=0` over 30 days to `knowledge/archive.jsonl`.
+
 ## Novelty routing
 
 ```

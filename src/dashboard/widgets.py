@@ -23,6 +23,16 @@
         "success.quality",
         "uncovered.task_types"
       ]
+    },
+    {
+      "id": "learning",
+      "label": "Learning",
+      "order": 5,
+      "widgets": [
+        "throughput.trend",
+        "knowledge.growth.weekly",
+        "cost.latency.p95"
+      ]
     }
   ],
   "widgets": {
@@ -163,4 +173,4 @@
         {
           "id": "divergence",
           "kind": "band",
-          "when": "success_rate_delta > 0.02 AND (p95_latency_delta > 
+          "when": "success_rate_delta > 0.02 AND (p95

@@ -109,3 +109,7 @@ separate append-only log to reconcile.
 ```jsonc
 {
   "task_id": "t_
+
+## 4. Multi-dimensional scoring layer: `score_trace`
+
+`success` is no longer the whole story. On
