@@ -1,0 +1,84 @@
+{
+  "schema_version": "kb/1",
+  "kind": "knowledge_base_seed",
+  "generated_at": "2025-06-12T04:00:00Z",
+  "generator": "kb seed --from-traces --limit 623 --min-cluster-size 3",
+  "load_at_boot": true,
+  "file": "kb/seed.v1.json",
+  "source": {
+    "trace_window": "today",
+    "successful_tasks_considered": 623,
+    "min_cluster_size": 3,
+    "clustering": "input_signature(normalize(prompt)+tool_affinity+payload_shape)"
+  },
+  "confidence_policy": {
+    "seeded_entry": 0.5,
+    "learned_entry": "updated by reinforcement; seeded entries are distinguishable by confidence == 0.5 and 'provenance': 'seed'"
+  },
+  "entry_count": 30,
+  "entries": [
+    {
+      "id": "kb_seed_0001",
+      "pattern_signature": "http:get(url)->json:extract(path)",
+      "task_type": "data_retrieval",
+      "winning_approach": "GET with Accept: application/json, retry 3x exponential backoff, then jq-path extract",
+      "params": { "retries": 3, "backoff_ms": 400, "timeout_ms": 8000, "accept": "application/json" },
+      "avg_duration_ms": 1240,
+      "confidence": 0.5,
+      "provenance": "seed",
+      "source_task_ids": ["tr_0612_0003", "tr_0612_0041", "tr_0612_0117", "tr_0612_0288", "tr_0612_0509"],
+      "created_at": "2025-06-12T04:00:00Z"
+    },
+    {
+      "id": "kb_seed_0002",
+      "pattern_signature": "csv:read(path)->groupby(col)->agg(sum)",
+      "task_type": "tabular_aggregation",
+      "winning_approach": "streaming CSV parse, single-pass hash groupby, numeric coercion with null-skip",
+      "params": { "chunk_rows": 5000, "null_policy": "skip", "encoding": "utf-8" },
+      "avg_duration_ms": 3180,
+      "confidence": 0.5,
+      "provenance": "seed",
+      "source_task_ids": ["tr_0612_0007", "tr_0612_0052", "tr_0612_0130", "tr_0612_0344"],
+      "created_at": "2025-06-12T04:00:00Z"
+    },
+    {
+      "id": "kb_seed_0003",
+      "pattern_signature": "text:summarize(len>2000,lang=en)",
+      "task_type": "summarization",
+      "winning_approach": "chunk at 1800 tokens with 200 overlap, map summaries then reduce to 5 bullets",
+      "params": { "chunk_tokens": 1800, "overlap_tokens": 200, "max_bullets": 5, "lang": "en" },
+      "avg_duration_ms": 6420,
+      "confidence": 0.5,
+      "provenance": "seed",
+      "source_task_ids": ["tr_0612_0011", "tr_0612_0063", "tr_0612_0142", "tr_0612_0255", "tr_0612_0401", "tr_0612_0588"],
+      "created_at": "2025-06-12T04:00:00Z"
+    },
+    {
+      "id": "kb_seed_0004",
+      "pattern_signature": "fs:walk(dir)->filter(ext)->size>1MB",
+      "task_type": "filesystem_scan",
+      "winning_approach": "parallel walk with 8 workers, extension whitelist, stat-only size filter",
+      "params": { "workers": 8, "ext_whitelist": [".png", ".jpg", ".mp4", ".zip"], "min_bytes": 1048576 },
+      "avg_duration_ms": 2210,
+      "confidence": 0.5,
+      "provenance": "seed",
+      "source_task_ids": ["tr_0612_0019", "tr_0612_0094", "tr_0612_0233", "tr_0612_0477"],
+      "created_at": "2025-06-12T04:00:00Z"
+    },
+    {
+      "id": "kb_seed_0005",
+      "pattern_signature": "sql:select(filter,limit)->csv:write",
+      "task_type": "export_query",
+      "winning_approach": "server-side cursor fetch 1000/batch, stream to CSV writer, no full materialization",
+      "params": { "batch_rows": 1000, "statement_timeout_ms": 30000, "quote_all": false },
+      "avg_duration_ms": 4870,
+      "confidence": 0.5,
+      "provenance": "seed",
+      "source_task_ids": ["tr_0612_0024", "tr_0612_0088", "tr_0612_0176", "tr_0612_0312"],
+      "created_at": "2025-06-12T04:00:00Z"
+    },
+    {
+      "id": "kb_seed_0006",
+      "pattern_signature": "pdf:extract(text,pages=*)",
+      "task_type": "document_parsing",
+      "winning_approach":

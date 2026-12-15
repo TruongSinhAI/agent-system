@@ -1,0 +1,16 @@
+```yaml
+lifecycle:
+  pre_task:
+    retrieve_knowledge:
+      enabled: true
+      top_k: 3
+      min_score: 0.6
+      inject_as: 'context_block'   # inject matched entries into the prompt before execution
+  post_task:
+    write_back:
+      enabled: true
+      on_success: true
+      on_failure: true
+      max_entries_per_task: 2
+  kb_miss_logging: true            # tasks with no matching entry are recorded as retrieval gaps and surfaced weekly
+```
