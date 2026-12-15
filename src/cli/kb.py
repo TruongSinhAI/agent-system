@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""kb -- knowledge-base CLI (search / add / promote / stats / prune / export).
+"""kb -- knowledge-base CLI (search / add / promote / stats / prune / export /
+distill / query).
 
-The `kb` group exposes six subcommands used both by operators and by the
+The `kb` group exposes the subcommands used both by operators and by the
 agent runtime, all over the entry tree in `kb/entries/`, one JSON file per
-entry:
+entry, plus the compact retrieval index in `kb/base.jsonl`:
 
     python -m src.cli kb search <query> [--kind run_pattern|rule|fact]
                              [--top-k 5] [--json]
@@ -37,19 +38,39 @@ entry:
         than 30 days).
 
     python -m src.cli kb prune --older-than 90d [--dry-run]
+    python -m src.cli kb prune --stale 30d [--min-confidence 0.3] [--dry-run]
         Drop entries older than the given age. `--dry-run` prints the
         entries that would be removed and writes nothing; without it the
-        removal is applied.
+        removal is applied. `--stale` is the alias used by the nightly
+        job, and `--min-confidence` additionally drops entries whose
+        retrieval confidence never rose above the threshold.
 
     python -m src.cli kb export --format json [--out <path>]
         Serialise the whole store. `--format json` (the only format today)
         writes a JSON array of entry objects, to `--out` or to stdout.
 
-Wiring: `kb search` is called from the task planner, which injects the
-top-3 matching prior trajectories into the prompt as `precedent` context
-before the model is called. The group is registered by `register_kb()`
-from the main argparse entrypoint in `src/cli/__main__.py`, alongside the
-existing `run`, `plan`, and `doctor` commands.
+    python -m src.cli kb distill [--since 7d] [--min-cluster 5]
+        Run the clustering/promotion job: bucket the entries created
+        inside the `--since` window by (kind, signature, tool-set), keep
+        the buckets that reached `--min-cluster` members, and print one
+        candidate pattern per surviving bucket with its member count,
+        mean hit count, and the signature it would be distilled from.
+        Nothing is written; promotion stays a human/agent decision made
+        through `kb promote`.
+
+    python -m src.cli kb query <text> [--top-k 5]
+        Hybrid retrieval over `kb/base.jsonl`: BM25 over the indexed
+        fields blended with cosine similarity over stored embeddings,
+        rescaled to a 0..1 confidence. Prints the matching patterns with
+        their confidence, kind, and hit count.
+
+Wiring: `kb query` is called from the task planner, which injects the
+top-3 matching prior trajectories into the system prompt as `precedent`
+context before the model is called, and logs the injected pattern ids on
+the resulting episode record so retrieval precision can be measured over
+time. The group is registered by `register_kb()` from the main argparse
+entrypoint in `src/cli/__main__.py`, alongside the existing `run`, `plan`,
+and `doctor` commands.
 """
 
 from __future__ import annotations
@@ -59,87 +80,23 @@ import json
 import math
 import re
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable, List, Optional, Sequence
 
 ENTRY_DIR = Path("kb/entries")
+BASE_FILE = Path("kb/base.jsonl")
+EPISODE_FILE = Path("kb/episodes.jsonl")
 TOP_K_DEFAULT = 5
 PRECEDENT_TOP_K = 3
 STALE_AFTER_DAYS = 30
 STATS_TOP_N = 10
+DISTILL_SINCE_DEFAULT = "7d"
+DISTILL_MIN_CLUSTER_DEFAULT = 5
+PRUNE_MIN_CONFIDENCE_DEFAULT = 0.3
 BM25_K1 = 1.5
 BM25_B = 0.75
 EMBEDDING_WEIGHT = 0.35
-KINDS = ("run_pattern", "rule", "fact")
-
-# --------------------------------------------------------------------------
-# storage
-# --------------------------------------------------------------------------
-@dataclass
-class Entry:
-    id: str
-    text: str
-    tags: List[str] = field(default_factory=list)
-    tools: List[str] = field(default_factory=list)
-    signature: Optional[str] = None
-    source: Optional[str] = None
-    kind: str = "run_pattern"
-    status: str = "candidate"
-    hits: int = 0
-    created_at: str = field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
-    )
-    last_retrieved_at: Optional[str] = None
-    promoted_at: Optional[str] = None
-
-    def to_json(self) -> dict:
-        return {
-            "id": self.id,
-            "text": self.text,
-            "tags": self.tags,
-            "tools": self.tools,
-            "signature": self.signature,
-            "source": self.source,
-            "kind": self.kind,
-            "status": self.status,
-            "hits": self.hits,
-            "created_at": self.created_at,
-            "last_retrieved_at": self.last_retrieved_at,
-            "promoted_at": self.promoted_at,
-        }
-
-    @classmethod
-    def from_json(cls, raw: dict) -> "Entry":
-        kind = raw.get("kind", "run_pattern")
-        return cls(
-            id=raw["id"],
-            text=raw["text"],
-            tags=list(raw.get("tags", [])),
-            tools=list(raw.get("tools", [])),
-            signature=raw.get("signature"),
-            source=raw.get("source"),
-            kind=kind if kind in KINDS else "run_pattern",
-            status=raw.get("status", "candidate"),
-            hits=int(raw.get("hits", 0)),
-            created_at=raw.get("created_at", ""),
-            last_retrieved_at=raw.get("last_retrieved_at"),
-            promoted_at=raw.get("promoted_at"),
-        )
-
-    @property
-    def hit_count(self) -> int:
-        return self.hits
-
-    def indexed_text(self) -> str:
-        return " ".join([self.text, " ".join(self.tags), " ".join(self.tools),
-                         self.signature or ""])
-
-    def age(self, now: Optional[datetime] = None) -> timedelta:
-        now = now or datetime.now(timezone.utc)
-        try:
-            created = datetime.fromisoformat(self.created_at)
-        except ValueError:
-           
+KINDS =

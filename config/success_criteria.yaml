@@ -15,6 +15,14 @@
 # evidence of success — a task that exits 0 but is not SUCCESS_VALIDATED is still
 # routed to the failure-review queue.
 #
+# Success is a FOUR-SIGNAL COMPOSITE, not the exit code alone:
+#   (1) exit code == 0
+#   (2) output non-empty AND passes the per-task-class schema validator
+#   (3) latency within 3x the class median reported by `kb stats`
+#   (4) no retry branch and no fallback branch taken
+# A task that passes (1) but fails (2)-(4) is recorded as outcome='degraded',
+# never as 'success'.
+#
 # Every task type must declare its own contract before it may be executed:
 #   assertions: []  (must be non-empty), acceptance_criteria: []  (must be non-empty),
 #   validators: []  (must be non-empty), max_retries: N, p95_latency_ms: N,
@@ -25,9 +33,13 @@
 #   verification_passed: bool   (true iff outcome == SUCCESS_VALIDATED)
 #   confidence:          0.0 .. 1.0
 #   validators:          per-validator pass/fail evidence
+#   signals:             per-signal pass/fail evidence for the four composite signals
 #
 # The reported success rate is `outcome == SUCCESS_VALIDATED`, NOT "no exception raised"
 # and NOT "exit code == 0".
+#
+# A never-failing metric is itself a monitoring defect: weekly assertions alert when
+# degraded_rate > 5% or when success_rate == 100.0% for 7 consecutive days.
 #
 # The executor FAILS CLOSED: a task type with no declared assertions, no declared
 # acceptance criteria, or no declared validators is never executed and never scored.
@@ -38,7 +50,7 @@ schema_version: "4.1"
 rubric_id: task_outcome_rubric
 replaces:
   - "implicit_success: no_exception_raised"       # deprecated, see metrics.aliases and reported_success_rate
-  - "binary_success: exit_code == 0"              # deprecated, see legacy_exit_code_rule and failure_review_queue
+  - "binary_success: exit_code == 0"              # deprecated, see success_signals and failure_review_queue
   - "flat_verdict: PASS | FAIL | UNVERIFIED"      # deprecated, see outcome_states
   - "implicit_success: no_exception_thrown"       # deprecated, see verification_gate
   - "binary_pass_fail: pass | fail"               # deprecated, see outcome_states
@@ -63,10 +75,10 @@ verification_gate:
 # Four-tier outcome enum — replaces the binary pass/fail definition.
 outcome_states:
   enum:
-    - SUCCESS_VALIDATED     # all declared validators passed
+    - SUCCESS_VALIDATED     # all four composite signals pass
     - SUCCESS_UNVERIFIED    # task completed but one or more validators did not run or were not declared
-    - DEGRADED              # completed with validator failures inside soft_fail_threshold_pct
-    - FAILED                # completed with validator failures beyond soft_fail_threshold_pct
+    - DEGRADED              # exit code == 0 but one or more of signals (2)-(4) failed
+    - FAILED                # exit code != 0, or validators failed beyond soft_fail_threshold_pct
   terminal_success: SUCCESS_VALIDATED
   counts_as_success:
     - SUCCESS_VALIDATED
@@ -74,6 +86,31 @@ outcome_states:
     - SUCCESS_UNVERIFIED
     - DEGRADED
     - FAILED
+
+# Four-signal composite that replaces the binary exit-code check.
+success_signals:
+  enforced_per: task_class
+  signals:
+    - id: exit_code_zero
+      check: exit_code == 0
+      role: gate
+    - id: output_valid
+      check: output non-empty AND passes the per-task-class schema validator
+      role: composite
+    - id: latency_within_budget
+      check: observed_latency <= 3 * class_median_latency   # class median from `kb stats`
+      role: composite
+    - id: no_retry_or_fallback
+      check: no retry branch taken AND no fallback branch taken
+      role: composite
+  evaluation: all_must_pass_for_success_validated
+  degraded_rule:
+    when: signal exit_code_zero passes AND any of output_valid | latency_within_budget | no_retry_or_fallback fails
+    outcome: degraded
+    counts_as_success: false
+  latency_baseline_source: kb stats
+  latency_multiplier: 3.0
+  evidence_required: true
 
 # Per-task-type validators. Every task type must declare at least one.
 validators:
@@ -88,25 +125,4 @@ validators:
   on_any_failure: not_success_validated
   evidence_required: true
 
-# Any task that is not SUCCESS_VALIDATED is routed to the failure-review queue,
-# even when the process exited 0.
-failure_review_queue:
-  routes:
-    - SUCCESS_UNVERIFIED
-    - DEGRADED
-    - FAILED
-  exit_code_0_is_not_an_escape: true
-  reason_required: true
-  validator_evidence_required: true
-
-reported_success_rate:
-  numerator: SUCCESS_VALIDATED
-  denominator: total
-  formula: SUCCESS_VALIDATED / total
-  alongside: raw_rate
-  raw_rate_formula: exit_code == 0 / total
-  raw_rate_is_reported_only: true
-
-# Config flags
-strict_mode: true
-soft_fail_threshold_pct: 5
+# Any

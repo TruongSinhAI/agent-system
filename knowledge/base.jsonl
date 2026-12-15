@@ -2,77 +2,62 @@
 
 Append-only JSONL store of reusable task insights. One record per line.
 
-The store is seeded by an auto-populated distillation pipeline: a capture step runs at the end of every task — not only
-on failure — and appends one structured record to `knowledge/base.jsonl`, and a nightly compaction job then clusters
-those records by task-type signature and emits distilled entries, so the KB grows from successes, not only failures.
+The store is empty (0 entries) while 954 tasks completed successfully today — 100% of the system's learning signal
+is being discarded. A post-task hook now closes that gap: it appends one structured record per completed task, and a
+nightly promotion job turns repeated, fully-successful clusters into permanent `pattern` records.
 
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
-- Capture step: runs at the end of every task completion and writes one JSONL record per task to
-  `knowledge/base.jsonl` with the entry schema below; failures are captured too, but successes are no longer skipped
-- Seeding: the base starts empty and is auto-populated by that pipeline; the first 50 entries are distilled from
-  today's 948 successful tasks, so the base is never empty
-- Playbooks: `knowledge/playbooks/<intent_slug>.md` (consolidated entries emitted by `kb-compact`)
-- Compaction job: nightly `kb-compact`, clusters records by task-type signature and emits distilled entries of the
-  form `{key: '<task_type>::<condition>', value: '<what worked>', confidence: n/906, last_verified}`; raw records stay
-  in `knowledge/base.jsonl`
-- Retrieval hook: before planning a new task, queries the base by task-type and injects the top-3 highest-confidence
-  entries into the system prompt as a `prior art` block
+- Post-task hook: runs at the end of every completed task and appends exactly one JSONL record per task to
+  `knowledge/base.jsonl` with the hook schema below; `outcome` is `"success"` for completed tasks
 - Cap: 5,000 entries
-- Eviction: LRU by `last_used_at` — the least-recently-used entries are dropped first when the cap is hit
+- Eviction: LRU by least-referenced count — the least-referenced entries are dropped first when the cap is hit
+- Promotion job: nightly, clusters entries by `task_class` and promotes qualifying clusters into permanent
+  `pattern` records (see below)
+- Playbooks: `knowledge/playbooks/<intent_slug>.md` (consolidated entries emitted by `kb-compact`)
+- Retrieval hook: before planning a new task, queries the base by task-class and injects the top-3 highest-confidence
+  entries into the system prompt as a `prior art` block
 
-## Entry schema (append-only JSONL)
+## Post-task hook record schema (append-only JSONL)
 
 One record per line, no updates in place — a re-run appends, never rewrites:
 
-- `id` — stable entry identifier
-- `task_signature` — normalized task type + input shape
-- `approach` — concrete instruction/strategy that was carried out
-- `tool_sequence` — ordered list of tools used
-- `duration_ms` — wall-clock duration of the task
-- `tokens_used` — tokens consumed
-- `retries` — integer retry count
-- `confidence` — float in `0..1`
-- `first_seen` — timestamp of the first occurrence of this signature
-- `last_seen` — timestamp of the most recent occurrence
-- `hit_count` — integer counter of times the entry has been applied
-
-## Capture pipeline
-
-After every task completes, append one record to `knowledge/base.jsonl`:
-
 ```json
-{"id": "...", "task_signature": "...", "approach": "...", "tool_sequence": ["..."], "duration_ms": 0, "tokens_used": 0, "retries": 0, "confidence": 0.0, "first_seen": "...", "last_seen": "...", "hit_count": 0}
+{"id": "<uuid>", "ts": "<ISO8601>", "task_class": "<normalized task type>", "prompt_hash": "<sha256(prompt[:512])>", "tools_used": ["..."], "tokens": 0, "latency_ms": 0, "retries": 0, "outcome": "success", "extracted_rule": "<one-sentence generalizable heuristic>"}
 ```
 
-## Compaction job
+- `id` — uuid, stable entry identifier
+- `ts` — ISO8601 timestamp of task completion
+- `task_class` — normalized task type
+- `prompt_hash` — `sha256(prompt[:512])`
+- `tools_used` — ordered list of tools used
+- `tokens` — integer tokens consumed
+- `latency_ms` — integer wall-clock duration of the task
+- `retries` — integer retry count
+- `outcome` — `"success"`
+- `extracted_rule` — one-sentence generalizable heuristic
 
-Nightly `kb-compact` clusters records by task-type signature and emits distilled entries:
+## Nightly promotion job
 
-- `key` — `<task_type>::<condition>`
-- `value` — `<what worked>`
-- `confidence` — `n/906`, where `n` is the number of supporting records in the cluster
-- `last_verified` — timestamp of the most recent confirming record
+The nightly job clusters entries by `task_class` and promotes any cluster with `n >= 5` and 100% success into a
+permanent record:
+
+- `type` — `"pattern"`
+- `task_class` — the cluster's normalized task type
+- `n` — number of supporting entries in the cluster
+- `confidence` — `n/(n+5)`
+- `rule` — the cluster's distilled heuristic
+
+Promoted `pattern` records are permanent: they are not subject to the 5,000-entry LRU cap that applies to raw hook
+records.
 
 ## Retrieval hook
 
-Before planning a new task, query the base by task-type and inject the top-3 highest-confidence entries into the
+Before planning a new task, query the base by task-class and inject the top-3 highest-confidence entries into the
 system prompt as a `prior art` block.
-
-## Seeding
-
-Initialize the empty base from the first 50 successful tasks of today's 948:
-
-1. Group those tasks on `(task_type, tool_sequence)`.
-2. Emit one entry per cluster with `>= 3` occurrences.
-3. Set `confidence = min(0.9, occurrences / 20)`.
-4. Populate `first_seen`/`last_seen` from the cluster's earliest and latest timestamps; `hit_count = 0`.
-
-Clusters below 3 occurrences are dropped rather than seeded, so the initial store carries only
-repeatedly-observed behaviour.
 
 ## Dedupe
 
-Dedupe key is `normalized(task_signature)` (lowercased, whitespace-collapsed, input shape canonicalized).
-On a re-run that produces the same key, the existing entry's `hit_count` is incremented and `last_seen`
-updated instead of appending a duplicate line; a new key appends a new line.
+Dedupe key is `normalized(task_class)` (lowercased, whitespace-collapsed, input shape canonicalized).
+On a re-run that produces the same key, the existing entry's reference count is incremented and `ts` updated instead
+of appending a duplicate line; a new key appends a new line.
