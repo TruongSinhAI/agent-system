@@ -27,19 +27,26 @@ Command groups
                                        fused with BM25 keyword scores
                                        (reciprocal-rank fusion) so that exact
                                        terminology and paraphrases both surface;
-                                       returns the top 5 entries with their
-                                       similarity score, confidence, type,
-                                       ``task_id``, the number of occurrences of
-                                       the matched terms and tags; doubles as a
-                                       live retrieval preview -- the same scorer
-                                       the task-start hook uses, so what is
-                                       printed here is exactly what would be
-                                       injected into the prompt
+                                       returns the top N entries (``--top-k``,
+                                       default 5) with their similarity score,
+                                       confidence, type, ``task_id``, the number
+                                       of occurrences of the matched terms and
+                                       tags; doubles as a live retrieval preview
+                                       -- the same scorer the task-start hook
+                                       uses, so what is printed here is exactly
+                                       what would be injected into the prompt
             ``kb promote <id> --to core``
                                        move an entry between tiers: ``--to core``
                                        stamps the entry as a blessed/core recipe
                                        eligible for automatic prompt injection
                                        (``--to archive`` demotes it back)
+            ``kb reject <id> --reason '<text>'``
+                                       retire an entry without archiving it: the
+                                       entry is marked rejected, the free-text
+                                       ``--reason`` is stored on the entry for
+                                       later audit, and the entry stops being
+                                       considered by retrieval and by
+                                       ``kb export``
             ``kb archive --stale-days 90``
                                        archive every entry idle for more than N
                                        days to ``knowledge/archive/`` (nothing is
@@ -66,17 +73,21 @@ Command groups
             ``kb ingest <file.jsonl>`` bulk import of one entry per JSON line;
                                        malformed lines are skipped and reported,
                                        duplicates are merged by entry id
-            ``kb prune --older-than 90d --min-score 0.5 [--dry-run]``
+            ``kb prune --older-than 90d --min-hits 0 [--dry-run]``
                                        reports entries older than N days whose
-                                       confidence is below the threshold; with
-                                       ``--dry-run`` it only lists the candidates,
-                                       otherwise it archives them to
-                                       ``knowledge/archive/`` (nothing is deleted).
-                                       ``--stale-days`` is accepted as an alias of
-                                       ``--older-than``
-            ``kb export --format md``  generate a human-readable runbook from the
-                                       blessed recipes, e.g.
-                                       ``kb export --format md > docs/runbook.md``
+                                       confidence is below the threshold or whose
+                                       ``hit_count`` is below ``--min-hits``
+                                       (default 0, i.e. every stale entry
+                                       qualifies); with ``--dry-run`` it only
+                                       lists the candidates, otherwise it archives
+                                       them to ``knowledge/archive/`` (nothing is
+                                       deleted). ``--stale-days`` is accepted as
+                                       an alias of ``--older-than``
+            ``kb export --format markdown``
+                                       generate a human-readable runbook from the
+                                       blessed recipes (``md`` is an alias of
+                                       ``markdown``), e.g.
+                                       ``kb export --format markdown > docs/runbook.md``
             ``kb export --format json``
                                        serialise the whole knowledge base as a
                                        single JSON document (entry count plus one
@@ -106,34 +117,31 @@ Command groups
                                        entry applies to
 
 Every ``kb`` subcommand accepts ``--json`` so the dashboard can consume the
-output programmatically:
+output programmatically, and every subcommand also prints a single one-line
+summary on stdout (action taken, entry ids touched and the resulting counts) so
+the output can be piped straight into a daily report without further parsing.
 
     python -m src.cli kb add --signature "http.retry.flaky" --recipe "retry with jittered backoff" --tags http,retry
     python -m src.cli kb list --tag http --sort hits
     python -m src.cli kb search "flaky http retry" --top-k 5
     python -m src.cli kb promote kb_2f3a91 --to core
+    python -m src.cli kb reject kb_7c04d2 --reason "superseded by kb_2f3a91"
     python -m src.cli kb archive --stale-days 90
     python -m src.cli kb stats
     python -m src.cli kb gaps --export gaps.md
     python -m src.cli kb ingest knowledge/incoming.jsonl
-    python -m src.cli kb prune --older-than 90d --min-score 0.5 --dry-run
+    python -m src.cli kb prune --older-than 90d --min-hits 0 --dry-run
     python -m src.cli kb digest --since 7d
     python -m src.cli kb export --format json > knowledge/export.json
     python -m src.cli kb export --format jsonl --out knowledge/export.jsonl
     python -m src.cli kb promote --min-reuse 3
     python -m src.cli kb query "how should I retry a flaky http call" \
         --task-type http --top-k 5 --json
-    python -m src.cli kb export --format md > docs/runbook.md
+    python -m src.cli kb export --format markdown > docs/runbook.md
 
 The ``kb`` group is registered in :func:`build_parser` alongside the existing
 command groups via :func:`register_kb_commands`.
 
 Automatic retrieval
 -------------------
-``kb search`` is wired into the agent's task-start hook: before the first model
-call of every ``run``, the hook embeds the task description and injects the
-top-3 matching KB entries into the system prompt, so the agent starts the task
-with the most relevant ``playbook`` / ``insight`` / ``rule`` entries already in
-context. Retrieval is best-effort -- if the index is empty or the embedding
-backend is unavailable the hook degrades to an unmodified prompt rather than
-failing the run. Use ``--no-kb-inject`` on
+``kb search`` is wired into the agent

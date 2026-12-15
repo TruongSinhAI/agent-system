@@ -126,4 +126,76 @@ rules:
       reject_record_without_classification: false   # reject the record is NOT
                                                     # allowed; coerce and flag
       schema_enforcement: error_on_write_if_null_and_coercion_disabled
+
+  # ---------------------------------------------------------------------
+  # RULE 4: SILENT FAILURE DETECTOR (SECONDARY GATE ON "0 FAILURES")
+  # ---------------------------------------------------------------------
+  - id: silent_failure_detector
+    name: zero_reported_failures_is_not_trust
+    description: >
+      The reported failure count is 0, so the normal failure path never fires.
+      This rule is a secondary gate that inspects the shape of each task's
+      output rather than its declared outcome. Any task that is empty, very
+      short, implausibly fast, or byte-identical to the previous 5 tasks of the
+      same type is routed to the `suspicious` bucket and counted in a weekly
+      review. A suspicious ratio above 2% raises a WARNING even while
+      success_rate stays at 100%.
+    condition:
+      any:
+        - metric: task_record.output_bytes
+          operator: "=="
+          value: 0
+        - metric: task_record.output_bytes
+          operator: "<"
+          value: 20
+        - metric: task_record.duration_ms
+          operator: "<"
+          value: 50
+        - metric: task_record.output_checksum
+          operator: matches_any_of_previous
+          window: 5
+          scope: same_task_type
+      applies_to: every_task_record
+      evaluate_even_when:
+        reported_failure_count: 0
+        success_rate: 1.0
+    flags:
+      - output_empty
+      - output_under_20_bytes
+      - duration_under_50ms
+      - checksum_repeat_of_previous_5
+    actions:
+      route_to_bucket:
+        bucket: suspicious
+        exclude_from: success_rate          # suspicious tasks do not inflate it
+        include_in:
+          - suspicious_ratio
+          - weekly_review_count
+      weekly_review:
+        cadence: weekly
+        emit_count: suspicious_review_count
+        breakdown_by:
+          - task_type
+          - workflow
+          - flag
+    emit:
+      severity: WARNING
+      code: WARNING:suspicious_ratio_high
+      condition:
+        metric: suspicious_ratio
+        operator: ">"
+        value: 0.02
+      message: >
+        suspicious_ratio > 2% over the evaluation window while reported
+        failure count remains 0. Tasks are returning empty output, output under
+        20 bytes, duration under 50ms, or a checksum identical to one of the
+        previous 5 tasks of the same type. Review the `suspicious` bucket; the
+        100% success_rate is not treated as healthy until this ratio clears.
+    clear_when:
+      metric: suspicious_ratio
+      operator: "<="
+      value: 0.02
+      window: 7_days
+    actions_on_clear:
+      clear_warning: WARNING:suspicious_ratio_high
 ```
