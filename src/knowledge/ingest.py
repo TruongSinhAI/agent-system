@@ -2,7 +2,7 @@
 #!/usr/bin/env python3
 """Knowledge-base writer + backfill for the agent runtime.
 
-Five responsibilities live in this module:
+Six responsibilities live in this module:
 
 1. **Runtime writer** -- ``KnowledgeBase.ingest(outcome)`` is called from the
    task runner's ``finally`` block after every task.  It serializes a single
@@ -108,5 +108,35 @@ Five responsibilities live in this module:
    excluded from trusted lookup, keeping noisy one-off traces from polluting
    the playbook.  Distillation failures are non-fatal -- the task result is
    preserved and the next completion hook retries.
+
+6. **Scheduled batch ingestion** -- ``KnowledgePipeline.run()`` is the
+   end-of-day (or every-50-tasks) sweep.  It drains the task buffer collected
+   since the last run -- whichever trigger fires first wins -- and extracts
+   reusable patterns from completed tasks.  Each task is first normalized into
+   a uniform record::
+
+       {
+         intent_signature, task_type, tool_sequence,
+         parameters_hash, duration_ms, output_quality_score
+       }
+
+   Records are then **clustered by ``intent_signature``** so that near-identical
+   work aggregates into a single candidate rather than one entry per run.  The
+   **top-N highest-frequency clusters** are promoted into the knowledge store
+   as *candidate* entries carrying a ``confidence`` field and the
+   ``source_task_ids`` of every task that contributed to the pattern, so any
+   candidate can be traced back to the runs that produced it.
+
+   Before a candidate is written it passes a **dedup step**: its signature
+   embedding is compared against the existing entries with cosine similarity,
+   and anything at or above the **0.92 threshold** is folded into the matching
+   entry (incrementing its counters and extending ``source_task_ids``) instead
+   of being appended as a duplicate.  Repeated tasks therefore consolidate
+   rather than duplicate.
+
+   ``--dry-run`` (``python scripts/ingest_knowledge.py --dry-run``, or
+   ``KnowledgePipeline.run(dry_run=True)``) executes the full normalization,
+   clustering, and dedup pass and prints the candidate entries it *would*
+   write, without touching the knowledge store.
 """
 ```
