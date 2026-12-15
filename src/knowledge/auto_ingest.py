@@ -168,3 +168,28 @@ A sixth ingestion path turns *trajectories* -- the recorded traces written by
 the success trace distiller -- into curated knowledge entries. Unlike the
 hooks above, which fire one entry per task, this path is deliberately batch
 oriented and is driven by an explicit CLI so a human stays
+
+Success distillation pipeline
+-----------------------------
+A seventh ingestion path runs *nightly* (cron: `0 3 * * *`) over the task
+ledger and backfills the knowledge base, which is otherwise empty until the
+first hook fires. It is batch oriented, reads only completed tasks, and never
+blocks a live task:
+
+    # nightly, over every task closed in the last ledger window
+    kb-distill nightly --ledger data/ledger.jsonl --out data/kb/entries.jsonl
+
+For each completed task the pipeline extracts exactly six things:
+
+    task_type            coarse classification of the work performed
+    tool_sequence        ordered tool/API sequence actually invoked
+    input_schema_shape   structural shape of the task input (keys, types,
+                         nesting depth; values replaced by type markers)
+    latency_ms           wall-clock duration of the task
+    token_cost           tokens billed for the task
+    output_template      the final output with concrete values masked into
+                         placeholders, so the shape is reusable
+
+Deduplication and exemplar selection
+------------------------------------
+Entries are keyed by a `task_type` hash -- sha256[:16]
