@@ -79,6 +79,66 @@ Field notes:
 The collector is best-effort: a write failure is logged and never propagates
 into the task result, so telemetry can never fail a task.
 
+## Non-binary success telemetry
+
+``success`` is a rollup convenience, not the unit of measurement.  The
+telemetry path records the non-binary signal for every task so that
+"did it work" can be answered without collapsing the answer to a bit:
+
+* ``duration_ms`` — wall-clock duration, the value the latency percentiles
+  are computed over.
+* ``latency_p50_ms`` / ``latency_p95_ms`` — nearest-rank percentiles of
+  ``duration_ms`` over the requested window, reported per task type and
+  overall.
+* ``token_in`` / ``token_out`` and ``estimated_cost_usd`` — token spend and
+  its priced equivalent, summed per window and divided by task count to give
+  cost-per-task.
+* ``retry_count`` — retries beyond the first attempt; the window-level retry
+  rate is the share of tasks with ``retry_count > 0``, reported next to the
+  success rate rather than instead of it.
+* ``tool_calls`` — total invocations, so a task that "succeeded" with forty
+  tool calls is distinguishable from one that succeeded with four.
+
+``GET /metrics/summary?window=1d|7d|30d`` exposes the rollup over HTTP and
+returns throughput, latency percentiles, cost-per-task, and retry rate::
+
+    {
+      "window": "7d",
+      "since": "2024-05-11T00:00:00Z",
+      "task_count": 2914,
+      "throughput_per_hour": 17.4,
+      "latency_p50_ms": 961,
+      "latency_p95_ms": 6488,
+      "cost_per_task_usd": 0.0412,
+      "total_cost_usd": 120.1,
+      "retry_rate": 0.118,
+      "success_rate": 0.961
+    }
+
+``window`` is one of ``1d``, ``7d``, or ``30d`` and defaults to ``7d``; an
+unrecognised value is a 400.  The response is computed from the persistent
+store, not from the live JSONL tail, so it is safe to call at any time.
+
+## Persistent store
+
+Rows are persisted to a rolling store so 7-day and 30-day trends survive
+restarts.  The store is Parquet by default at
+``data/telemetry/telemetry.parquet``, with SQLite at
+``data/telemetry/telemetry.sqlite`` when ``$TASK_TELEMETRY_BACKEND=sqlite``
+is set; both are fed by the same append path and either can be read by the
+rollup and the endpoint.
+
+* The store is partitioned by UTC day (``date=YYYY-MM-DD``) and compacted on
+  rollover, so a window read touches only the partitions it needs.
+* Retention is 30 days by default (``$TASK_TELEMETRY_RETENTION_DAYS``); older
+  partitions are dropped on compaction, which is what bounds the 30d window.
+* Writes are flushed per task and the store is recovered from the last
+  committed partition on startup, so a restart loses at most the in-flight
+  task, never a day of history.
+* The JSONL files remain the append-only source of truth; the store is a
+  derived index and can be rebuilt from them with
+  ``system telemetry rebuild --since <date>``.
+
 ## Daily rollup job
 
 ``src/telemetry/rollup.py`` reads ``logs/telemetry.jsonl`` for a given day
@@ -90,40 +150,4 @@ into the task result, so telemetry can never fail a task.
       "latency_p50_ms": 940,
       "latency_p95_ms": 6120,
       "token_cost_usd": 17.44,
-      "tokens_in": 1284000,
-      "tokens_out": 341200,
-      "success_rate": 0.962,
-      "top_task_types": [
-        {"task_type": "refactor", "count": 96, "success_rate": 0.979},
-        {"task_type": "test_gen", "count": 88, "success_rate": 0.943},
-        {"task_type": "doc_sync", "count": 61, "success_rate": 0.984}
-      ]
-    }
-
-Computed fields:
-
-* ``latency_p50_ms`` / ``latency_p95_ms`` — nearest-rank percentiles over
-  ``duration_ms`` for the day.
-* ``token_cost_usd`` — ``tokens_in`` and ``tokens_out`` priced at the
-  configured per-model rates, summed across the day.
-* ``success_rate`` — share of rows with ``success: true``.
-* ``top_task_types`` — the ten most frequent ``task_type`` values, each with
-  its own count and success rate, ordered by count descending.
-
-The job is idempotent: rerunning it for a date rewrites that date's summary
-rather than appending.  It exits cleanly when the input file is absent or
-empty, writing a summary with ``task_count: 0`` and null percentiles.
-
-## CLI
-
-The rollup is surfaced through the ``system report`` command:
-
-* ``system report --today`` — runs the rollup for the current UTC day and
-  prints ``data/daily_summary.json`` as a table: task count, p50/p95 latency,
-  token cost, success rate, and the top-10 task types.
-* ``system report --trend 7d`` — rolls up the trailing seven UTC days and
-  prints one row per day, plus a delta line comparing the last day against
-  the seven-day mean for latency, cost, and success rate.
-
-``--trend`` accepts any ``<n>d`` window; the flag is mutually exclusive with
-``--today``.
+      "tokens_in": 1

@@ -1,87 +1,60 @@
 #!/usr/bin/env python3
-"""kb -- knowledge-base CLI.
+"""kb -- knowledge-base CLI (search / add / stats / prune).
 
-A small, dependency-free knowledge base over the entry tree in
-`knowledge/entries/`, one JSON file per entry, read by the planner before
-every run and written by the extraction pipeline as well as by hand. Every
-subcommand reads and writes that same tree and prints its result as a
-compact table, except `kb query --json` and `kb export --format json`, which
-emit JSON so an agent can call them programmatically. The group is registered
-in `src/cli/main.py` as a top-level subcommand alongside the existing command
-groups and is reachable from it as `python -m src.cli kb ...`; every
-subcommand prints its result as a table when stdout is a TTY and as JSON
-otherwise, so the same invocation is readable by an operator at a terminal
-and parseable by a caller piping the CLI into a tool.
-
-Command groups
---------------
-python -m src.cli kb add <type> --signature <sig> --body <text>
-    Write one entry by hand for manual curation, bypassing the extraction
-    pipeline. `<type>` names the task type the entry belongs to,
-    `--signature <sig>` pins the prompt signature the rule was distilled
-    from, and `--body <text>` is stored verbatim as the entry body with no
-    truncation. `--tag T` may be repeated to attach any number of tags, and
-    `--confidence 0-1` pins the entry's confidence explicitly instead of
-    inheriting the value the extractor computed. An entry written this way
-    enters the store as `candidate` with a zero hit count until retrieval
-    cites it, so manually curated context is held to the same promotion path
-    as extracted context rather than being trusted on arrival.
-
-    python -m src.cli kb add retry --signature "retry.*failed_step" \
-        --body "Re-run the failed step before opening a new task; the retry
-        counter is per-step, not per-task." --tag retry --tag rollback \
-        --confidence 0.9
-
-python -m src.cli kb query <text> [--top-k 5] [--json]
-    Rank the store against a query and return the top-k entries, each with
-    its score and its verification status. Ranking is hybrid: a BM25 pass
-    over the indexed fields
-
-kb -- knowledge-base CLI (add / search / prune / digest)
---------------------------------------------------------
 The `kb` group exposes four subcommands used both by operators and by the
-agent runtime:
+agent runtime, all over the entry tree in `kb/entries/`, one JSON file per
+entry:
 
-    python -m src.cli kb add <text> --tags a,b --source <task_id>
-        Append one entry to the store. `<text>` is the rule body, `--tags`
-        takes a comma-separated tag list, and `--source <task_id>` records
-        the task the entry was distilled from so provenance survives
-        promotion. Entries added this way start as `candidate`.
+    python -m src.cli kb search <query> [--top-k 5] [--json]
+        Rank the store against `<query>` and return the top-k entries,
+        highest score first. Ranking is hybrid: a BM25 pass over the
+        indexed fields (body, tags, signature, tools) blended with a
+        cosine pass over entry embeddings when an embedder is available.
+        This is the read path the task planner calls before every run.
 
-    python -m src.cli kb search <query> --top-k 5
-        Return the top-k entries matching `<query>`, highest score first.
-        This is the read path the agent's pre-task hook calls.
+    python -m src.cli kb add <text> --signature <sig> [--tools a,b]
+                             [--tags a,b] [--source <task_id>]
+        Append one entry to the store. `<text>` is the rule body,
+        `--signature <sig>` pins the prompt signature the entry was
+        distilled from, `--tools` and `--tags` take comma-separated lists,
+        and `--source <task_id>` records the task the entry came from so
+        provenance survives promotion. Entries added this way start as
+        `candidate` with a zero hit count.
 
-    python -m src.cli kb prune --older-than 90d --dry-run
+    python -m src.cli kb stats
+        Print the entry count, the most-retrieved signatures, and the
+        stale entries (untouched for more than 30 days).
+
+    python -m src.cli kb prune --older-than 90d [--dry-run]
         Drop entries older than the given age. `--dry-run` prints the
         entries that would be removed and writes nothing; without it the
         removal is applied.
 
-    python -m src.cli kb digest --since 7d
-        Cluster the entries created in the given window and print the top
-        10 recurring patterns as candidate rules, ready to be promoted.
-
-Wiring: `kb search` is called from the agent's pre-task hook, which injects
-the top-3 matching entries into the system prompt before the planner runs.
+Wiring: `kb search` is called from the task planner, which injects the
+top-3 matching prior trajectories into the prompt as `precedent` context
+before the model is called.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence
+from typing import Callable, Iterable, List, Optional, Sequence
 
-ENTRY_DIR = Path("knowledge/entries")
+ENTRY_DIR = Path("kb/entries")
 TOP_K_DEFAULT = 5
-DIGEST_TOP = 10
-PRE_TASK_INJECT = 3
-
+PRECEDENT_TOP_K = 3
+STALE_AFTER_DAYS = 30
+BM25_K1 = 1.5
+BM25_B = 0.75
+EMBEDDING_WEIGHT = 0.35
 
 # --------------------------------------------------------------------------
 # storage
@@ -91,20 +64,28 @@ class Entry:
     id: str
     text: str
     tags: List[str] = field(default_factory=list)
+    tools: List[str] = field(default_factory=list)
+    signature: Optional[str] = None
     source: Optional[str] = None
     status: str = "candidate"
+    hits: int = 0
     created_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
+    last_retrieved_at: Optional[str] = None
 
     def to_json(self) -> dict:
         return {
             "id": self.id,
             "text": self.text,
             "tags": self.tags,
+            "tools": self.tools,
+            "signature": self.signature,
             "source": self.source,
             "status": self.status,
+            "hits": self.hits,
             "created_at": self.created_at,
+            "last_retrieved_at": self.last_retrieved_at,
         }
 
     @classmethod
@@ -113,10 +94,28 @@ class Entry:
             id=raw["id"],
             text=raw["text"],
             tags=list(raw.get("tags", [])),
+            tools=list(raw.get("tools", [])),
+            signature=raw.get("signature"),
             source=raw.get("source"),
             status=raw.get("status", "candidate"),
+            hits=int(raw.get("hits", 0)),
             created_at=raw.get("created_at", ""),
+            last_retrieved_at=raw.get("last_retrieved_at"),
         )
+
+    def indexed_text(self) -> str:
+        return " ".join([self.text, " ".join(self.tags), " ".join(self.tools),
+                         self.signature or ""])
+
+    def age(self, now: Optional[datetime] = None) -> timedelta:
+        now = now or datetime.now(timezone.utc)
+        try:
+            created = datetime.fromisoformat(self.created_at)
+        except ValueError:
+            return timedelta(0)
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        return now - created
 
 
 def load_entries(entry_dir: Path = ENTRY_DIR) -> List[Entry]:
@@ -138,8 +137,14 @@ def save_entry(entry: Entry, entry_dir: Path = ENTRY_DIR) -> Path:
     return path
 
 
+def delete_entry(entry: Entry, entry_dir: Path = ENTRY_DIR) -> None:
+    path = entry_dir / f"{entry.id}.json"
+    if path.exists():
+        path.unlink()
+
+
 # --------------------------------------------------------------------------
-# ranking
+# ranking: BM25 + optional embedding hybrid
 # --------------------------------------------------------------------------
 _TOKEN = re.compile(r"[a-z0-9_]+")
 
@@ -148,27 +153,8 @@ def _tokens(text: str) -> List[str]:
     return _TOKEN.findall(text.lower())
 
 
-def score(query: str, entry: Entry) -> float:
-    q = set(_tokens(query))
-    if not q:
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    if not a or not b:
         return 0.0
-    body = set(_tokens(entry.text))
-    tags = set(_tokens(" ".join(entry.tags)))
-    overlap = len(q & body) + 2.0 * len(q & tags)
-    return overlap / len(q)
-
-
-def search(
-    query: str, top_k: int = TOP_K_DEFAULT, entry_dir: Path = ENTRY_DIR
-) -> List[Entry]:
-    ranked = sorted(load_entries(entry_dir), key=lambda e: score(query, e), reverse=True)
-    return [e for e in ranked[:top_k] if score(query, e) > 0]
-
-
-# --------------------------------------------------------------------------
-# subcommands
-# --------------------------------------------------------------------------
-def cmd_add(args: argparse.Namespace) -> int:
-    tags = [t.strip() for t in args.tags.split(",") if t.strip()]
-    entry = Entry(
-        id=f"{datetime.now(timezone.utc).strftime('%Y
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))

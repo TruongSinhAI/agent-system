@@ -1,0 +1,16 @@
+# Post-Task Reflection & KB Promotion Rules
+
+## Mandatory post-task rule
+
+On completion of every task, evaluate the following conditions. If **any** is true, emit a reflection record and queue it for KB promotion:
+
+1. `duration_ms > p95(task_signature)`
+2. `retry_count > 0`
+3. `task_signature` is not present in `kb/entries`
+
+The reflection record must tag the anomaly (which of the three conditions fired, plus measured `duration_ms`, `p95` for the signature, and `retry_count`) and be queued for KB promotion.
+
+## Weekly job
+
+- **Promote:** signatures observed `>= 5` times are promoted into a curated `playbook` entry.
+- **Demote:** entries unused for `90` days are demoted.

@@ -163,16 +163,4 @@
         {
           "id": "divergence",
           "kind": "band",
-          "when": "success_rate_delta > 0.02 AND (p95_latency_delta > 0.15 OR cost_per_task_delta > 0.15)",
-          "label": "Quality degradation"
-        }
-      ],
-      "empty_state": "Not enough task history to overlay success and quality."
-    },
-    "uncovered.task_types": {
-      "id": "uncovered.task_types",
-      "title": "Uncovered Task Types",
-      "type": "ranked-list",
-      "row": "reliability",
-      "size": { "w": 4, "h": 2 },
-      "description": "Task types with zero knowledge base
+          "when": "success_rate_delta > 0.02 AND (p95_latency_delta > 
