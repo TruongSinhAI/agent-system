@@ -182,3 +182,11 @@ post_exec:
           queue distillation_job(task_record, cluster_id)
 ```
 
+## Retrieval-first hook with budget guard and deviation queue
+
+```
+pre_task_hook: knowledge.query(task_type)
+inject_if_confidence > 0.7
+
+post_task_hook: knowledge.ingest(outcome)
+
