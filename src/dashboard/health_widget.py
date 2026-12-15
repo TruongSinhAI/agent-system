@@ -115,6 +115,34 @@ days, in which case the tile is rendered with an amber border and the
 warning is included in the ``--json`` payload so CI and cron can assert on
 it.
 
+System health widget
+--------------------
+
+:class:`SystemHealthWidget` renders the ``system_health`` dashboard widget as
+four panels, built on the same integrity signals:
+
+  1. Task volume sparkline -- tasks per day over the last 30 days, drawn with
+     eight-level braille blocks and annotated with the 7-day mean.
+  2. Latency p50 / p90 trend -- both percentiles as a single overlaid trend
+     line across the same 30-day window, with the current values labelled.
+  3. KB entry growth curve -- net entries added per week over the trailing
+     12 weeks, with the running total labelled at the final point.
+  4. Silent-failure review queue -- the count of tasks that reported success
+     without ever exercising a verification gate, listed as a single figure
+     with the number of days it has been non-zero.
+
+The widget is served by a new CLI command, ``dashboard --port 8765``, which
+starts a local HTTP server on the given port and exposes the widget as a
+single self-contained HTML page (no external assets, no JS framework).  The
+server is single-process and intended for local operator use; the page
+refreshes on reload rather than polling.
+
+A warning banner is rendered above the four panels whenever any metric moves
+by more than 20% week-over-week.  The banner lists each offending metric by
+name with its signed delta, and the same list is included in the widget's
+``--json`` payload under ``week_over_week_warnings`` so CI and cron can
+assert on it.
+
 Agent dashboard
 ---------------
 
@@ -134,18 +162,3 @@ Panels:
      for the last 12 weeks, drawn as paired bars so that consolidation
      outpacing addition is immediately visible.
 
-Status line
------------
-
-A single red / amber / green status line summarises the widget.  It is
-computed by :func:`agent_dashboard_status` from three thresholds:
-
-  RED    p95 latency > 8000 ms, degraded rate > 15%, or KB growth == 0 for
-         7 consecutive days.
-  AMBER  p95 latency > 4000 ms, degraded rate > 5%, or KB growth == 0 for
-         3 consecutive days.
-  GREEN  none of the above.
-
-The thresholds are overridable via ``--p95-limit``, ``--degraded-limit`` and
-``--kb-stall-days``, and the status is included in the ``--json`` payload so
-CI and cron can assert on it.

@@ -122,4 +122,36 @@ is reported as trustworthy.
 
 ---
 
-## 5
+## 5. Silent failure detection
+
+A task can pass every gate above and still not have done any work. Silent failure detection runs
+**after** §3 banding and **before** a task is counted as `success`; any task matching one of the
+three conditions below is diverted to the `review` queue and is excluded from the success count.
+
+```yaml
+silent_failure_detection:
+  queue: review
+  rules:
+    - name: zero_tool_calls
+      condition: returned_result == true AND tool_call_count == 0
+      reason: result produced without any tool invocation
+
+    - name: trivial_output_length
+      condition: len(output) < 20 AND task_type.trivial == false
+      reason: output shorter than 20 characters on a non-trivial task type
+
+    - name: retry_loop_self_reported_success
+      condition: count(task_type, window = 10m) > 3 AND self_reported == success
+      reason: same task_type recurring more than 3x in 10 minutes, each self-reporting success
+```
+
+| Rule | Trigger | Effect |
+|---|---|---|
+| `zero_tool_calls` | Result returned with `tool_call_count == 0` | Routed to `review`, not counted as success |
+| `trivial_output_length` | `len(output) < 20` on a non-trivial `task_type` | Routed to `review`, not counted as success |
+| `retry_loop_self_reported_success` | Same `task_type` recurs > 3x within 10 minutes, self-reporting success | Routed to `review`, not counted as success |
+
+Flagged tasks are written to `logs/review_queue.jsonl` with the matched rule name and are
+excluded from `success_rate`, `clean_success`, and `soft_failure` denominators until the review
+resolves them. A task that survives review is classified per §1 and §3; one that does not is
+reclassified as `hard_failure`.
