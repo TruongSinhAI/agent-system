@@ -157,3 +157,15 @@ Nine responsibilities live in this module:
    When today's logs exist, the store is backfilled from the day's **999 runs**
    so live captures and historical traces share one consistent
    ``seen_count``/``avg_latency_ms`` accounting.
+
+10. **Auto-ingest pipeline on task success** -- ``kb.ingest(task_record)`` is
+    called from the task executor's **success branch** (not the ``finally``
+    block, so failed tasks never pollute the store).  It extracts a five-field
+    projection of the finished task::
+
+        {
+          task_signature, tool_call_sequence, params, duration_ms,
+          output_hash
+        }
+
+    and appends one compact JSON record per task
