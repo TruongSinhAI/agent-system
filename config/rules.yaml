@@ -1,0 +1,193 @@
+```yaml
+# =============================================================================
+# agent_policy.yaml
+# Task classification, routing, and regression monitoring policy.
+# =============================================================================
+
+version: 2
+schema: agent_policy/v2
+
+# -----------------------------------------------------------------------------
+# TASK CLASSIFICATION
+# Every task MUST be classified before it is dispatched. An unclassified task
+# is rejected at intake; the only exception is the backfill path described in
+# `backfill` below, which stamps historical rows with `unclassified`.
+# -----------------------------------------------------------------------------
+task_classification:
+  required_before_execution: true
+  enforce_at: intake                 # reject dispatch if any field is missing
+  fields:
+    task_type:
+      required: true
+      type: enum
+      values:
+        - code_edit
+        - code_review
+        - test_generation
+        - debugging
+        - refactor
+        - documentation
+        - research
+        - data_query
+        - deployment
+        - planning
+        - unclassified               # backfill / fallback only
+      on_unknown: unclassified
+    complexity:
+      required: true
+      type: enum
+      values:
+        - trivial
+        - standard
+        - complex
+      inference:
+        allowed: true                # classifier may propose a value
+        human_override: true
+    expected_duration_ms:
+      required: true
+      type: integer
+      min: 0
+      max: 3600000                   # 60 minutes
+      source: estimate               # classifier estimate, not a guarantee
+      recalibrate_on_drift: true     # update estimate after each completion
+
+  on_missing_classification:
+    action: reject
+    error_code: E_TASK_UNCLASSIFIED
+    message: >
+      Task rejected: task_type, complexity, and expected_duration_ms must be
+      populated before execution.
+
+# -----------------------------------------------------------------------------
+# ROUTING
+# Per-task-type success thresholds and retry budgets. A task is counted as a
+# success only if it completes within `expected_duration_ms` and passes the
+# verifier for its type.
+# -----------------------------------------------------------------------------
+routing:
+  default:
+    success_threshold: 0.80
+    max_retries: 2
+  by_task_type:
+    code_edit:
+      success_threshold: 0.85
+      max_retries: 3
+    code_review:
+      success_threshold: 0.75
+      max_retries: 1
+    test_generation:
+      success_threshold: 0.80
+      max_retries: 2
+    debugging:
+      success_threshold: 0.65
+      max_retries: 4
+    refactor:
+      success_threshold: 0.85
+      max_retries: 2
+    documentation:
+      success_threshold: 0.90
+      max_retries: 1
+    research:
+      success_threshold: 0.70
+      max_retries: 2
+    data_query:
+      success_threshold: 0.90
+      max_retries: 2
+    deployment:
+      success_threshold: 0.95
+      max_retries: 1
+    planning:
+      success_threshold: 0.75
+      max_retries: 2
+    unclassified:
+      success_threshold: 0.70
+      max_retries: 1
+      note: transitional bucket; excluded from trend baselines
+
+  retry_policy:
+    backoff: exponential
+    base_delay_ms: 500
+    max_delay_ms: 30000
+    retry_must_reuse_classification: true   # re-classify only on failure
+
+# -----------------------------------------------------------------------------
+# REGRESSION WATCH
+# Flags task types whose 7-day success rate has fallen more than 10 percentage
+# points below their trailing 30-day mean. The warning surfaces in the daily
+# digest; it does not block execution.
+# -----------------------------------------------------------------------------
+regression_watch:
+  enabled: true
+  metrics:
+    short_window_days: 7
+    long_window_days: 30
+    long_window_excludes_short: true        # 30-day mean excludes the 7 days
+    rate: success_count / attempt_count
+  trigger:
+    condition: drop
+    threshold_percentage_points: 10
+    comparison: short_mean < long_mean - 10
+    min_short_window_attempts: 20           # suppress on thin samples
+    min_long_window_attempts: 100
+  monitored_task_types:
+    - code_edit
+    - code_review
+    - test_generation
+    - debugging
+    - refactor
+    - documentation
+    - research
+    - data_query
+    - deployment
+    - planning
+  excluded_task_types:
+    - unclassified
+  action:
+    on_trigger: warn
+    channel: daily_digest
+    severity: warning
+    message_template: >
+      REGRESSION: {task_type} success rate is {short_rate} over the last 7 days,
+      {drop_pp} percentage points below its {long_rate} 30-day mean.
+    include_in_digest:
+      - task_type
+      - short_rate
+      - long_rate
+      - drop_pp
+      - attempt_count
+      - dominant_failure_mode
+    dedupe:
+      window_hours: 24
+      repeat_if_still_regressing: true
+    escalate_after_consecutive_days: 3
+    escalate_to: oncall
+
+# -----------------------------------------------------------------------------
+# BACKFILL
+# Historical entries are stamped `task_type: unclassified` so that the
+# transition from unclassified to classified traffic is measurable over time.
+# -----------------------------------------------------------------------------
+backfill:
+  target: historical_tasks
+  default_task_type: unclassified
+  apply_to:
+    - completed
+    - failed
+    - cancelled
+  preserve_original_fields: true
+  record_backfill_metadata:
+    fields:
+      - backfilled_at
+      - backfill_version
+    value_backfilled_at: migration_date
+    value_backfill_version: v2
+  exclude_from_regression_watch: true
+  exclude_from_routing_baselines: true
+  reporting:
+    show_unclassified_share: true
+    digest_field: unclassified_share_pct
+    goal: drive unclassified share below 5% within 14 days
+  sunset:
+    condition: unclassified_share_pct < 5
+    then: freeze_backfill
+```

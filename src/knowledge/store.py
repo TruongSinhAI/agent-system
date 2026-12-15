@@ -3,35 +3,36 @@
 This module implements a self-updating knowledge base that learns from every
 completed task.  It is intentionally dependency-free (stdlib only): embeddings
 fall back to a hashed bag-of-words vector when no external embedder is supplied,
-and SQLite's bundled FTS5 module provides full-text search.
+and the journal is a plain append-only JSONL file.
 
 Components
 ----------
 ``KnowledgeStore``
-    SQLite + FTS5 backed store with the schema
-    ``(id, kind, key, value, tags, source_task_id, score, created_at,
-    last_used_at, use_count)``.
+    JSONL-backed store rooted at ``knowledge/entries.jsonl``.  One JSON object
+    per line: ``{id, ts, task_type, input_signature, action_taken, outcome,
+    verifier_score, tags, embedding_id, seen_count}``.
 
-``capture()``
-    Hook invoked at task completion.  Extracts candidate entries of kind
-    ``pattern`` (recurring prompt -> output shape), ``term`` (domain
-    vocabulary), ``tool_recipe`` (successful tool-call sequences) and
-    ``gotcha`` (recovered errors).
+    * ``add(entry)``      -- append one entry (write side).
+    * ``query(text, k=5)`` -- nearest-neighbour lookup by cosine similarity.
+    * ``dedupe()``        -- collapse near-duplicates (cosine > 0.94) so repeated
+      identical tasks live as a single entry with an incrementing ``seen_count``.
+
+``AutoIngest``
+    Hook intended for the task runner's ``finally`` block.  It writes exactly one
+    entry per task containing the task type, the normalized input signature, the
+    action sequence taken, and the final outcome.
 
 ``dedup``
-    Near-duplicates are detected by cosine similarity over embeddings with a
-    0.92 threshold; a near-duplicate increments ``use_count`` instead of
-    inserting a new row.
-
-``retrieve()``
-    Retrieval used for prompt injection, ranked by
-    ``score * recency_decay * log(1 + use_count)``.
+    Near-duplicates are detected by cosine similarity over hashed bag-of-words
+    embeddings with a 0.94 threshold; a near-duplicate increments ``seen_count``
+    instead of inserting a new row.
 
 Example
 -------
-    store = KnowledgeStore("memory/kb.sqlite3")
-    runner.on_complete(store.capture)              # hook
-    prompt = store.inject_into_prompt(prompt)      # retrieval injection
+    store = KnowledgeStore("knowledge/entries.jsonl")
+    runner.on_complete(AutoIngest(store))         # finally-block hook
+    hits = store.query("rewrite failing parser tests", k=5)
+    report = store.dedupe()
 """
 
 from __future__ import annotations
@@ -41,10 +42,9 @@ import json
 import math
 import os
 import re
-import sqlite3
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, asdict
 from typing import (
     Any,
     Callable,
@@ -60,19 +60,6 @@ from typing import (
 __all__ = [
     "KnowledgeStore",
     "KnowledgeEntry",
-    "Kind",
-    "CAPTURE_THRESHOLD",
-    "SIM_THRESHOLD",
-]
-
-
-# --------------------------------------------------------------------------
-# Constants
-# --------------------------------------------------------------------------
-
-#: Kinds of knowledge that can be captured.
-Kind = str
-KIND_PATTERN = "pattern"
-KIND_TERM = "term"
-KIND_TOOL_RECIPE = "tool_recipe"
-KIND_GOTCHA = "got
+    "AutoIngest",
+    "QueryHit",
+    "D
