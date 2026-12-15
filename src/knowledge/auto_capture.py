@@ -7,7 +7,7 @@ later tasks can start from a proven recipe instead of re-deriving one. No user a
 required: the hook is attached to the task executor's completion path and fires on every finish,
 and the same path is reachable on demand through an internal command.
 
-Today that signal is being thrown away. Roughly 321 tasks run per day and the knowledge base
+Today that signal is being thrown away. Roughly 438 tasks run per day and the knowledge base
 holds 0 entries, so every run re-pays the cost of discovery. The pipeline below closes that gap.
 
 Extraction
@@ -34,3 +34,9 @@ caller. It receives one structured entry and decides whether that run is worth k
     {
       "task_signature":   [0.0213, -0.4471, 0.1180, "..."],
       "tools_used":
+
+Reflection hook: capture(entry_type, task_id, payload)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A new module owns the write side of the knowledge base. It exposes a single function,
+``capture(entry_type, task_id, payload)``, where ``entry_type`` is

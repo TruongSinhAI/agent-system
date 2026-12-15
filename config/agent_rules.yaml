@@ -3,6 +3,16 @@
 ## Pre-flight retrieval (before planning)
 
 ```
+before_task:
+  if knowledge_base.entry_count > 0:
+      require retrieval_check=true
+      record matched_entry_ids
+```
+
+- This rule is **mandatory**: whenever `knowledge_base.entry_count > 0`, the task may not start unless `retrieval_check=true`.
+- The IDs of every entry matched during the check must be recorded as `matched_entry_ids` on the task record, so retrieval coverage is auditable after the fact.
+
+```
 on_task_start:
   if knowledge_store.count > 0:
       retrieve(k=3, min_score=0.75)
@@ -17,6 +27,15 @@ on_task_start:
 - The plan must contain an explicit `prior_art_disposition` decision: `reuse` or `diverge`, with a one-line justification. A plan that ignores `prior_art` is invalid.
 
 ## Post-task reflection (after execution)
+
+```
+after_task:
+  if outcome == degraded or retry_count > 0:
+      emit knowledge entry with entry_type=error_recovery and tag 'anti-pattern'
+```
+
+- Trigger condition: `outcome == degraded` **or** `retry_count > 0`.
+- The emitted entry must carry `entry_type=error_recovery` and the tag `'anti-pattern'`, so degraded and retried work is permanently flagged as something to avoid repeating rather than as neutral history.
 
 ```
 on_task_end:
@@ -37,6 +56,7 @@ on_task_end:
 
 - Never write knowledge entries for tasks whose `verification_pass` is `false`.
 - Unverified or failed work produces no knowledge-store entry, regardless of `outcome_score`, `retries`, or whether a `lesson` was emitted.
+- `error_recovery` entries are subject to the same gate: they are written only for tasks that passed verification.
 
 ## Anti-stagnation / canary rules
 
@@ -45,6 +65,10 @@ on_metrics_update:
   if task_type.success_rate > 0.995 and task_type.consecutive_executions >= 50 and task_type.verification_records == 0:
       set task_type.confidence_class = 'unvalidated'
       route(sample_fraction=0.05, path='strict_verification')
+
+on_weekly_schedule:
+  if success_rate == 100.0% for 7 consecutive days:
+      emit WARNING 'metrics may be under-specified — verify outcome taxonomy is capturing degraded and retried outcomes'
 
 on_daily_schedule:
   reserve(exploration_budget=0.05, slots=daily_task_slots)
@@ -64,6 +88,12 @@ on_task_start:
 - Effect: the task type's `confidence_class` is downgraded to `unvalidated`, and a **5% sample** of its subsequent executions is routed to the strict verification path.
 - Rationale: uniformly high success with zero verification is a signal of an unmonitored or trivially-satisfied check, not of genuine reliability.
 
+### `weekly_flawless_metrics_warning`
+
+- Condition: `success_rate == 100.0%` for **7 consecutive days**.
+- Effect: emit a WARNING reading `metrics may be under-specified — verify outcome taxonomy is capturing degraded and retried outcomes`.
+- Rationale: a flawless weekly dashboard is more often a taxonomy gap than genuine perfection; the warning forces a check that `degraded` and `retried` outcomes are actually being classified, so the dashboard never again reports flawless performance without corroboration.
+
 ### `exploration_budget`
 
 - **5% of daily task slots** are reserved for a deliberately different strategy — an alternate model, an alternate tool chain, or both.
@@ -81,3 +111,4 @@ on_task_start:
 
 - Every activation of `escalation_threshold`, `exploration_budget`, or `kb_cold_start` is appended to the `rule_events` table with a timestamp, task type, triggering metric values, and the action taken.
 - Deactivations and reversions (e.g. a confidence class returning to `validated`) are logged the same way, so rule state transitions are fully auditable.
+- `before_task` retrieval checks (including `matched_entry_ids`), `after_task` `error_recovery` emissions, and `weekly_flawless_metrics_warning` activations are logged in the same table.
