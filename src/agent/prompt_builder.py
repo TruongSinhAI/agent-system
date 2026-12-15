@@ -6,15 +6,13 @@ Retrieval runs *before* the system prompt is rendered:
   2. query `knowledge/entries.jsonl` and rank every candidate by cosine
      similarity against that embedding,
   3. keep the top-5 entries whose similarity clears the confidence floor
-     (default 0.70),
-  4. inject the survivors under a `PRIOR SUCCESSFUL APPROACHES` header as
-     compact blocks, one per hit, each carrying the entry's strategy, the
-     params it was recorded with and its observed duration,
+     (default 0.70) *and* whose `success_count` is at least 3,
+  4. inject the survivors under a `PROVEN PATTERNS` header as one line per
+     hit, rendered as
+     `PROVEN PATTERNS: <tool_chain> (used N times, avg Xms, success rate Y%)`,
   5. cap the whole injected block at a token budget (default 400),
-  6. when zero entries clear the floor, inject
-     `## No prior playbook — this is a novel task; record the winning sequence
-     on completion` so the agent knows it is in exploration mode and should
-     emit a KB entry on completion,
+  6. when the knowledge base is empty — or nothing clears the floor — skip the
+     block entirely so a cold start adds no prompt bloat,
   7. log the injected entry ids onto the task trace as `kb_hits_used` so
      retrieval quality can be measured downstream.
 
@@ -63,8 +61,9 @@ KB_ENTRIES_PATH = "knowledge/entries.jsonl"
 KB_DEFAULT_TOP_K = 5
 KB_INJECTION_TOKEN_BUDGET = 400
 KB_SIMILARITY_FLOOR = 0.70
+KB_MIN_SUCCESS_COUNT = 3
 
-PRIOR_HEADING = "PRIOR SUCCESSFUL APPROACHES"
+PROVEN_HEADING = "PROVEN PATTERNS"
 NO_PLAYBOOK_HEADING = (
     "## No prior playbook — this is a novel task; record the winning sequence "
     "on completion"
@@ -147,3 +146,66 @@ def _embed(text: str, kb: Optional[Any] = None) -> List[float]:
     digest = hashlib.sha256(text.encode("utf-8")).digest()
     vector = [(b / 127.5) - 1.0 for b in digest]
     # Widen to a usable dimensionality by re-hashing
+    for _ in range(7):
+        digest = hashlib.sha256(digest).digest()
+        vector.extend((b / 127.5) - 1.0 for b in digest)
+    return vector
+
+
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    if not a or not b:
+        return 0.0
+    n = min(len(a), len(b))
+    dot = sum(a[i] * b[i] for i in range(n))
+    na = math.sqrt(sum(a[i] * a[i] for i in range(n)))
+    nb = math.sqrt(sum(b[i] * b[i] for i in range(n)))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
+
+
+# --------------------------------------------------------------------------- #
+# Retrieval
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class KbHit:
+    entry_id: str
+    tool_chain: str
+    success_count: int
+    avg_duration_ms: float
+    success_rate: float
+    similarity: float
+
+    def render(self) -> str:
+        return (
+            f"{PROVEN_HEADING}: {self.tool_chain} "
+            f"(used {self.success_count} times, "
+            f"avg {int(round(self.avg_duration_ms))}ms, "
+            f"success rate {self.success_rate:.0%})"
+        )
+
+
+@dataclass
+class RetrievalResult:
+    block: str
+    hits: List[KbHit] = field(default_factory=list)
+
+    @property
+    def injected(self) -> bool:
+        return bool(self.block)
+
+
+def _entry_tool_chain(entry: Mapping[str, Any]) -> str:
+    chain = entry.get("tool_chain") or entry.get("tools") or entry.get("strategy") or ""
+    if isinstance(chain, (list, tuple)):
+        return " -> ".join(str(step) for step in chain)
+    return str(chain).strip()
+
+
+def _entry_success_count(entry: Mapping[str, Any]) -> int:
+    try:
+        return int(entry.get("success_count", 0) or 0)
+    except (TypeError, ValueError):
+       

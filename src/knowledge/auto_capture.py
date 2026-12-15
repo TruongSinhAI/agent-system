@@ -129,12 +129,3 @@ produce a new line, which is what keeps the store from filling with one record p
 task.
 
 Frequency gate
-^^^^^^^^^^^^^^
-
-A task type seen only once is not yet evidence of a pattern, so the hook gates writes on frequency: an
-
-Post-task capture hook: ``capture_task``
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-One further hook is attached to the task executor's ``finally`` block, so that capture happens on every
-completed task -- success or not -- and never sits on the

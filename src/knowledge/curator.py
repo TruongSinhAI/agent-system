@@ -7,6 +7,7 @@ CLI
                     [--tools "tool1,tool2"] [--latency-ms N] [--token-cost N] [--retry-count N] \
                     [--inputs-schema FILE] [--output-schema FILE] [--prompt-hash HEX]
     system kb curate --inject --task "how do I rotate a staging DB credential"
+    system kb curate --week [--now ISO8601] [--dry-run] [--out knowledge/curated.md]
     system kb prune --stale-days 30 [--dry-run]
 
 Post-task capture (capture_lesson)
@@ -69,6 +70,56 @@ the failure reason, and the task id. `KB_MISS` records are counted per
 `task_type` by curation and are the signal that a coverage gap exists; they
 are never merged into an entry and are pruned with the rest of the log.
 
+Weekly curator (kb curate --week)
+---------------------------------
+`system kb curate --week` is the human-facing weekly review pass, run once per
+week from cron (see Wiring). It is stricter than the idle-hook pipeline and
+produces a reviewable artifact:
+
+1. cluster    group every KB entry by `task_signature` (the canonical
+              task-type signature, not the intent embedding), so the curated
+              set is organized by what the task *is* rather than by how it was
+              phrased.
+2. promote    an entry is promoted into the curated set when
+              `success_count >= 5` and `failure_count == 0`. A single failure
+              disqualifies an entry regardless of how many successes it has;
+              promotion is per-entry, and the whole `task_signature` group is
+              emitted when any of its members qualifies.
+3. demote     entries with no use for 30 days (`now - last_used > 30d`,
+              WEEKLY_DEMOTE_DAYS) are moved to the archive index. Demotion is
+              reversible: an archive entry re-promoted by a later success is
+              restored to the active set.
+4. write      the promoted entries are rendered to `knowledge/curated.md`
+              (`--out` overrides the path), human-readable and grouped by task
+              type, each group headed by the task type and each entry listing
+              its winning strategy, success/failure counts, and last-used date.
+              The file is rewritten wholesale each run, so it is always a
+              snapshot of the current curated set rather than an accumulator.
+5. report     the run prints a diff of the pass: promoted entries (with the
+              signature group they joined), demoted entries, and the counts of
+              each. With `--dry-run` the diff is printed and neither
+              `knowledge/curated.md` nor the archive index is touched.
+
+`--week` is orthogonal to `--capture` and `--inject`; it reads the KB as it
+stands and never drains pending lessons.
+
+Weekly rollup health (kb_health)
+--------------------------------
+The daily rollup carries a `kb_health` block so the KB's state is visible
+alongside the other daily metrics:
+
+    kb_health:
+      entries:        <count of live KB entries>
+      promoted:       <count of entries in the curated set>
+      archived:       <count of entries in the archive index>
+      avg_confidence: <mean confidence across live entries>
+
+`entries`, `promoted`, and `archived` are read from the KB and curated indices
+at rollup time; `avg_confidence` is the arithmetic mean of `confidence` over
+live entries (0.0 when the KB is empty). The weekly curator run updates
+`promoted` and `archived` as a side effect of its pass, so the first rollup
+after a weekly run reflects the new counts.
+
 Weekly pruning (kb prune)
 -------------------------
 `kb prune --stale-days 30` runs on the weekly maintenance schedule and drops
@@ -84,3 +135,13 @@ All of the above is hooked into the task executor's post-hook in
 `src/executor/run_task.py`: on `SUCCESS_VALIDATED` it runs `write_back()`; on
 retrieval failure it emits the `KB_MISS` record; the weekly job invokes
 `kb prune --stale-days 30`.
+
+The weekly curator is wired from cron alongside pruning:
+
+    # weekly KB maintenance, Sunday 03:00 local
+    0 3 * * 0  system kb curate --week --out knowledge/curated.md >> var/log/kb-week.log 2>&1
+    30 3 * * 0 system kb prune --stale-days 30            >> var/log/kb-week.log 2>&1
+
+Pruning is scheduled after the curator so the weekly diff reports demotions
+before they are deleted. The `kb_health` block is emitted by the daily rollup
+job in `src/rollup/daily.py`.

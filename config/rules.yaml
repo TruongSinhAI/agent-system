@@ -232,11 +232,7 @@ retrieval_first:
       - kb_hit                       # null when the lookup missed
 
 # -----------------------------------------------------------------------------
-# KNOWLEDGE BASE RULES
-# Three lifecycle rules governing how stored patterns are read back into a
-# prompt, how new patterns are captured after a task, and how stale entries
-# are retired. `kb_inject` and `kb_writeback` run per task; `kb_decay` runs
-# on a weekly schedule.
-# -----------------------------------------------------------------------------
-kb_rules:
-  kb_in
+# SILENT DEGRADATION GUARDS
+# These guards fire even when success == 1: a task can be formally successful
+# and still be pathological. Each guard emits an anomaly signal independently
+# of the outcome stamp, and
