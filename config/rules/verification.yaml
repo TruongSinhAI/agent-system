@@ -114,3 +114,65 @@ nightly_resample_job:
     emits: silent_failure_rate
     alert_threshold: 0.02      # alert if drift exceeds 2% of the sample
 ```
+
+## 5. Output Verification, Swallowed Errors, and Near Misses
+
+Three additional rules apply after the postcondition assertion has run. The lightweight verifier is a cheap, model-free pass over the finished output; a mismatch demotes an otherwise-promoted success to `unverified` rather than discarding the output. Any error field seen in a tool response is appended to the trace even on a successful task, so that errors swallowed by a later retry are not lost. Near misses are persisted into the same store as failures so the failure log is never empty by construction.
+
+```yaml
+require_output_verification:
+  version: 1
+  position: after_success_marking
+  applies_to: all_task_types
+  verifier: lightweight_deterministic   # no model call, no re-execution
+  checks:
+    - output_non_empty
+    - expected_schema_or_keys_present
+    - no_error_substrings
+  error_substrings:
+    - Traceback
+    - None
+    - '403'
+    - rate limit
+  on_mismatch:
+    downgrade_status_to: unverified
+    not: success
+    preserves_output: true
+    records:
+      - failed_check
+      - matched_substring
+      - observed_output_excerpt
+  report_downgrades_separately: true
+
+log_swallowed_errors:
+  version: 1
+  trigger: tool_response_contains_error_field
+  applies_to: all_task_types
+  action: append_to_trace
+  append_even_when: task_ultimately_succeeds
+  trace_fields:
+    - tool_name
+    - error_field
+    - error_message
+    - attempt_index
+    - recovered_by_retry   # true if a later attempt succeeded
+  never_silently_dropped: true
+
+record_near_misses:
+  version: 1
+  statuses_persisted:
+    - unverified
+    - retried
+    - slow
+  store: same_as_failure_log
+  invariant: failure_log_never_empty_by_construction
+  record_fields:
+    - task_id
+    - status
+    - near_miss_reason
+    - verification_result
+  counting:
+    counts_toward: success_rate
+    counts_toward: failure_rate
+    reported_as: near_miss
+```

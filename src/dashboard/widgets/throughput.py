@@ -35,12 +35,32 @@ The returned mapping contains the four panels rendered by the widget:
     Gauge (``value`` in ``[0, 1]``) of today's tasks that matched an
     existing knowledge-base entry.
 
+...and the ``TaskThroughputWidget`` quartet rendered by the operations
+dashboard:
+
+``throughput_sparkline``
+    Hourly task-count sparkline for the trailing 24 hours with a p50/p95
+    duration overlay per bucket.
+``success_rate_trend``
+    Daily success rate over the trailing 30 days; when the
+    SilentFailureDetector is in the ``WARN`` state the trend carries a
+    banner line.
+``kb_coverage``
+    Bar of tasks-with-matching-KB-entry over total tasks, plus the top
+    ``UNCOVERED_TOP_N`` uncovered signatures.
+``cost_trend``
+    Cost-per-task and token-per-task trend over the trailing 30 days.
+
 The same mapping is emitted verbatim by the scrape endpoint::
 
     system metrics --json
 
 which prints the JSON document (no prose, no banner) so it can be piped
-into any scraper.
+into any scraper.  The operations-dashboard quartet is exposed by the
+``status`` sub-command::
+
+    system status --telemetry --json
+
 """
 
 from __future__ import annotations
@@ -49,7 +69,7 @@ import argparse
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
@@ -63,6 +83,10 @@ __all__ = [
     "DEFAULT_TELEMETRY_PATH",
     "DEFAULT_RANGE",
     "DASHBOARD_WIDGETS",
+    "TaskThroughputWidget",
+    "Panel",
+    "build_parser",
+    "main",
 ]
 
 
@@ -114,4 +138,13 @@ KB_MATCH_KEYS: Tuple[str, ...] = ("kb_matches", "kb_entries", "kb_hits", "kb_ids
 #: Saturation steps for the success-rate gauge.
 SUCCESS_LEVELS = 6
 
-#: The ``system dashboard`` widget
+#: The ``system dashboard`` widget trio keys.
+DASHBOARD_WIDGETS: Tuple[str, ...] = (
+    "task_volume",
+    "cost_latency",
+    "knowledge_coverage_gauge",
+)
+
+#: The ``TaskThroughputWidget`` panel keys, in render order.
+THROUGHPUT_WIDGET_PANELS: Tuple[str, ...] = (
+    "throughput_spark

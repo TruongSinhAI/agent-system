@@ -155,5 +155,4 @@ Nine responsibilities live in this module:
        }
 
    where ``payload`` holds the six extracted fields verbatim, ``embedding`` is
-   the dense vector of ``task_signature``, ``hit_count`` starts at **1**, and
-   ``last_used``/``created_at``
+   the dense vector of ``task_signature``, ``hit_count`` starts
