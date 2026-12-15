@@ -1,12 +1,42 @@
-"""Persistent knowledge base.
+Persistent knowledge base.
 
 This module implements a self-updating knowledge base that learns from every
-completed task.  It is dependency-free (stdlib only): the backend is a single
-SQLite database at ``~/.system/kb.sqlite`` with an FTS5 full-text index over
-the ``key``/``value`` columns.
+completed task.  It is dependency-free (stdlib only): the durable store is an
+append-only JSONL log at ``knowledge/entries.jsonl`` and the retrieval index is
+an in-memory vector index rebuilt from that log on startup.  A legacy SQLite
+backend (``~/.system/kb.sqlite`` with an FTS5 index) is retained for the
+keyword search path.
 
-Backend
--------
+Auto-capture pipeline
+---------------------
+Every successful task is captured by ``post_commit_hook(task_result)``, which
+builds a structured entry
+
+``{task_id, timestamp, task_type, normalized_prompt, tool_call_sequence,
+  duration_ms, tokens, output_hash, tags[]}``
+
+and appends it to ``knowledge/entries.jsonl``.  Before the entry is appended it
+is compared against the in-memory vector index; if its embedding is at least
+``DEDUP_THRESHOLD`` (0.92) cosine-similar to an existing entry the two runs
+collapse into that entry and its ``seen_count`` counter is incremented instead
+of writing a duplicate line.
+
+``KnowledgeStore.add(entry)``
+    Dedup-check, append (or bump ``seen_count``), and insert/update the vector.
+    Returns the stored entry.
+
+``KnowledgeStore.search(query, k=5)``
+    Cosine similarity over the in-memory index, blended with ``seen_count``.
+    Returns up to *k* ``(entry, score)`` pairs.
+
+``KnowledgeStore.get(task_id)``
+    Exact lookup by task id.
+
+``KnowledgeStore.rebuild()``
+    Reload the JSONL log and reconstruct the vector index (called on startup).
+
+Legacy SQLite backend
+---------------------
 ``KnowledgeBase`` owns the database and exposes three operations:
 
 ``KnowledgeBase.upsert(entry)``
@@ -37,33 +67,43 @@ Entry schema
 Wiring
 ------
 ``post_commit_hook(task_result)`` is registered on the task executor's
-post-commit hook.  Every successful task writes exactly one ``task_pattern``
-entry keyed by the normalized task signature (the prompt template with
-arguments stripped) and stores the successful prompt, the tool call sequence
-and the wall-clock duration.  Before this hook existed the ~1188 daily
-successful runs were discarded; they now land in the knowledge base.
+post-commit hook.  Every successful task writes exactly one capture entry keyed
+by the normalized task signature (the prompt template with arguments stripped)
+and stores the successful prompt, the tool call sequence and the wall-clock
+duration.  Before this hook existed the ~1188 daily successful runs were
+discarded; they now land in the knowledge base.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 KB_DIR = Path(os.path.expanduser("~")) / ".system"
 KB_PATH = KB_DIR / "kb.sqlite"
+
+CAPTURE_DIR = Path(os.path.expanduser("~")) / ".system" / "knowledge"
+CAPTURE_PATH = CAPTURE_DIR / "entries.jsonl"
 
 DEFAULT_TOP_K = 5
 DECAY_FACTOR = 0.85
 SCORE_FLOOR = 0.05
 SCORE_CEILING = 4.0
 HIT_BOOST = 0.15
+
+EMBED_DIM = 256
+DEDUP_THRESHOLD = 0.92
+SEEN_WEIGHT = 0.02
+SEEN_CAP = 1.0
 
 KINDS = ("task_pattern", "error_fix", "prompt_variant", "tool_usage")
 
@@ -76,6 +116,19 @@ ENTRY_FIELDS = (
     "hit_count",
     "last_used_at",
     "score",
+)
+
+CAPTURE_FIELDS = (
+    "task_id",
+    "timestamp",
+    "task_type",
+    "normalized_prompt",
+    "tool_call_sequence",
+    "duration_ms",
+    "tokens",
+    "output_hash",
+    "tags",
+    "seen_count",
 )
 
 _SCHEMA = """
@@ -134,8 +187,4 @@ def normalize(text: str) -> str:
 
 
 def task_signature(text: str) -> str:
-    """Normalized task template: arguments, paths, urls and literals stripped.
-
-    ``"refactor(auth/login.py, timeout=30) and rerun pytest -k 42"`` collapses
-    to ``"refactor and rerun pytest"`` so that structurally identical tasks
-    collide on
+    """Normalized task template: arguments, paths, urls and

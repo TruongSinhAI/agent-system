@@ -133,3 +133,10 @@ census), wired to grow the store on its own:
 
     python -m src.cli kb ingest <file> [--from-log N]
         Batch-load results into `kb/base
+
+`kb` CLI subcommand group with four verbs (search, add, stats, export),
+wired into the agent's system prompt as a precedent block:
+
+    python -m src.cli kb search <query> [--k N]
+        Return the top matches for `<query>` from the curated store, each
+        line carrying its similarity score, so

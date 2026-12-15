@@ -33,6 +33,20 @@ This module also carries the near-miss detector and its reporting surface:
                         retry_rate, near_miss_count, kb_hit_rate
     dashboard widget    four 7-day sparklines (success rate, p95 latency,
                         retry rate, KB hit rate)
+
+Finally it carries the composite quality-scoring layer that runs alongside the
+binary success flag.  For every task it computes latency_ms, token_cost,
+retry_count, verification_score (0-1 from an automated checker covering output
+schema validity, non-empty result, absence of truncation and absence of error
+strings in the output) and a composite quality
+
+    quality = 0.4*verification + 0.3*latency_percentile + 0.3*(1 - normalized_cost)
+
+Each record is appended to metrics/quality.jsonl and
+
+    metrics summary --window 7d
+
+returns p50/p95 latency, mean quality and cost per task type.
 """
 
 from __future__ import annotations
@@ -104,6 +118,46 @@ NEAR_MISSES_TABLE = "near_misses"
 
 SPARKLINE_BARS = " .:-=+*#%@"
 
+# --------------------------------------------------------------------------- #
+# Composite quality-scoring layer
+# --------------------------------------------------------------------------- #
+
+# Weights of the composite quality score.  They must sum to 1.0.
+QUALITY_WEIGHTS = {
+    "verification": 0.4,
+    "latency_percentile": 0.3,
+    "cost": 0.3,
+}
+
+# Individual verification checks and their share of verification_score.
+VERIFICATION_CHECKS = {
+    "schema_valid": 0.40,
+    "non_empty": 0.25,
+    "not_truncated": 0.20,
+    "no_error_strings": 0.15,
+}
+
+# Substrings that mark an output as failed even when it is non-empty.
+ERROR_STRINGS = (
+    "traceback",
+    "error:",
+    "exception",
+    "segfault",
+    "timed out",
+    "timeout",
+    "permission denied",
+    "no such file",
+)
+
+# A result ending in an ellipsis / partial marker counts as truncated.
+TRUNCATION_MARKERS = ("...", "…", "[truncated]", "<cut>")
+
+# Where the composite quality records are persisted.
+QUALITY_LOG = Path(os.environ.get("METRICS_QUALITY_LOG", "metrics/quality.jsonl"))
+
+# Default lookback window for `metrics summary`.
+SUMMARY_WINDOW_DAYS = 7
+
 
 def _step_table(value: float, table: Sequence[tuple], floor: float) -> float:
     retained = floor
@@ -155,24 +209,4 @@ class TaskMetrics:
     success: bool
     quality_score: float          # 0..1
     latency_ms: int
-    retry_count: int              # internal retries, not surfaced as failure
-    tool_call_count: int
-    near_miss: bool
-    day: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d"))
-    reasons: List[str] = field(default_factory=list)
-
-    @property
-    def is_near_miss(self) -> bool:
-        return self.near_miss
-
-
-def score_task(
-    expected_outputs: Sequence[str] = (),
-    produced_outputs: Sequence[str] = (),
-    retries: int = 0,
-    edit_ratio: float = 0.0,
-    rewritten: bool = False,
-) -> QualityBreakdown:
-    """Score one task 0-100 and flag it as a soft failure."""
-    c = score_completeness(expected_outputs, produced_outputs)
-    r
+   
