@@ -4,6 +4,8 @@ use super::task_store::TaskStore;
 use super::knowledge_builder::KnowledgeBuilder;
 use super::auto_committer::AutoCommitter;
 use crate::llm::client::LlmClient;
+use crate::core::propose_probe_compose::ProposeProbeCompose;
+use crate::core::harness_ledger::HarnessLedger;
 use std::fs;
 use std::path::Path;
 
@@ -13,6 +15,7 @@ pub struct RealEnhancementAgent {
     knowledge_builder: KnowledgeBuilder,
     committer: AutoCommitter,
     llm_client: LlmClient,
+    ppc: ProposeProbeCompose,
 }
 
 #[derive(Debug, Clone)]
@@ -31,6 +34,7 @@ impl RealEnhancementAgent {
             task_store: TaskStore::new("logs/tasks.db")?,
             knowledge_builder: KnowledgeBuilder::new("logs/knowledge")?,
             committer: AutoCommitter::new(repo_path),
+            ppc: ProposeProbeCompose::new(llm_client.clone()),
             llm_client,
         })
     }
