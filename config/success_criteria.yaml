@@ -21,6 +21,13 @@
 # of success — a task that exits 0 but is not SUCCESS is routed to DEGRADED_SUCCESS
 # or FAIL.
 #
+# The single boolean success flag is removed and replaced by a STRUCTURED RESULT
+# CONTRACT (see `result_contract` below): every task must return
+#   {status, artifacts_verified: bool, output_schema_valid: bool, side_effects_confirmed: bool}
+# A task in which any of the three boolean evidence fields is false reports
+# status='unverified' rather than 'success' — success is no longer a bare flag but
+# a conjunction of three independently checkable evidence fields.
+#
 # Degraded events are first-class and are never folded into the success count: they
 # are routed into a review queue at `metrics/degraded_queue.jsonl` and aggregated
 # into the `degraded_success_rate` metric. A 100.0% success rate accompanied by a
@@ -32,19 +39,23 @@
 #   degraded_threshold: 1.5x p95, max_tokens: N, max_tool_calls: N, non_empty_output: true
 #
 # Every executed task must emit all of:
-#   outcome:             SUCCESS | DEGRADED_SUCCESS | FAIL
-#   verification_passed: bool   (true iff outcome == SUCCESS)
+#   status:                SUCCESS | DEGRADED_SUCCESS | FAIL | UNVERIFIED
+#   artifacts_verified:    bool
+#   output_schema_valid:   bool
+#   side_effects_confirmed: bool
 #   confidence:          0.0 .. 1.0
 #   validators:          per-validator pass/fail evidence
 #   degraded_reasons:    which degraded conditions tripped (empty for SUCCESS)
 #   success_criteria:    which explicit success criterion fired (see success_criteria below)
 #
-# The reported success rate is `outcome == SUCCESS`, NOT "no exception raised",
-# NOT "exit code == 0", and NOT "success or degraded_success".
+# The reported success rate is `status == SUCCESS`, NOT "no exception raised",
+# NOT "exit code == 0", and NOT "success or degraded_success". The weekly report
+# carries an `unverified rate` line alongside the success rate, and alerts when the
+# unverified rate exceeds 5%.
 #
 # A never-failing metric is itself a monitoring defect: weekly assertions alert when
-# fail_rate > 5%, when degraded_success_rate > 5%, or when success_rate == 100.0% for
-# 7 consecutive days.
+# fail_rate > 5%, when degraded_success_rate > 5%, when unverified_rate > 5%, or when
+# success_rate == 100.0% for 7 consecutive days.
 #
 # Success is now also CONTRACTED PER TASK TYPE: `task_type_contracts` below is the
 # explicit, machine-readable per-task-type success contract. task_runner loads it at
@@ -60,6 +71,7 @@ replaces:
   - "flat_verdict: PASS | FAIL | UNVERIFIED"      # deprecated, see outcome_states
   - "implicit_success: no_exception_thrown"       # deprecated, see verification_gate
   - "binary_pass_fail: pass | fail"               # deprecated, see outcome_states
+  - "boolean_success_flag: success: bool"         # deprecated, see result_contract
 
 # The implicit "no exception thrown = success" rule is removed. Success is now
 # established only by an explicit, per-task-type verification gate.
@@ -78,6 +90,45 @@ verification_gate:
   unverified_counts_as: not_success
   unverified_is_reported_separately: true
 
+# The single boolean success flag is replaced by a structured result contract.
+# Each task must return all four fields; the three boolean evidence fields are
+# independently checkable and are never inferred from one another.
+result_contract:
+  enforced_per: task
+  required_fields:
+    - status
+    - artifacts_verified
+    - output_schema_valid
+    - side_effects_confirmed
+  fields:
+    status:
+      type: enum
+      values: [SUCCESS, DEGRADED_SUCCESS, FAIL, UNVERIFIED]
+      required: true
+    artifacts_verified:
+      type: bool
+      required: true
+      description: every expected artifact path declared by the task type exists and was checked
+    output_schema_valid:
+      type: bool
+      required: true
+      description: the task output validated against the declared output schema
+    side_effects_confirmed:
+      type: bool
+      required: true
+      description: declared side effects (writes, sends, mutations) were observed and confirmed
+  unverified_rule:
+    when: any_of [artifacts_verified, output_schema_valid, side_effects_confirmed] == false
+    then: status = 'unverified'
+    never: status = 'success'
+    counts_toward: unverified_rate
+    excluded_from: success_rate
+  on_missing_field: fail
+  record_in_run_record:
+    field: result_contract
+    type: object
+    required: true
+
 # The implicit binary success flag is replaced by explicit, per-task-type criteria.
 # A task may only be marked successful when at least one of the declared criteria
 # fires, and the criterion that fired is recorded in the run record.
@@ -86,38 +137,3 @@ success_criteria:
   require: any_of
   require_min_fired: 1
   criteria:
-    - id: non_empty_output
-      kind: output_non_empty
-      description: task produced a non-empty result payload
-    - id: expected_artifact_path_exists
-      kind: artifact_path_exists
-      description: the expected artifact path declared by the task type exists on disk
-    - id: downstream_validator_exit_zero
-      kind: downstream_validator_exit_code
-      description: the downstream validator for this task type exited 0
-  on_none_fired: fail
-  record_in_run_record:
-    field: success_criteria_fired
-    type: list[str]
-    required: true
-    contents: ids of the criteria that fired, in declaration order
-    empty_allowed_only_when: outcome != SUCCESS
-  strict_mode:
-    applies_to: historical_runs
-    recompute_field: success_rate_strict
-    comparison_field: success_rate_delta_vs_legacy
-    legacy_definition: implicit binary success flag (no exception raised / exit code 0)
-    report_side_by_side: true
-
-# Three-state outcome enum — replaces the binary pass/fail definition.
-outcome_states:
-  enum:
-    - SUCCESS           # output validated against per-task-type assertions, no degraded conditions tripped
-    - DEGRADED_SUCCESS  # completed but with retries, fallback path, empty output, or duration
-
-# ---------------------------------------------------------------------------
-# Per-task-type success contract — explicit, loaded by task_runner at startup.
-#
-# Shape per entry:
-#   required_fields:   [...]  fields the task output MUST contain to be checkable
-#   min_duration_ms:   N      below

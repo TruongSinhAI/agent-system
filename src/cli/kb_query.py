@@ -1,13 +1,17 @@
 """kb — knowledge-base CLI and planner integration.
 
 Provides:
-  * `kb query <task-description>` — semantic lookup against the KB.
+  * `kb query <task-description> --task-type X [--limit N]` — semantic lookup
+    against the KB, optionally filtered by task type / tag, printing a compact
+    preflight brief: median duration, median tool calls, median tokens, retry
+    rate, and the 3 most common failure tags.
   * `kb add` / `kb seed` — populate the KB.
   * `kb stats` — total entries, hit rate, mean latency saved per hit.
   * `Plan` — issues a semantic lookup before dispatching a task and, on a
     hit above the similarity threshold, injects the canonical solution into
     the prompt as a `PRIOR_ART` block and flags the task record with
-    `kb_hit: true`.
+    `kb_hit: true`. Every dispatched task also receives a `PREFLIGHT` context
+    block built from the top-N prior records of the same task type.
 
 No third-party dependencies; embeddings are deterministic hashed bag-of-words
 vectors so the module is self-contained and reproducible.
@@ -20,6 +24,7 @@ import hashlib
 import json
 import math
 import os
+import statistics
 import time
 from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence
@@ -27,6 +32,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 KB_PATH_DEFAULT = os.environ.get("KB_PATH", ".kb.json")
 SIMILARITY_THRESHOLD = 0.7
 EMBED_DIM = 256
+DEFAULT_QUERY_LIMIT = 5
+TOP_FAILURE_TAGS = 3
 
 
 # --------------------------------------------------------------------------
@@ -55,6 +62,12 @@ def cosine(a: Sequence[float], b: Sequence[float]) -> float:
     return sum(x * y for x, y in zip(a, b))
 
 
+def _median(values: Sequence[float]) -> float:
+    if not values:
+        return 0.0
+    return float(statistics.median(values))
+
+
 # --------------------------------------------------------------------------
 # Store
 # --------------------------------------------------------------------------
@@ -68,6 +81,14 @@ class Entry:
     latency_saved_s: float = 0.0
     hits: int = 0
     created_at: float = field(default_factory=time.time)
+    task_type: str = ""
+    tags: List[str] = field(default_factory=list)
+    duration_s: float = 0.0
+    tool_calls: int = 0
+    tokens: int = 0
+    retries: int = 0
+    failures: int = 0
+    failure_tags: List[str] = field(default_factory=list)
 
     def to_json(self) -> Dict[str, Any]:
         return asdict(self)
@@ -82,6 +103,14 @@ class Entry:
             latency_saved_s=float(d.get("latency_saved_s", 0.0)),
             hits=int(d.get("hits", 0)),
             created_at=float(d.get("created_at", time.time())),
+            task_type=d.get("task_type", ""),
+            tags=list(d.get("tags") or []),
+            duration_s=float(d.get("duration_s", 0.0)),
+            tool_calls=int(d.get("tool_calls", 0)),
+            tokens=int(d.get("tokens", 0)),
+            retries=int(d.get("retries", 0)),
+            failures=int(d.get("failures", 0)),
+            failure_tags=list(d.get("failure_tags") or []),
         )
 
 
@@ -117,7 +146,11 @@ class KB:
 
     # -- mutations ---------------------------------------------------------
     def add(self, task_description: str, canonical_solution: str,
-            latency_saved_s: float = 0.0) -> Entry:
+            latency_saved_s: float = 0.0, task_type: str = "",
+            tags: Optional[Iterable[str]] = None,
+            duration_s: float = 0.0, tool_calls: int = 0,
+            tokens: int = 0, retries: int = 0, failures: int = 0,
+            failure_tags: Optional[Iterable[str]] = None) -> Entry:
         eid = hashlib.sha1(task_description.encode("utf-8")).hexdigest()[:12]
         entry = Entry(
             id=eid,
@@ -125,6 +158,14 @@ class KB:
             canonical_solution=canonical_solution,
             embedding=embed(task_description),
             latency_saved_s=latency_saved_s,
+            task_type=task_type,
+            tags=list(tags or []),
+            duration_s=duration_s,
+            tool_calls=tool_calls,
+            tokens=tokens,
+            retries=retries,
+            failures=failures,
+            failure_tags=list(failure_tags or []),
         )
         self.entries = [e for e in self.entries if e.id != eid]
         self.entries.append(entry)
@@ -132,72 +173,6 @@ class KB:
         return entry
 
     # -- lookup ------------------------------------------------------------
-    def search(self, task_description: str, threshold: float = SIMILARITY_THRESHOLD
-               ) -> Optional[Dict[str, Any]]:
-        """Semantic lookup. Returns the best match if similarity >= threshold."""
-        qvec = embed(task_description)
-        best: Optional[Entry] = None
-        best_sim = -1.0
-        for entry in self.entries:
-            sim = cosine(qvec, entry.embedding)
-            if sim > best_sim:
-                best_sim, best = sim, entry
-        self.queries += 1
-        if best is None or best_sim < threshold:
-            self.save()
-            return None
-        best.hits += 1
-        self.hits += 1
-        self.latency_saved_total += best.latency_saved_s
-        self.save()
-        return {
-            "entry": best,
-            "similarity": best_sim,
-            "kb_hit": True,
-            "threshold": threshold,
-        }
-
-    # -- stats -------------------------------------------------------------
-    def stats(self) -> Dict[str, Any]:
-        total = len(self.entries)
-        hit_rate = (self.hits / self.queries) if self.queries else 0.0
-        mean_latency_saved = (self.latency_saved_total / self.hits) if self.hits else 0.0
-        return {
-            "total_entries": total,
-            "hit_rate": hit_rate,
-            "mean_latency_saved_per_hit": mean_latency_saved,
-            "queries": self.queries,
-            "hits": self.hits,
-            "latency_saved_total_s": self.latency_saved_total,
-        }
-
-
-# --------------------------------------------------------------------------
-# Planner
-# --------------------------------------------------------------------------
-
-PRIOR_ART_TEMPLATE = (
-    "PRIOR_ART\n"
-    "{description}\n"
-    "Canonical solution:\n"
-    "{solution}\n"
-    "END PRIOR_ART"
-)
-
-
-class Plan:
-    """Builds a dispatch prompt for a task, consulting the KB first."""
-
-    def __init__(self, kb: KB, threshold: float = SIMILARITY_THRESHOLD) -> None:
-        self.kb = kb
-        self.threshold = threshold
-
-    def prompt_for(self, task_description: str, base_prompt: str = "") -> str:
-        hit = self.kb.search(task_description, self.threshold)
-        if not hit:
-            return base_prompt
-        block = PRIOR_ART_TEMPLATE.format(
-            description=hit["entry"].task_description,
-            solution=hit["entry"].canonical_solution,
-        )
-        return f"{base_prompt}\n\n{block}".strip() if base
+    def _matches(self, entry: Entry, task_type: Optional[str],
+                 tag: Optional[str]) -> bool:
+        if task_type and entry.task
