@@ -1,0 +1,108 @@
+```yaml
+# completion_evidence_gate.yaml
+#
+# Evidence-gated completion rule.
+#
+# A task may not report success unless a matching evidence record exists.
+# Success without evidence is reclassified as `completed_unverified`,
+# a new terminal state that counts toward neither success nor failure
+# and is surfaced separately in the daily digest.
+
+completion:
+  # Master switch for the gate.
+  completion_requires_evidence: true
+
+  # Terminal states recognized by the engine.
+  terminal_states:
+    - success
+    - failure
+    - completed_unverified
+
+  # Reclassification applied when a success status arrives
+  # with no matching evidence record.
+  unverified:
+    state: completed_unverified
+    counts_toward:
+      success: false
+      failure: false
+    reason_code: EVIDENCE_MISSING
+    # Always surfaced in the daily digest, never silently dropped.
+    surface_in_digest: true
+
+  # Contract map: one entry per task type.
+  # Every task type MUST declare at least one verifiable artifact.
+  # Validation fails at config load if any contract is empty.
+  contracts:
+    file_write:
+      requires_evidence: true
+      evidence:
+        - kind: file_path
+          verify: exists_and_readable
+          path: "{{ task.output_path }}"
+          min_bytes: 1
+        - kind: schema
+          verify: parsed_and_validated
+          schema: schemas/file_write_result.json
+
+    api_call:
+      requires_evidence: true
+      evidence:
+        - kind: schema
+          verify: parsed_and_validated
+          schema: schemas/api_response.json
+        - kind: external_state
+          verify: http_status
+          expected: [200, 201, 204]
+
+    data_transform:
+      requires_evidence: true
+      evidence:
+        - kind: return_value
+          verify: non_empty
+          type_constraint: object
+          max_records: 0        # 0 = no upper bound
+        - kind: file_path
+          verify: exists_and_readable
+          path: "{{ task.output_path }}"
+
+    notification:
+      requires_evidence: true
+      evidence:
+        - kind: external_state
+          verify: provider_receipt
+          provider: "{{ task.provider }}"
+
+    exploratory_probe:
+      # Escape hatch: side-effect-free / exploratory work.
+      requires_evidence: false
+      side_effect_free: true
+      opt_out_reason: side_effect_free_exploration
+      log_opt_out: true
+
+    dry_run_validation:
+      requires_evidence: false
+      side_effect_free: true
+      opt_out_reason: no_external_side_effects
+      log_opt_out: true
+
+  # Opt-out visibility: task types that opt out are logged, not silent.
+  opt_out_logging:
+    enabled: true
+    destination: logs/evidence_opt_outs.log
+    fields:
+      - task_type
+      - opt_out_reason
+      - side_effect_free
+      - opted_out_at
+    # Opt-outs are counted and shown in the daily digest too.
+    surface_in_digest: true
+
+  # Digest reporting split.
+  digest:
+    sections:
+      - verified_success
+      - failure
+      - completed_unverified
+      - evidence_opt_outs
+    include_opt_out_surface: true
+```
