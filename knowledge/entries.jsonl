@@ -1,0 +1,104 @@
+# Knowledge Base: Automatic Post-Task Distillation
+
+## 1. Purpose
+
+Seed the previously empty knowledge base (`knowledge/`) with a self-populating pipeline so that every completed task contributes a durable trace, and recurring traces are periodically promoted into curated playbooks.
+
+## 2. Trace store
+
+**Path:** `knowledge/entries.jsonl`
+**Format:** append-only JSON Lines, one object per line, UTF-8, no trailing blank lines.
+
+### 2.1 Entry schema
+
+```json
+{
+  "id": "tr_01JQZ8F2K4M9N6P3R5S7T8V0W1",
+  "timestamp": "2025-01-14T22:03:41.882Z",
+  "task_type": "file_edit",
+  "prompt_hash": "sha256:9f2c1e7a4b0d3f68c5a1e9b7d2048f3c6a15b8e0d47c2f93a6b1e508d7c4a2f1",
+  "tools_used": ["read_file", "edit_file"],
+  "steps": 7,
+  "duration_ms": 18422,
+  "tokens": 4310,
+  "result_summary": "Refactored parser error handling into shared Result type; 12 call sites updated.",
+  "tags": ["refactor", "error-handling", "python"]
+}
+```
+
+### 2.2 Field rules
+
+| Field | Type | Rule |
+|---|---|---|
+| `id` | string | `tr_` + ULID; unique; primary key |
+| `timestamp` | string | ISO-8601 UTC, millisecond precision |
+| `task_type` | string | Closed vocabulary: `file_edit`, `search`, `refactor`, `test_run`, `review`, `generate`, `migrate`, `other` |
+| `prompt_hash` | string | `sha256:` + hex of normalized prompt (trimmed, collapsed whitespace, lowercased paths) |
+| `tools_used` | string[] | Ordered, de-duplicated tool names as invoked |
+| `steps` | int | Count of executed tool calls |
+| `duration_ms` | int | Wall clock, task start → success signal |
+| `tokens` | int | Prompt + completion tokens summed |
+| `result_summary` | string | ≤ 240 chars, one sentence, no PII |
+| `tags` | string[] | 0–8 lowercase hyphenated labels |
+
+### 2.3 Write contract
+
+- Write only on **successful** completion (exit status 0 / explicit success signal). Failures, cancellations, and timeouts are not recorded.
+- Writes are atomic: serialize to `knowledge/.tmp/<id>.jsonl`, `fsync`, then append + rename under a single-writer lock (`knowledge/.lock`).
+- Duplicate suppression: identical `prompt_hash` within the same `task_type` on the same day increments `repeat_of` on the existing entry instead of appending.
+
+## 3. Nightly compaction job
+
+**Schedule:** `0 3 * * *` (03:00 local), guarded by a leader lock so only one worker runs.
+**Script:** `knowledge/compaction.py`
+
+### 3.1 Algorithm
+
+1. Read all entries from `entries.jsonl` since the last successful run watermark (`knowledge/.watermark`).
+2. Group by `task_type`.
+3. Within each group, cluster by `prompt_hash` similarity (Jaccard ≥ 0.8 over tag sets plus exact `prompt_hash` match) using a single-pass union-find; no embedding model required.
+4. For each cluster with `n ≥ 3` entries:
+   - Compute `confidence = min(0.99, n / (n + distinct_task_types_in_cluster * 2))`.
+   - Compute `hit_counter = n`.
+   - Synthesize a playbook body from the modal `tools_used` sequence and the most recent `result_summary`.
+5. Append promoted records to `knowledge/playbook.jsonl`; leave the source traces in place (compaction is non-destructive).
+6. Advance the watermark; emit a run report to `knowledge/logs/compaction-<date>.log` with clusters found, promotions, and skips.
+
+### 3.2 Playbook schema
+
+```json
+{
+  "id": "pb_01JQZ9A1B2C3D4E5F6G7H8J9K0",
+  "task_type": "file_edit",
+  "pattern_hash": "sha256:4d8e2f...",
+  "confidence": 0.87,
+  "hit_counter": 14,
+  "tools_sequence": ["read_file", "edit_file", "run_tests"],
+  "summary": "Multi-site refactor: read all call sites, batch edit, then run scoped tests.",
+  "tags": ["refactor", "python"],
+  "source_ids": ["tr_01JQZ8F2K4M9N6P3R5S7T8V0W1", "…"],
+  "promoted_at": "2025-01-15T03:00:12.441Z"
+}
+```
+
+### 3.3 Promotion / demotion policy
+
+- Promote at `confidence ≥ 0.70` and `hit_counter ≥ 3`.
+- A playbook whose `hit_counter` does not increase for 30 consecutive nights is marked `stale: true` and excluded from retrieval, but is never deleted.
+- Playbooks are keyed by `pattern_hash`; re-promotion updates `confidence`, `hit_counter`, and `source_ids` in place rather than creating duplicates.
+
+## 4. Backfill
+
+**Source:** last 7 days of task logs (`logs/tasks/*.jsonl`, rotated daily).
+**Target:** `knowledge/entries.jsonl`.
+
+1. Scan log files with mtime ≥ `now - 7d`.
+2. Normalize each record into the §2.1 schema; drop records without a success signal.
+3. Sort by `timestamp` ascending, de-duplicate on `id`, then append in one batched write.
+4. Expected yield: **~635 candidate traces**. If the count deviates by more than ±10%, log a warning to `knowledge/logs/backfill.log` but do not fail the run.
+5. Backfill is idempotent: re-running skips any `id` already present.
+
+## 5. Retention
+
+- `entries.jsonl` is rotated at 200k lines into `knowledge/archive/entries-<yyyymm>.jsonl`; compaction still reads archives for clustering.
+- `playbook.jsonl` is never rotated; stale entries are flagged, not removed.

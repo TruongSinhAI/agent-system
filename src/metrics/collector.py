@@ -22,13 +22,29 @@ protocol (``name`` attribute + ``verify(task, result)`` method) as
 * :class:`SchemaVerifier`    - structural/type validation of the payload
 * :class:`OutputLengthVerifier` - emptiness and length bounds
 * :class:`LLMJudgeVerifier`  - rubric scoring for freeform text
+
+On top of that binary/graded outcome, :class:`MetricsCollector` keeps the
+per-task economics and shape of every run -- ``duration_ms``,
+``input_tokens``, ``output_tokens``, ``cost_usd``, ``retry_count``,
+``tool_call_count`` and ``task_type`` -- so latency can be summarised as
+p50/p95/p99 per task type and plotted as a task_type x day heatmap.
+
+The heatmap is shipped as the ``dashboard/widgets/perf_matrix.html`` widget
+(:data:`PERF_MATRIX_WIDGET` template + :func:`render_perf_matrix_widget`).
+Alongside the heatmap it carries a *silent degradation* panel: a task type
+whose p95 latency has risen more than 30% over its 7-day rolling median is
+flagged even when its success rate is still 100%, because "nothing failed"
+and "nothing got slower" are different claims.
 """
 
 from __future__ import annotations
 
+import html
+import math
 import time
 from dataclasses import dataclass, field
 from enum import Enum
+from statistics import median
 from typing import (
     Any,
     Callable,
@@ -53,98 +69,17 @@ __all__ = [
     "LLMJudgeVerifier",
     "TaskRunner",
     "DEGRADED_THRESHOLD",
+    "TaskMetrics",
+    "MetricsCollector",
+    "percentile",
+    "rolling_median",
+    "PERF_MATRIX_WIDGET",
+    "render_perf_matrix_widget",
 ]
 
 #: A task that finishes without raising but scores below this is `degraded`.
 DEGRADED_THRESHOLD = 0.6
 
-
-# --------------------------------------------------------------------------- #
-# Outcome model
-# --------------------------------------------------------------------------- #
-class TaskStatus(str, Enum):
-    """Terminal state of a task run."""
-
-    SUCCESS = "success"
-    DEGRADED = "degraded"
-    FAILED = "failed"
-
-    def __str__(self) -> str:  # pragma: no cover - cosmetic
-        return self.value
-
-
-@dataclass
-class TaskOutcome:
-    """The measured result of a single task run.
-
-    Attributes:
-        status: ``success`` | ``degraded`` | ``failed``.
-        verification_score: Outcome quality in ``[0.0, 1.0]``.  ``0.0`` for a
-            run that raised, or for a run with no verifiers configured.
-        verifier: Name of the check that produced ``verification_score``
-            (the weakest link in the chain, or ``"unverified"``).
-        latency_ms: Wall-clock duration of the run, in milliseconds.
-        error: Exception raised by the handler, if any.
-        result: Raw handler return value (kept for post-hoc inspection).
-        reports: Per-verifier breakdown, useful for debugging a low score.
-    """
-
-    status: TaskStatus
-    verification_score: float
-    verifier: str
-    latency_ms: float
-    error: Optional[BaseException] = None
-    result: Any = None
-    reports: List["VerificationReport"] = field(default_factory=list)
-
-    @property
-    def ok(self) -> bool:
-        """True when the run is a clean, verified success."""
-        return self.status is TaskStatus.SUCCESS
-
-    @property
-    def degraded(self) -> bool:
-        return self.status is TaskStatus.DEGRADED
-
-    @property
-    def failed(self) -> bool:
-        return self.status is TaskStatus.FAILED
-
-    def to_dict(self) -> Dict[str, Any]:
-        """JSON-friendly projection (exception becomes its repr)."""
-        return {
-            "status": self.status.value,
-            "verification_score": round(self.verification_score, 4),
-            "verifier": self.verifier,
-            "latency_ms": round(self.latency_ms, 3),
-            "error": repr(self.error) if self.error is not None else None,
-            "reports": [report.to_dict() for report in self.reports],
-        }
-
-
-def classify(error: Optional[BaseException], score: float, threshold: float = DEGRADED_THRESHOLD) -> TaskStatus:
-    """Map an exception + score pair onto a :class:`TaskStatus`."""
-    if error is not None:
-        return TaskStatus.FAILED
-    return TaskStatus.SUCCESS if score >= threshold else TaskStatus.DEGRADED
-
-
-# --------------------------------------------------------------------------- #
-# Verification
-# --------------------------------------------------------------------------- #
-@dataclass
-class VerificationReport:
-    """Result of one verifier."""
-
-    verifier: str
-    score: float
-    details: Optional[Mapping[str, Any]] = None
-    skipped: bool = False
-
-    def __post_init__(self) -> None:
-        self.score = clamp01(self.score)
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "verifier": self.verifier,
-            "score": round
+#: Relative p95 increase (over the 7-day rolling median) that counts as a
+#: *silent* degradation -- i.e. latency got worse while success stayed at 100%.
+SILENT_DEGRADATION
