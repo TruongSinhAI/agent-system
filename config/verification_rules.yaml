@@ -10,6 +10,8 @@
 
 No task may be reported as `success` on the basis of an intention, an emitted tool call, or a plausible-looking output. Every task must pass a **post-task verification gate** before it is recorded. Tasks that cannot be verified are recorded as `unverified` — never `success`.
 
+**Rationale (negative-control gap):** A period in which 252/252 tasks reported `success` with 0 failures over 7 days is not evidence of health — it is evidence that the success detector has never been exercised. With zero negative examples, the detector's sensitivity is unknown. This specification therefore mandates (a) a machine-checkable completion assertion for every task type, (b) an honest `unverified` state when no assertion exists, and (c) **seeded canary tasks** that are known to fail, so the detector is provably capable of reporting failure.
+
 ---
 
 ## 2. Verification gate
@@ -26,9 +28,13 @@ If any criterion fails → `status: failed`.
 If any criterion is *not evaluable* (no observable check available) → `status: unverified`.
 Only if **all** criteria pass → `status: success`.
 
+Canary tasks follow the same path, with no exemption (Section 8).
+
 ---
 
 ## 3. `success_criteria` by task category
+
+Every task category **must** define at least one machine-checkable completion assertion. A category whose assertions are all human-judgement or self-reported is not a valid category — it is `unverified` by construction.
 
 ### 3.1 `file_write`
 
@@ -95,6 +101,8 @@ Only if **all** criteria pass → `status: success`.
 
 **Rule:** `unverified` is a terminal, honest state. Escalating an `unverified` task to `success` without a passing verification record is a protocol violation.
 
+**Rule:** `success` is *not* the complement of `failed`. A run with 0 `failed` tasks and many `unverified` tasks is a broken verification pipeline, not a healthy one.
+
 ---
 
 ## 5. `confidence_score`
@@ -123,7 +131,17 @@ run_log:
   started_at: ISO-8601
   finished_at: ISO-8601
   mean_confidence_score: float
-  flags: [low_confidence_run]   # optional
+  flags: [low_confidence_run, canary_missed, canary_not_run]   # optional
+
+  # Counters are tracked separately and are never summed into a single
+  # "success" figure. Verified success is the only count that may be
+  # reported as success.
+  counters:
+    verified_success: int   # status == success AND all criteria result == pass
+    unverified_success: int # recorded/asserted as success with no passing
+                            # verification record (includes unverified tasks
+                            # and any success escalated without evidence)
+    canary_caught: int      # canary tasks correctly recorded as failed
 
   tasks:
     - task_id: string
@@ -131,61 +149,4 @@ run_log:
       description: string
       status: success | failed | unverified | skipped
       confidence_score: float   # 1.0 | 0.6 | 0.2
-      verification:
-        evaluated_at: ISO-8601
-        criteria:
-          - name: string
-            result: pass | fail | not_evaluable
-            evidence: string    # command, path, response code, hash, or reason for not_evaluable
-      failure_reason: string | null
-      notes: string | null
-```
-
----
-
-## 7. Examples
-
-**Passing `file_write`**
-
-```yaml
-- task_id: t-014
-  category: file_write
-  description: Write config.yaml
-  status: success
-  confidence_score: 1.0
-  verification:
-    evaluated_at: 2024-05-01T09:12:04Z
-    criteria:
-      - { name: file_exists,          result: pass, evidence: "stat ./config.yaml -> regular, 412 bytes" }
-      - { name: file_parses,          result: pass, evidence: "yaml.safe_load -> dict(6 keys)" }
-      - { name: content_non_empty,    result: pass, evidence: "size=412" }
-      - { name: content_matches_intent, result: pass, evidence: "sha256 match" }
-```
-
-**Unverifiable `file_write`**
-
-```yaml
-- task_id: t-015
-  category: file_write
-  description: Write report to /mnt/remote (mount unavailable)
-  status: unverified
-  confidence_score: 0.2
-  verification:
-    evaluated_at: 2024-05-01T09:12:09Z
-    criteria:
-      - { name: file_exists, result: not_evaluable, evidence: "mount /mnt/remote not present" }
-      - { name: file_parses, result: not_evaluable, evidence: "no readable file" }
-  failure_reason: null
-  notes: "Cannot observe outcome; not reported as success."
-```
-
-**`api_call` with empty body**
-
-```yaml
-- task_id: t-016
-  category: api_call
-  description: GET /v1/items
-  status: failed
-  confidence_score: 0.2
-  verification:
-    evaluated_at: 2024-05-01T09:
+      is_canary: bool           # true
