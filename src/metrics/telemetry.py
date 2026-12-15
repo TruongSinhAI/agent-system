@@ -22,6 +22,36 @@ persisted:
   * ``quality_score``: an integer 1-5 self-rated score produced by a cheap
     verifier pass over the task output; ``0`` means "not scored"
 
+Near-miss instrumentation
+-------------------------
+Alongside the success/failure counters every record also carries the raw
+near-miss signals:
+
+  * ``retries`` (mirrors ``retry_count``)
+  * ``latency_ms`` (mirrors ``duration_ms``)
+  * ``token_cost`` (mirrors ``cost_usd``)
+  * ``tool_errors_recovered``: the number of tool errors that were swallowed
+    and recovered from rather than propagated
+  * ``output_truncated`` (bool): whether the task output was cut short
+
+A task counts as a **near-miss** when any of the following holds (the
+``NEAR_MISS`` rule, implemented by ``TaskRecord.is_near_miss()``):
+
+  1. ``retries >= 1``
+  2. ``latency_ms`` exceeds ``NEAR_MISS_LATENCY_MULTIPLIER`` (3x) of the
+     30-day p95 latency for that ``task_type``
+  3. at least one tool error was swallowed and recovered
+     (``tool_errors_recovered >= 1``)
+
+The 30-day p95 baseline is computed per ``task_type`` from the buffered raw
+latency samples (``LATENCY_BASELINE_DAYS``) and is never persisted; only the
+boolean verdict and the reasons are. Near-miss records are persisted to::
+
+    metrics/near_misses.jsonl
+
+and the daily summary report carries a ``near_miss_rate`` field (near-misses
+divided by ``tasks_attempted`` for that day).
+
 Counters
 --------
 Each record contributes to exactly one of the following raw counters:
@@ -93,9 +123,9 @@ through::
 
 which prints one row per day for the last ``DAILY_REPORT_DAYS`` (7) days with
 ``volume``, ``success_rate``, ``p95_latency_ms``, ``cost_per_task``,
-``retry_rate`` and the ``quality`` distribution (counts of scores 1..5 plus the
-unscored bucket), followed by a 7-day trend delta line comparing the most
-recent day against the mean of the preceding days.
+``retry_rate``, ``near_miss_rate`` and the ``quality`` distribution (counts of
+scores 1..5 plus the unscored bucket), followed by a 7-day trend delta line
+comparing the most recent day against the mean of the preceding days.
 
 The telemetry layer is exposed through::
 
@@ -137,48 +167,3 @@ RETENTION_DAYS = 90
 DAILY_FILE = Path("metrics/daily.jsonl")
 DAILY_REPORT_DAYS = 7
 QUALITY_BUCKETS = (1, 2, 3, 4, 5)
-
-OUTCOMES = ("completed", "failed", "timeout", "skipped")
-
-# -- performance telemetry layer -------------------------------------------
-
-TELEMETRY_FILE = Path("metrics/telemetry.jsonl")
-TELEMETRY_WINDOW_DAYS = 7
-BASELINE_WINDOW_DAYS = 7
-P95_REGRESSION_THRESHOLD = 0.25
-SPARKLINE_BUCKETS = 7
-SPARKLINE_RAMP = " .:-=+*#@"
-
-
-@dataclass
-class TaskRecord:
-    """One raw, un-aggregated observation of a single task execution."""
-
-    task_type: str
-    duration_ms: float
-    p50_latency_ms: float = 0.0
-    p95_latency_ms: float = 0.0
-    tokens_in: int = 0
-    tokens_out: int = 0
-    cost_usd: float = 0.0
-    retry_count: int = 0
-    tool_call_count: int = 0
-    retrieval_hit: bool = False
-    kb_entry_ids: List[str] = field(default_factory=list)
-    outcome: str = "completed"
-    success: bool = True
-    quality_score: int = 0
-    ts: float = field(default_factory=time.time)
-
-    # -- compatibility aliases for the historical field names ---------------
-
-    @property
-    def latency_ms(self) -> float:
-        return self.duration_ms
-
-    @property
-    def input_token_count(self) -> int:
-        return self.tokens_in
-
-    @property
-    def output_token_count
