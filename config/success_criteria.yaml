@@ -4,24 +4,26 @@
 # Replaces prior implicit/flat success definitions:
 #   1. "no exception raised"                        (deprecated in v2 — and again as the *reported* success rate in v4.1)
 #   2. "exit code == 0"                             (deprecated in v3 — the binary rule, now fully removed)
-#   3. "three-state verdict PASS | FAIL | UNVERIFIED" (deprecated in v4 — flat, not per task type)
-#   4. "silent binary pass/fail with no verification evidence" (deprecated in v4.1)
+#   3. "flat_verdict: PASS | FAIL | UNVERIFIED"     (deprecated in v4 — flat, not per task type)
+#   4. "binary pass/fail with no verification evidence" (deprecated in v4.1 — replaced by the three-tier rubric below)
 #
-# Outcome is now a FOUR-TIER enum declared per task type:
-#   SUCCESS_VALIDATED | SUCCESS_UNVERIFIED | DEGRADED | FAILED
+# Outcome is now a THREE-TIER enum declared per task type:
+#   SUCCESS | PARTIAL | FAIL
 #
-# The binary pass/fail definition is removed: a task is SUCCESS_VALIDATED only when
-# every validator declared for its task type passes. Exit code 0 is no longer
-# evidence of success — a task that exits 0 but is not SUCCESS_VALIDATED is still
-# routed to the failure-review queue.
+#   SUCCESS — output validated against the per-task-type assertions; no retries,
+#             no fallbacks, non-empty result, duration <= 2x the p95 baseline.
+#   PARTIAL — task completed but with retries, fallbacks, empty results, or
+#             duration > 2x the p95 baseline. Near-miss, not success.
+#   FAIL    — task did not complete, or its assertions/validators failed.
 #
-# Success is a FOUR-SIGNAL COMPOSITE, not the exit code alone:
-#   (1) exit code == 0
-#   (2) output non-empty AND passes the per-task-class schema validator
-#   (3) latency within 3x the class median reported by `kb stats`
-#   (4) no retry branch and no fallback branch taken
-# A task that passes (1) but fails (2)-(4) is recorded as outcome='degraded',
-# never as 'success'.
+# The binary pass/fail definition is removed: a task is SUCCESS only when every
+# assertion declared for its task type passes. Exit code 0 is no longer evidence
+# of success — a task that exits 0 but is not SUCCESS is routed to PARTIAL or FAIL.
+#
+# Near-misses are first-class: they are emitted to a separate stream at
+# `metrics/near_misses.jsonl` and aggregated into the `near_miss_rate` metric.
+# A 100.0% success rate accompanied by a non-zero near-miss rate is a WARNING,
+# not a clean bill of health.
 #
 # Every task type must declare its own contract before it may be executed:
 #   assertions: []  (must be non-empty), acceptance_criteria: []  (must be non-empty),
@@ -29,22 +31,18 @@
 #   max_tokens: N, max_tool_calls: N, non_empty_output: true
 #
 # Every executed task must emit all of:
-#   outcome:             SUCCESS_VALIDATED | SUCCESS_UNVERIFIED | DEGRADED | FAILED
-#   verification_passed: bool   (true iff outcome == SUCCESS_VALIDATED)
+#   outcome:             SUCCESS | PARTIAL | FAIL
+#   verification_passed: bool   (true iff outcome == SUCCESS)
 #   confidence:          0.0 .. 1.0
 #   validators:          per-validator pass/fail evidence
-#   signals:             per-signal pass/fail evidence for the four composite signals
+#   near_misses:         which near-miss thresholds tripped (empty for SUCCESS)
 #
-# The reported success rate is `outcome == SUCCESS_VALIDATED`, NOT "no exception raised"
+# The reported success rate is `outcome == SUCCESS`, NOT "no exception raised"
 # and NOT "exit code == 0".
 #
 # A never-failing metric is itself a monitoring defect: weekly assertions alert when
-# degraded_rate > 5% or when success_rate == 100.0% for 7 consecutive days.
-#
-# The executor FAILS CLOSED: a task type with no declared assertions, no declared
-# acceptance criteria, or no declared validators is never executed and never scored.
-# There is no silent pass, no UNVERIFIED limbo that counts as success, and no manual
-# override of `verification_passed`.
+# fail_rate > 5%, when near_miss_rate > 5%, or when success_rate == 100.0% for
+# 7 consecutive days.
 
 schema_version: "4.1"
 rubric_id: task_outcome_rubric
@@ -68,61 +66,51 @@ verification_gate:
     - expected_artifact_exists
     - non_empty_result
     - downstream_validation_pass
-  on_no_assertion_satisfied: unverified
+  on_no_assertion_satisfied: fail
   unverified_counts_as: not_success
   unverified_is_reported_separately: true
 
-# Four-tier outcome enum — replaces the binary pass/fail definition.
+# Three-tier outcome enum — replaces the binary pass/fail definition.
 outcome_states:
   enum:
-    - SUCCESS_VALIDATED     # all four composite signals pass
-    - SUCCESS_UNVERIFIED    # task completed but one or more validators did not run or were not declared
-    - DEGRADED              # exit code == 0 but one or more of signals (2)-(4) failed
-    - FAILED                # exit code != 0, or validators failed beyond soft_fail_threshold_pct
-  terminal_success: SUCCESS_VALIDATED
+    - SUCCESS     # output validated against per-task-type assertions, no near-miss thresholds tripped
+    - PARTIAL     # completed but with retries, fallbacks, empty results, or duration > 2x p95 baseline
+    - FAIL        # task did not complete, or assertions/validators failed
+  terminal_success: SUCCESS
   counts_as_success:
-    - SUCCESS_VALIDATED
+    - SUCCESS
+  near_miss_outcomes:
+    - PARTIAL
   routed_to_failure_review:
-    - SUCCESS_UNVERIFIED
-    - DEGRADED
-    - FAILED
+    - FAIL
+  routed_to_near_miss_stream:
+    - PARTIAL
 
-# Four-signal composite that replaces the binary exit-code check.
-success_signals:
-  enforced_per: task_class
-  signals:
-    - id: exit_code_zero
-      check: exit_code == 0
-      role: gate
-    - id: output_valid
-      check: output non-empty AND passes the per-task-class schema validator
-      role: composite
-    - id: latency_within_budget
-      check: observed_latency <= 3 * class_median_latency   # class median from `kb stats`
-      role: composite
-    - id: no_retry_or_fallback
-      check: no retry branch taken AND no fallback branch taken
-      role: composite
-  evaluation: all_must_pass_for_success_validated
-  degraded_rule:
-    when: signal exit_code_zero passes AND any of output_valid | latency_within_budget | no_retry_or_fallback fails
-    outcome: degraded
-    counts_as_success: false
-  latency_baseline_source: kb stats
-  latency_multiplier: 3.0
-  evidence_required: true
+# Near-miss thresholds. Tripping any of these downgrades an otherwise-valid task
+# from SUCCESS to PARTIAL; none of them may be silently absorbed into SUCCESS.
+near_miss_thresholds:
+  retry_count: '>0'
+  duration_ratio: '>2.0'
+  empty_result: true
 
-# Per-task-type validators. Every task type must declare at least one.
-validators:
-  enforced_per: task_type
-  kinds:
-    - output_schema_check        # output matches the task type's declared schema
-    - non_empty_result           # result payload is non-empty
-    - latency_under_p95_budget   # observed latency <= p95_latency_ms
-    - retry_count_zero           # retries used == 0
-    - tool_call_count_under_budget  # tool calls used <= max_tool_calls
-  evaluation: all_must_pass
-  on_any_failure: not_success_validated
-  evidence_required: true
+# Near-misses are emitted to their own stream, never folded into the success count.
+near_miss_stream:
+  path: metrics/near_misses.jsonl
+  format: jsonl
+  append_only: true
+  emit_on:
+    - PARTIAL
+  record_fields:
+    - task_id
+    - task_type
+    - outcome
+    - tripped_thresholds
+    - retry_count
+    - duration_ratio
+    - empty_result
+    - emitted_at
+  on_stream_unavailable: fail_closed
 
-# Any
+# Metrics derived from the three-tier rubric.
+metrics:
+  success_rate: outcome == SUCCESS

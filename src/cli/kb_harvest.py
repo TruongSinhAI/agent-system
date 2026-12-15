@@ -14,6 +14,7 @@ Commands
                 [--quiet] [--install-cron]
   kb kb-harvest [-n N] [--since DAYS] [--min-cluster-size K] [--dry-run]
                 [--promote] [--install-cron]
+  kb kb-harvest [--since 7d] [--min-hits 3] [--top 20] [--promote] [--diff]
   kb approve <id> [<id> ...]
   kb reject  <id> [<id> ...]
   kb list [--status candidate|live|rejected]
@@ -96,6 +97,32 @@ summary:
 auto-sets entry confidence so the cluster goes live without a human pass. Wired
 as a daily cron job (`kb kb-harvest --install-cron`) so the empty KB fills
 itself from success data instead of waiting for failures.
+
+`kb kb-harvest --since 7d --min-hits 3 --top 20` is the recurring-pattern
+reporter. It scans the task logs for the requested window (default `7d`), groups
+runs by normalized intent plus tool-call sequence, and prints a ranked table of
+the most recurring patterns -- the `--top N` (default 20) rows by occurrence
+count -- with, per row:
+
+    * occurrence count
+    * median duration
+    * failure rate (failed runs / total runs in the group)
+
+    RANK  COUNT  MEDIAN-DUR  FAIL-RATE  INTENT / TOOL-SEQUENCE
+       1     42        8.3s      4.8%   deploy-service [git, build, push]
+       ...
+
+`--promote` writes every qualifying pattern (>= `--min-hits` occurrences,
+default 3) into `knowledge/base.jsonl` as a playbook entry:
+
+    {intent, tool_sequence, occurrences, median_duration_ms, failure_rate,
+     playbook, created_from: 'kb-harvest'}
+
+`--diff` suppresses the full table and shows only patterns not yet present in
+the KB, so a run can be checked before promoting. Both flags are read-only with
+respect to the logs; only `--promote` touches `knowledge/base.jsonl`. Registered
+in the main CLI entrypoint alongside `harvest`, `approve`, `reject`, `list`, and
+`show`.
 
 `kb kb-harvest` is the trace miner. It reads every successful task trace under
 `data/traces/*.jsonl` (the ~801 traces of the day, or any window given by

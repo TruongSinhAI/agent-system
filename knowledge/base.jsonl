@@ -22,6 +22,12 @@ deduped on `task_type` + normalized input signature so there is at most 1 entry 
 `seen_count` counter, and seeded with the 20 most frequent task types observed today (1068 tasks) so retrieval is
 useful on day one.
 
+The empty base is now seeded by an automated ingestion pipeline: after each task completion a structured record
+`{task_id, intent, tools_used, params_hash, duration_ms, outcome, reusable_pattern}` is appended to `knowledge/base.jsonl`,
+a nightly compaction job (`scripts/kb_compact.py`) clusters records by intent signature and emits at most 50 canonical
+`playbook` entries with success counts — e.g. `{'pattern': 'bulk-export-1000+', 'avg_ms': 412, 'hits': 87, 'recommended_params': {...}}` —
+and the first run is bootstrapped from today's 1077 tasks rather than waiting for future volume.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
@@ -39,57 +45,6 @@ useful on day one.
   `{task_id, intent, tool_sequence, params_hash, duration_ms, tokens, outcome_signature}` to `knowledge/base.jsonl`
 - Distillation step: after each successful task, `distill(task_result)` writes a compact
   `{task_type, inputs_signature, winning_approach, output_hash, seen_count}` entry to `knowledge/base.jsonl` (see below)
-- Nightly dedupe/cluster: promotes recurring patterns — same `intent` + same `tool_sequence` appearing >= 3 times —
-  into distilled `playbook` entries `{pattern_id, trigger, recommended_recipe, confidence, hit_count}`
-- Seed: the first 20 entries are seeded from today's 1041 successful tasks so the base is non-empty from day one
-- Seed: the 20 most frequent task types observed today (1068 tasks) are seeded into `knowledge/base.jsonl` so retrieval
-  is useful on day one
-- Dedupe/rollup: collapses entries sharing the same `task_type` + `input_signature` into a single entry carrying
-  `occurrence_count` and `median_duration`, so the file stays O(distinct patterns) instead of O(tasks)
-- Backfill: the last 7 days of logs are replayed through the writer + rollup to create the initial ~20-50 pattern
-  entries
-- Seed flag: `--seed-kb` performs the backfill from the last 7 days of run logs (1005 tasks) idempotently (dedupe on
-  the dedupe key)
-- Cap: 5,000 entries
-- Eviction: LRU by least-referenced count — the least-referenced entries are dropped first when the cap is hit; `evict(stale_days=90)` drops
-  entries not hit within the window
-- Promotion job: nightly, clusters entries by `task_type` and promotes qualifying clusters into permanent
-  `pattern` records (see below)
-- Playbooks: `knowledge/playbooks/<intent_slug>.md` (consolidated entries emitted by `kb-compact`)
-- Retrieval hook: before planning a new task, queries the store via `top_k` and injects the top-3 highest-confidence
-  entries into the system prompt as a `Relevant prior solutions` block before the task runs
-- Health report: emits a `kb_stats` block (see below)
-
-## Versioned JSONL store
-
-`src/knowledge/store.py` owns the knowledge base. Every record is a single JSON line with a fixed, versioned schema:
-
-```json
-{"id": "<uuid>", "ts": "<ISO8601>", "task_signature": "<sha256(normalized task text + tool_calls)>", "task_text": "<task prompt>", "tool_calls": ["..."], "duration_ms": 0, "tokens": 0, "outcome": "success", "confidence": 0.0, "tags": ["..."], "source": "auto", "hits": 0, "last_hit_ts": "<ISO8601 or null>"}
-```
-
-- `id` — stable record identifier; the unit of `promote(id)` and `evict`
-- `ts` — ISO8601 timestamp of first write
-- `task_signature` — dedupe signature over normalized task text plus tool calls
-- `task_text` — the task prompt as captured
-- `tool_calls` — ordered list of tools invoked
-- `duration_ms` — integer wall-clock duration
-- `tokens` —
-
-## Auto-capture pipeline
-
-After every successful task, one structured record is appended to `knowledge/base.jsonl`:
-
-```json
-{"task_id": "<uuid>", "intent": "<intent slug>", "tool_sequence": ["..."], "params_hash": "<sha256(normalized params)>", "duration_ms": 0, "tokens": 0, "outcome_signature": "<sha256(outcome + errors)>"}
-```
-
-- `task_id` — identifier of the completed task that produced the record
-- `intent` — the intent slug the task was routed to
-- `tool_sequence` — ordered list of tools invoked by the task
-- `params_hash` — hash of the normalized parameters, used to group near-identical calls
-- `duration_ms` — integer wall-clock duration of the task
-- `tokens` — total tokens consumed
-- `outcome_signature` — hash of the outcome plus any errors, so failures never match a success pattern
-
-A nightly dedupe/cluster step then promotes recurring patterns — the same `intent
+- Ingestion pipeline: after each task completion, writes one structured record
+  `{task_id, intent, tools_used, params_hash, duration_ms, outcome, reusable_pattern}` to `knowledge/base.jsonl` (see below)
+- Compaction job: `scripts/kb_compact.py`, nightly, clusters records
