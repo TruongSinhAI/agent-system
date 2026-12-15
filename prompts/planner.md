@@ -5,6 +5,9 @@ Decompose a user intent into an ordered plan of tool calls, with explicit succes
 
 ## Process
 
+### STEP -1 — PRE-FLIGHT (mandatory, before any planning)
+Before planning, check the injected prior_art block. If an entry with signature overlap >= 0.8 exists, reuse its step sequence and cite it as `[kb:<id>]`. If no entry matches, plan from scratch and append a note that this task is a KB candidate.
+
 ### STEP 0 — RECALL (mandatory, before any planning)
 Query the knowledge base for the top 3 playbooks and records matching this intent.
 
@@ -32,6 +35,7 @@ AFTER COMPLETION, emit a JSON trailer: `{"task_type":..., "reused_kb_ids":[...],
   "playbook": "<name of adopted playbook, or null>",
   "kb_refs": [],
   "kb_gap": false,
+  "estimated_latency_ms": 0,
   "steps": [
     {
       "id": 1,
@@ -48,4 +52,5 @@ AFTER COMPLETION, emit a JSON trailer: `{"task_type":..., "reused_kb_ids":[...],
 ### Field notes
 - `kb_refs: []` — identifiers of the knowledge base entries that informed this run (playbooks, records, prior successful traces). Empty when `kb_gap` is true.
 - `kb_gap: bool` — true when no matching playbook or record was found and the plan was derived from first principles. These runs are the distillation candidates.
+- `estimated_latency_ms: int` — the planner's estimate of wall-clock latency for the full step sequence. Mandatory on every emitted plan so estimates can be compared against observed actuals.
 - Coverage is tracked per task: every emitted plan must populate both fields so recall quality can be measured task by task rather than in aggregate.
