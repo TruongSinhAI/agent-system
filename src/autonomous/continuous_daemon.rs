@@ -52,7 +52,7 @@ impl ContinuousDaemon {
             }
             
             println!("Cycle {} complete. Waiting 10 minutes...\n", cycle);
-            std::thread::sleep(std::time::Duration::from_secs(600));
+            std::thread::sleep(std::time::Duration::from_secs(60));
         }
     }
 
