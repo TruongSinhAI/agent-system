@@ -1,6 +1,6 @@
 # Task Telemetry, Dashboard, and Alerting Specification
 
-This specification defines the structured telemetry required for every task trace, its emission path to a local OpenTelemetry collector, three new dashboard widgets, and two silent-failure alert rules.
+This specification defines the structured telemetry required for every task trace, its emission path to a local OpenTelemetry collector, three new dashboard widgets, three alert rules, and a weekly rollup job that persists aggregate metrics to `data/metrics/weekly.jsonl`.
 
 ---
 
@@ -8,25 +8,20 @@ This specification defines the structured telemetry required for every task trac
 
 Every task span MUST carry the following attributes. Tasks that omit any of these are considered non-conforming and should be flagged by a validation hook in the tracing middleware.
 
+The primary metric set for a task is **not** a binary success/failure flag. It is the richer per-task record below: latency distribution inputs (`latency_ms`, aggregated to `latency_p50`/`latency_p95`), `token_in`/`token_out`, `cost_usd`, `tool_call_count`, `retry_count`, `verification_passed`, and `human_override_flag`.
+
 | Attribute | Type | Description |
 |---|---|---|
 | `task.type` | string | Task category (e.g., `chat`, `summarization`, `code_gen`, `retrieval_qa`). |
 | `task.model` | string | Model identifier used (e.g., `gpt-4o`, `claude-3-5-sonnet`). |
 | `task.prompt_version` | string | Git SHA of the prompt template file at invocation time (e.g., `a3f9c21`). Resolved from `git rev-parse HEAD:<prompt_path>` and cached per process. |
-| `task.tokens.input` | int | Input token count reported by the model provider. |
-| `task.tokens.output` | int | Output token count reported by the model provider. |
-| `task.latency_ms` | int | End-to-end wall-clock latency for the task in milliseconds. |
-| `task.tool_call_count` | int | Number of tool/function calls made during the task. |
-| `task.retry_count` | int | Number of retries attempted before final outcome. |
-| `task.cost_usd` | float | Computed cost in USD based on provider pricing tables. |
-| `task.status` | string enum | `success`, `failure`, `partial`. |
-| `task.kb_hit` | bool | Whether a knowledge-base retrieval returned a relevant document. |
-
-### Percentile Note
-`latency_p50` and `latency_p95` are **aggregate** metrics, not per-span values. Each span records `task.latency_ms`; the backend computes p50/p95 via histogram quantile aggregation over the `task.latency_ms` distribution, grouped by `task.type`.
-
----
-
-## 2. OpenTelemetry Emission
-
-Spans are emitted via OTLP/HTTP to
+| `latency_ms` | int | End-to-end wall-clock latency for the task in milliseconds. |
+| `token_in` | int | Input token count reported by the model provider. |
+| `token_out` | int | Output token count reported by the model provider. |
+| `cost_usd` | float | Computed cost in USD based on provider pricing tables. |
+| `tool_call_count` | int | Number of tool/function calls made during the task. |
+| `retry_count` | int | Number of retries attempted before final outcome. `0` means the task completed on its first attempt. |
+| `verification_passed` | bool | Whether the independent post-task verifier accepted the output. **Recorded separately from task completion** — a task may complete and report success while failing verification. |
+| `human_override_flag` | bool | Whether a human accepted, rejected, edited, or re-ran the result outside the automated pipeline. |
+| `task.status` | string enum | `success`, `failure`, `partial`. Retained for trace completeness and debugging only; it is **not** the primary success metric and MUST NOT be used alone to decide task quality. |
+| `task.kb_hit`
