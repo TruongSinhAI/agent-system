@@ -12,6 +12,8 @@ exposes them through four surfaces:
     ``--alert-threshold`` for CI and cron.
   * CLI  -- ``agent dashboard``, the agent-facing health widget described
     below, rendered to the terminal or to HTML with ``--html``.
+  * CLI  -- ``dashboard``, the compact terminal widget described below, with
+    per-panel thresholds and exit code 1 on breach.
   * UI   -- :func:`render_health_widget`, the dashboard panel body.
 
 Integrity signals implemented:
@@ -42,6 +44,27 @@ The same payload is available to scripts via ``metrics health --json``.
 ``system dashboard show``:
 
   1. Trust Panel    -- success rate vs. verified
+
+Dashboard widget
+----------------
+
+``dashboard`` renders a compact terminal widget intended for CI and cron.
+It is built on :class:`DashboardWidget` and shares the integrity signals
+above.  Panels:
+
+  1. Task volume sparkline -- tasks per day over the last 7 days, drawn with
+     eight-level braille blocks and annotated with the day-over-day delta.
+  2. Latency and cost trend -- p95 latency and cost-per-task overlaid across
+     the same 7-day window, with the current values labelled.
+  3. Knowledge base growth -- entries added per week, the KB hit rate, and
+     the top 5 most-reused recipes ranked by hit count.
+  4. Unlearned patterns -- high-frequency task signatures that still have no
+     KB entry, ranked by occurrence count with the number of tasks affected.
+
+Each panel has its own threshold (``--volume-floor``, ``--p95-limit``,
+``--cost-limit``, ``--hit-rate-floor``, ``--unlearned-limit``); the command
+exits 1 if any panel breaches its configured threshold, so it can be used
+directly in CI or cron.
 
 Agent dashboard
 ---------------

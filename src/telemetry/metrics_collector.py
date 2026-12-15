@@ -45,8 +45,8 @@ sites need no extra instrumentation: every completed task emits one
 also drives the daily rollup job, so aggregation is never a separate step that
 can be forgotten at a call site.
 
-Latency, token consumption, tool usage and cost are captured per task rather
-than folded into a single success/failure counter:
+Latency, token consumption, tool usage, cost and a heuristic quality score are
+captured per task rather than folded into a single success/failure counter:
 
 * `started_at` / `ended_at` are stamped around the task body (both UTC,
   ISO-8601) and `duration_ms` is derived from them, so a missing end stamp
@@ -64,18 +64,26 @@ than folded into a single success/failure counter:
   provider usage, which is what makes "cost per task type" attributable rather
   than guessed at after the fact.
 * `retry_count` is recorded per task, not merely summed at the end of a run.
+* `validation_score` is a heuristic 0.0-10.0 quality score computed from the
+  verifier verdict, output size and silent-failure checks, so a task that
+  passed but produced little of value is distinguishable from one that passed
+  cleanly.
 * `exit_code` and `verification_passed` are captured independently. A clean
   exit (`exit_code == 0`) is *not* treated as proof of success: the
   post-condition check writes `verification_passed`, and the two are compared
   to produce the divergence rate.
 
-Records are persisted four ways:
+Records are persisted five ways:
 
 * ``data/metrics/tasks.parquet`` -- one flat row per task, written through
   ``pandas``/``pyarrow`` when available (a ``tasks.jsonl`` sidecar is always
   kept so nothing is lost when the parquet engine is missing).
 * ``data/metrics/daily/YYYY-MM-DD.jsonl`` -- daily JSONL snapshots (UTC
   calendar day, one JSON object per line) for offline trend analysis.
+* ``data/telemetry/daily_<date>.jsonl`` -- daily telemetry rollup for the same
+  UTC calendar day (``<date>`` is ``YYYY-MM-DD``), one JSON object per line,
+  carrying the per-task latency, token, cost, retry-count, tool-call-count and
+  quality-score fields above.
 * ``data/metrics/daily/YYYY-MM-DD.json`` -- daily rollup for the same UTC
   calendar day: p50/p95 (and p99) latency, cost per task, retry rate, tool-call
   count, plus the ``success_reason`` / ``failure_stage`` histograms, merged in
@@ -93,4 +101,21 @@ Querying the window
 `agent stats --window 7d --by-kind` prints a table of task_type x
 {count, p50_ms, p95_ms, p99_ms, avg_tokens, avg_cost_usd, total_cost_usd},
 computed from `metrics/history.db` over the trailing window. `--by-kind` groups
-the rows by `task_type` and appends an `ALL
+the rows by `task_type` and appends an `ALL` row.
+
+`agent metrics summary --days 7` prints the aggregate view over the trailing
+`--days` window (default 7), reading the `data/telemetry/daily_<date>.jsonl`
+rollups and falling back to `metrics/history.db` when a day's file is absent:
+
+    days:            7
+    tasks:           412
+    p50_latency_ms:  1840
+    p95_latency_ms:  12250
+    cost_per_task:   0.0412 USD
+    retry_rate:      0.183
+
+`p50_latency_ms` / `p95_latency_ms` come from the rolling latency histogram,
+`cost_per_task` is total `cost_usd` divided by task count, and `retry_rate` is
+the fraction of tasks with `retry_count > 0`. Together these make slow-
+but-successful and expensive-but-successful tasks visible, which the old
+"100% success, 0 failures" line could not express.

@@ -1,4 +1,3 @@
-```python
 """Planner with pre-plan knowledge-base retrieval.
 
 Before a plan is generated, the task's intent is used to retrieve up to k
@@ -16,6 +15,14 @@ such entries exist they are injected into the system prompt as a
 `plan_mode='adapt'`; otherwise it falls back to `plan_mode='from_scratch'`.
 `kb_hit=true|false` is logged on every task so retrieval coverage is
 measurable regardless of outcome.
+
+Finally, before planning, the planner queries the knowledge base for a
+matching *signature*.  When a recipe exists with `sample_count >= 3` and
+`confidence >= 0.8` it is injected into the system prompt as
+`Proven approach for similar tasks: <recipe>` and the planner flag
+`reuse_recipe=true` is set.  When no recipe matches, `explore=true` is set and
+the run is marked as a knowledge-base candidate.  The branch taken is logged
+so the miner can score recipe effectiveness.
 """
 
 from __future__ import annotations
@@ -48,6 +55,19 @@ PROVEN_PLAN_MIN_SIMILARITY = 0.85
 #: Planning modes.
 PLAN_MODE_ADAPT = "adapt"
 PLAN_MODE_FROM_SCRATCH = "from_scratch"
+
+# --------------------------------------------------------------------------
+# Recipe reuse thresholds
+# --------------------------------------------------------------------------
+
+#: Minimum number of observed samples a recipe must have to be reused.
+RECIPE_MIN_SAMPLES = 3
+#: Minimum recipe confidence required before it may be injected.
+RECIPE_MIN_CONFIDENCE = 0.8
+
+#: Branch labels used in the reuse/explore log line.
+BRANCH_REUSE = "reuse_recipe"
+BRANCH_EXPLORE = "explore"
 
 
 def _meets_min_confidence(entry_confidence: str, minimum: str) -> bool:
@@ -89,6 +109,13 @@ class KnowledgeBase(Protocol):
         `min_similarity`, ordered by descending `hit_count`."""
         ...
 
+    def lookup_recipe(
+        self,
+        signature: str,
+    ) -> "Recipe | None":  # pragma: no cover - protocol
+        """Return the recipe registered for `signature`, or None."""
+        ...
+
 
 @dataclass(slots=True)
 class KBHit:
@@ -107,6 +134,25 @@ class KBHit:
     hit_count: int = 0
 
 
+@dataclass(slots=True)
+class Recipe:
+    """A mined, reusable approach keyed by task signature."""
+
+    signature: str
+    recipe: str
+    sample_count: int
+    confidence: float
+
+    def is_reusable(
+        self,
+        *,
+        min_samples: int = RECIPE_MIN_SAMPLES,
+        min_confidence: float = RECIPE_MIN_CONFIDENCE,
+    ) -> bool:
+        """True when the recipe has enough evidence to be injected."""
+        return self.sample_count >= min_samples and self.confidence >= min_confidence
+
+
 # --------------------------------------------------------------------------
 # Task record
 # --------------------------------------------------------------------------
@@ -120,6 +166,8 @@ class TaskRecord:
     are the fields of record for retrieval attribution and offline evaluation.
     `plan_mode` is set by the mandatory `retrieve_playbooks` step and decides
     whether the planner adapts a proven plan or drafts one from scratch.
+    `reuse_recipe` / `explore` / `kb_candidate` are set by `resolve_recipe`
+    and record which pre-planning branch was taken.
     """
 
     task_id: str
@@ -136,6 +184,13 @@ class TaskRecord:
     playbook_ids: list[str] = field(default_factory=list)
     playbook_hit_count: int = 0
 
+    # ---- recipe reuse provenance (set by resolve_recipe) ----
+    reuse_recipe: bool = False
+    explore: bool = False
+    kb_candidate: bool = False
+    recipe_signature: str = ""
+    recipe_text: str = ""
+
     # ---- planner output ----
     plan: str | None = None
 
@@ -150,6 +205,10 @@ class TaskRecord:
             "plan_mode": self.plan_mode,
             "playbook_ids": list(self.playbook_ids),
             "playbook_hit_count": self.playbook_hit_count,
+            "reuse_recipe": self.reuse_recipe,
+            "explore": self.explore,
+            "kb_candidate": self.kb_candidate,
+            "recipe_signature": self.recipe_signature,
         }
 
 
@@ -165,14 +224,4 @@ def retrieve_playbooks(
     top_n: int = PROVEN_PLAN_TOP_N,
     min_similarity: float = PROVEN_PLAN_MIN_SIMILARITY,
     task: TaskRecord | None = None,
-) -> list[KBHit]:
-    """Mandatory first step of the planning phase.
-
-    Queries the knowledge base for the top-`top_n` highest-`hit_count` entries
-    whose similarity to `intent` is strictly greater than `min_similarity`.
-    When at least one such entry is found the caller must plan with
-    `plan_mode='adapt'` (see `format_proven_plans`); otherwise the planner
-    falls back to `plan_mode='from_scratch'`.
-
-    `kb_hit=true|false` is always logged so retrieval coverage is measurable
-    on every task, hit or miss
+) -> list[
