@@ -134,3 +134,10 @@ Operator knowledge-base group (SQLite/JSON backed):
     python -m src.cli kb ingest [--since 7d] [--task-type X]
         Batch-convert existing task logs into KB records. Every task log
         created inside the `--since` window is walked, each one distilled
+
+`kb` command group (search / stats / promote / prune / export):
+
+    python -m src.cli kb search <query> [--top-k 5]
+        Semantic retrieval over the playbook store. `<query>` is matched
+        against entry bodies, tags, and signatures; `--top-k 5` caps the
+        result set at the five best matches. Each

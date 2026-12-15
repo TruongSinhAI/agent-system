@@ -1,4 +1,3 @@
-```
 # Agent System Prompt — Knowledge Retrieval & Write-Back Rules
 
 ## Retrieval Injection (run before every task)
@@ -22,7 +21,36 @@
      Do not inject a solution block in this case; proceed with the task from scratch.
    - **If 0.4 <= top score < 0.7:** no injection and no gap log; proceed normally.
 
+## Mandatory Pre-Execution Retrieval (top-3 scan)
+
+3. Every task must retrieve the **top-3** most similar knowledge base entries (not just the top-1) before any planning, reasoning, or tool use. Evaluate each candidate on both similarity score and recorded prior successes.
+   - **If any candidate has similarity >= 0.90 AND >= 3 prior successes:** reuse that entry's cached tool sequence and parameter template verbatim, **skipping the planning phase entirely**, and log `cache_hit=true` for the task:
+
+     ```
+     {"task": "<task_description>", "cache_hit": true, "entry_id": "<entry_id>", "similarity": <similarity>, "prior_successes": <n>, "ts": "<ISO-8601 UTC>"}
+     ```
+
+     The cached sequence may still be overridden by an explicit instruction in the task; otherwise it must not be reordered, re-parameterized, or re-planned.
+   - **If a candidate has similarity in the 0.60–0.90 range:** inject that entry into the planner prompt as a **soft hint** — advisory context only, clearly marked as non-authoritative, and the planner remains free to deviate:
+
+     ```
+     SOFT HINT (similarity: <similarity>, prior_successes: <n>)
+     <stored_solution>
+     ---
+     ```
+
+   - These rules are evaluated per candidate; if a >= 0.90 / >= 3-success match exists, cache reuse takes precedence over soft-hint injection for the same task.
+
+## Fallback: Empty Retrieval
+
+4. If `kb_search` returns no results (empty result set, or all candidates below the injection threshold), tag the task `novel=true` so it is prioritized for ingestion into the knowledge base:
+
+   ```
+   {"task": "<task_description>", "novel": true, "ts": "<ISO-8601 UTC>"}
+   ```
+
+   A `novel=true` task must still complete normally; the tag governs ingestion priority, not execution.
+
 ## Write-Back on Retry
 
-3. Any task with `retry_count > 0` must write its resolution to the knowledge base via `kb_write` even if it ultimately succeeds. The written record must include the final resolution, the task description, and the final `retry_count`. This rule applies regardless of outcome and is not waived by success.
-```
+5. Any task with `retry_count > 0` must write its resolution to the knowledge base via `kb_write` even if it ultimately succeeds. The written record must include the final resolution, the task description, and the final `retry_count`. This rule applies regardless of outcome and is not waived by success.

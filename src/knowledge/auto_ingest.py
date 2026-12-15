@@ -98,3 +98,66 @@ knowledge base is never empty at query time: those runs are distilled in
 chronological order and written as the initial 20 entries (the 20 most
 frequently repeated task signatures, each carrying its true `seen_count`).
 Later runs append only genuinely new signatures.
+
+Post-task ingestion pipeline
+----------------------------
+A tenth path ingests knowledge automatically after *every* completed task,
+without waiting for a trigger signal or a distillation window. It is
+registered on the same completion path as `capture_candidate` but is
+unconditional:
+
+    orchestrator.register_hook("on_task_complete", ingest_task_record)
+
+For each finished task it extracts six fields — `task_intent`, `tool_calls`,
+`parameters`, `duration`, `output_hash`, `retry_count` — normalizes them, and
+writes one structured record to `knowledge/entries.jsonl`:
+
+    {
+      "id":              "<uuid4>",
+      "ts":              "<iso8601 utc>",
+      "task_type":       "<task_type>",
+      "intent_embedding": [<float>, ...],   # fixed-dim embedding of task_intent
+      "tool_sequence":   ["<tool>", "<tool>", ...],
+      "params_template": "<parameters with values masked as {name}>",
+      "outcome":         "success" | "failure" | "partial",
+      "latency_ms":      int,
+      "tokens":          int,
+      "tags":            ["<tag>", ...]
+    }
+
+Writes are gated by a novelty check: the record's `intent_embedding` is
+compared against the embeddings of existing entries, and it is stored only if
+the maximum cosine similarity is below 0.85. Entries at or above that
+threshold are treated as duplicates of an existing pattern and are dropped
+rather than appended:
+
+    best = max(cosine(rec["intent_embedding"], e["intent_embedding"])
+               for e in index)
+    if best < 0.85:
+        buffer.append(rec)      # novel pattern
+    else:
+        drop(rec)               # duplicate of an existing entry
+
+Records are not written one at a time; they accumulate in an in-memory buffer
+and are batch-flushed to `knowledge/entries.jsonl` (and to the SQLite index)
+when either 50 records have buffered or 5 minutes have elapsed since the last
+flush, whichever comes first:
+
+    if len(buffer) >= 50 or elapsed() >= 300:
+        flush(buffer)           # append batch, rebuild index, clear buffer
+
+A flush is also forced on shutdown so no buffered record is lost.
+
+Seeding the empty store
+-----------------------
+Because `knowledge/entries.jsonl` starts empty, the first live runs would
+otherwise have no embeddings to compare against and would store every record
+as novel. `kb ingest --backfill` seeds the store by replaying the last 7 days
+of task logs through the same extraction, novelty gate, and batch-flush path:
+
+    kb ingest --backfill            # replay the last 7 days of task logs
+
+Backfill walks the logs in chronological order so that later duplicates are
+correctly suppressed by earlier entries, honours the same 50-record / 5-minute
+flush cadence, and reports the number of records replayed, stored, and dropped
+as duplicates.

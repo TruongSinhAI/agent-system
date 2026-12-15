@@ -65,14 +65,38 @@ Silent-failure detector (added): a task counted as `success` is flagged when it
 Silent failures are recorded on the daily quality record and reported
 separately from the composite score.
 
+Quality-metrics layer (added): a further layer that goes beyond binary
+success/failure records, per task execution:
+  * latency_ms          -- wall-clock duration of the task
+  * token_cost          -- tokens consumed (prompt + completion), in USD where
+                           a per-model price table is available
+  * retry_count         -- attempts before the task settled
+  * human_edit_distance -- normalized diff between the first draft and the final
+                           accepted output (0.0 = accepted verbatim, 1.0 = fully
+                           rewritten by a human)
+  * self_critique       -- 1-5 score from a cheap evaluator model (5 = no
+                           defects found, 1 = materially defective output)
+These records are appended to `metrics/daily.jsonl` (append-only, one JSON
+object per line) and are exposed by `metrics report --window 7d` plus three
+dashboard widgets:
+  1. latency p50 / p95 trend            -- per task_type, over the window
+  2. cost-per-task trend by task_type   -- token_cost averaged per task_type
+  3. "silent regression" alert          -- fires when retry_count or
+                                           human_edit_distance rises even while
+                                           the success rate stays at 100%
+
 Metrics are appended to `data/metrics.jsonl` (one JSON object per line,
 append-only; later amendments for the same run_id are folded in at read time).
 
 CLI:
     python task_runner_metrics.py report quality [--days 7] [--json]
     python task_runner_metrics.py report quality --window 7d [--json]
+    python task_runner_metrics.py metrics report --window 7d [--json]
     python task_runner_metrics.py digest --last 7d [--json]
     python task_runner_metrics.py widget success-vs-clean-success [--json]
+    python task_runner_metrics.py widget latency-trend [--window 7d] [--json]
+    python task_runner_metrics.py widget cost-per-task [--window 7d] [--json]
+    python task_runner_metrics.py widget silent-regression [--window 7d] [--json]
     python task_runner_metrics.py quality baseline [--days 7] [--json]
     python task_runner_metrics.py status --quality [--days 7] [--json]
     python task_runner_metrics.py demo            # synthetic run for smoke testing
@@ -80,3 +104,5 @@ CLI:
 Alerts (logged at WARN):
     * p95 duration up >25% week-over-week
     * soft-failure rate >5
+    * silent regression: retry_count or human_edit_distance rising while the
+      success rate remains at 100%
