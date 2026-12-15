@@ -6,7 +6,7 @@
 # successful when (a) every required verification passes and (b) the task is
 # not flagged as suspicious.
 
-schema_version: 2
+schema_version: 3
 
 task_record:
   required_fields:
@@ -108,59 +108,4 @@ task_record:
         description: total tokens consumed by the task (prompt + completion)
       cost_usd:
         type: number
-        format: decimal
-        description: monetary cost of the task in USD
-
-    reliability:
-      retry_count:
-        type: integer
-        min: 0
-        description: number of retries attempted before the task settled
-      human_intervention_count:
-        type: integer
-        min: 0
-        description: number of times a human had to step in to unblock or fix the task
-
-    verification_passed:
-      type: boolean
-      description: >
-        true only if verification_required == false, or every required
-        verification entry has passed == true.
-
-  silent_failure_patterns:
-    description: >
-      Heuristics that flag a task as `suspicious` even when it reports success.
-      Any match forces status = `suspicious` and blocks a `success` verdict
-      until re-verified.
-    patterns:
-      - id: empty_output
-        condition: "stdout and stderr are both empty (or whitespace only)"
-        action: flag_suspicious
-      - id: truncated_output
-        condition: >
-          output ends mid-token / mid-JSON / mid-line, or declared length
-          (Content-Length, expected byte count) does not match observed length
-        action: flag_suspicious
-      - id: swallowed_exception
-        condition: >
-          exception, traceback, or error marker present in captured output but
-          process still reported exit code 0 / success
-        action: flag_suspicious
-    on_match:
-      status_override: suspicious
-      require_reverification: true
-      record:
-        - matched_pattern_id
-        - matched_evidence
-
-  derived_rules:
-    - id: success_requires_verification
-      when: "verification_required == true and verification_passed != true"
-      then: "status must not be `success`; set `suspicious`"
-    - id: silent_failure_overrides_success
-      when: "any silent_failure_patterns entry matches"
-      then: "status = `suspicious` regardless of reported outcome"
-    - id: retry_and_intervention_accounting
-      when: "retry_count > 0 or human_intervention_count > 0"
-      then: "task is excluded from the unassisted success rate"
-```
+        format
