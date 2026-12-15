@@ -14,6 +14,8 @@ No task may be reported as `success` on the basis of an intention, an emitted to
 
 **Rationale (perfect-score gap):** A 100% success rate is a **warning signal, not a clean bill of health**. This specification treats a sustained zero-failure record as evidence about the *detector*, not about the *system*. Accordingly, every task must emit an explicit **expected-output assertion** before it may be marked `success` (Section 3.7), every task record must declare the depth at which it was verified (`verify_depth`, Section 5.1), and any 7-day window with 0 failures at >50 tasks/day is flagged `unverified_success_suspected` and audited via a shadow run (Section 7).
 
+**Deprecated rule:** The implicit rule *"task completed without exception = success"* is **removed**. The absence of an exception is not evidence of completion; it is only evidence that nothing raised. Success is now defined exclusively by the tiered gates in Section 2.1.
+
 ---
 
 ## 2. Verification gate
@@ -24,5 +26,25 @@ Execution order for every task:
 2. Select the task category (Section 3).
 3. Emit or confirm the **expected-output assertion** for that category (Section 3.7). A task with no declared assertion may not proceed to step 4 as `success`.
 4. Evaluate **all** criteria in `success_criteria` for that category.
-5. Record `verify_depth` (Section 5.1) — the highest assertion tier actually evaluated.
-6. Assign `status` and `
+5. Evaluate each tier listed in `success_requires` (Section 2.1) in ascending order, stopping at the first tier that fails.
+6. Record `verify_depth` (Section 5.1) — the highest assertion tier actually evaluated.
+7. Assign `status`:
+   - `success` — every tier in `success_requires` was evaluated and passed.
+   - `failed` — a required tier was evaluated and returned an explicit negative result (missing/invalid artifact, non-zero exit, judge score < 7).
+   - `unverified` — no required tier could be evaluated, the assertion was absent, or the verifier itself was unavailable or returned an unparseable result. Per `on_unverified: mark_as_unverified`, such tasks are recorded as `unverified` and are **never** silently counted as successes.
+
+---
+
+## 2.1 Verification tiers
+
+| Tier | Key | Pass condition |
+|---|---|---|
+| 1 | `required_output_artifact` | The task produced the declared artifact at the declared path/identifier, and that artifact validates against the declared schema (required fields present, types correct, content non-empty where the schema requires it). A task that reports success but produces no artifact fails this tier. |
+| 2 | `automated_check` | The declared command or schema test runs and exits `0`. Any non-zero exit code is a failure. Timeout, crash, or inability to run the check is `unverified`, not `success`. |
+| 3 | `judge_score` | An LLM judge scores the output against the declared rubric and returns `>= 7`/10. Scores below 7 are a failure. Judge non-response, refusal, or an unparseable score is `unverified`, not `success`. |
+
+Rules:
+
+- Tiers are evaluated in ascending order; the first failure terminates evaluation and yields `failed`.
+- A tier that cannot be evaluated is never treated as a pass. It yields `unverified` for the task unless a later required tier independently passes and the missing tier is recorded in `verify_depth` as skipped.
+- `verify_depth` records the highest tier actually evaluated, so a `success` at
