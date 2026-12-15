@@ -224,9 +224,3 @@ post_task_verification:
     record_fields:
       - task_id
       - task_type
-      - exit_code
-      - reported_status
-      - failed_checks
-      - mode
-      - timestamp
-```

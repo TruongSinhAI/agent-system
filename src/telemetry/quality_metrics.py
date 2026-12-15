@@ -1,4 +1,3 @@
-```python
 #!/usr/bin/env python3
 """Task runner instrumentation: per-task quality/latency metrics + `report quality`.
 
@@ -49,11 +48,29 @@ per line) and rendered as a 7-day sparkline table plus a "regression watch"
 section that flags any task_type whose p95 latency or warning rate rose >25%
 week-over-week.
 
+Quality scoring layer (added): the binary success flag is supplemented by a
+weighted 0..1 score computed per task from five non-binary dimensions:
+  * latency      -- duration_ms vs the task_type p95 baseline
+  * cost         -- tokens_used vs the per-task token budget
+  * retries      -- retry_count (each retry costs a fixed fraction)
+  * tool_calls   -- tool_call_count vs the expected tool-call budget
+  * output_length-- deviation of the output length from the task_type median
+The composite score is appended to `metrics/quality_daily.jsonl` (append-only,
+one JSON object per line) and surfaced by `report quality --window 7d`.
+
+Silent-failure detector (added): a task counted as `success` is flagged when it
+  * made 0 tool calls,
+  * produced empty / whitespace-only output, or
+  * produced output matching a known boilerplate template.
+Silent failures are recorded on the daily quality record and reported
+separately from the composite score.
+
 Metrics are appended to `data/metrics.jsonl` (one JSON object per line,
 append-only; later amendments for the same run_id are folded in at read time).
 
 CLI:
     python task_runner_metrics.py report quality [--days 7] [--json]
+    python task_runner_metrics.py report quality --window 7d [--json]
     python task_runner_metrics.py digest --last 7d [--json]
     python task_runner_metrics.py widget success-vs-clean-success [--json]
     python task_runner_metrics.py quality baseline [--days 7] [--json]
@@ -62,49 +79,4 @@ CLI:
 
 Alerts (logged at WARN):
     * p95 duration up >25% week-over-week
-    * soft-failure rate >5%
-    * silent-failure (near-miss) rate >10% of "successful" tasks
-    * task degraded vs its 7-day task_type baseline (>=2x latency or cost)
-    * task_type p95 latency or warning rate up >25% week-over-week (regression watch)
-"""
-
-from __future__ import annotations
-
-import argparse
-import contextlib
-import contextvars
-import hashlib
-import json
-import logging
-import math
-import os
-import random
-import sys
-import time
-import uuid
-from dataclasses import dataclass, field, asdict
-from datetime import datetime, date, timedelta, timezone
-from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Sequence
-
-LOG = logging.getLogger("task_runner.metrics")
-
-# --------------------------------------------------------------------------- #
-# Configuration
-# --------------------------------------------------------------------------- #
-
-DEFAULT_METRICS_PATH = Path(os.environ.get("TASK_METRICS_PATH", "data/metrics.jsonl"))
-TREND_WINDOW_DAYS = 7
-COMPARISON_WINDOW_DAYS = 7
-P95_WOW_REGRESSION_PCT = 25.0
-SOFT_FAILURE_RATE_THRESHOLD = 0.05
-SILENT_FAILURE_RATE_THRESHOLD = 0.10
-REINVOCATION_WINDOW_S = 120
-
-# --------------------------------------------------------------------------- #
-# Quality dashboard configuration (non-binary signals)
-# --------------------------------------------------------------------------- #
-
-QUALITY_PATH = Path(os.environ.get("TASK_QUALITY_PATH", "data/metrics/quality.jsonl"))
-QUALITY_WINDOW_DAYS = 7
-QUALITY_REGRESSION_PCT = 25.0
+    * soft-failure rate >5
