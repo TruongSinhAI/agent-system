@@ -5,40 +5,40 @@ completed task.  It is intentionally dependency-free (stdlib only): embeddings
 fall back to a hashed bag-of-words vector when no external embedder is supplied,
 and the journal is a plain append-only JSONL file.
 
+Post-task extraction
+--------------------
+After *every* completed task -- successes included -- a lightweight summarizer
+runs and writes exactly one structured record::
+
+    {
+      "task_signature":    "<normalized intent hash>",
+      "plan_used":         "read_then_edit",
+      "tool_calls":        ["read", "edit", "pytest"],
+      "duration_ms":       1234,
+      "outcome":           "success" | "failure" | "partial" | "unknown",
+      "reusable_insight":  "edit+pytest succeeded for 'normalize config keys'",
+      # bookkeeping
+      "use_count":         1,
+      "first_seen_at":     1712345678.901234,
+      "last_used_at":      1712345678.901234,
+      "timestamp":         1712345678.901234
+    }
+
+Deduplication
+-------------
+Records are embedded and compared against existing entries.  Anything at or
+above ``DEDUP_THRESHOLD`` (0.92) cosine similarity is treated as the *same*
+pattern: the store increments ``use_count`` and refreshes ``last_used_at``
+instead of appending a duplicate.  Sub-threshold records are appended as new
+entries.
+
 Components
 ----------
-``AutoWriteHook``
-    Post-processor appended to the task lifecycle.  After every completed task
-    it appends exactly one structured record to the knowledge base::
-
-        {
-          "task_signature": "<normalized intent hash>",
-          "tool_sequence":  ["read", "edit", "pytest", ...],
-          "params":         {...},
-          "duration_ms":    1234,
-          "token_cost":     5678,
-          "retry_count":    1,
-          "outcome":        "success" | "failure" | "partial" | "unknown",
-          "timestamp":      1712345678.901234
-        }
-
-    The hook never raises into the lifecycle: serialization/extraction errors are
-    swallowed (and counted) so a broken capture can never fail a task.
-
-``TaskKnowledgeStore``
-    JSONL backend rooted at ``data/kb/tasks.jsonl`` (one JSON object per line,
-    append-only) with a ``task_signature`` index.  The index is kept in SQLite
-    (``data/kb/tasks.sqlite3``, table ``tasks`` + ``idx_tasks_signature``) when
-    ``sqlite3``/filesystem permissions allow, otherwise it degrades to an
-    in-memory dict rebuilt by scanning the JSONL log.  Use ``by_signature()``
-    for O(1) lookup of every historical run of one intent, ``stats()`` for the
-    daily outcome roll-up, and ``reindex()`` to rebuild from disk.
-
-``install_auto_write(runner, ...)``
-    Wires the hook into a task runner's post-processor chain so that *all*
-    outcomes (successes included, not just failures) are persisted rather than
-    discarded.
-
-``KnowledgeStore`` / ``AutoIngest`` / ``dedup``
-    Semantic layer: cosine similarity over hashed bag-of-words embeddings,
-    nearest
+``KnowledgeStore``
+    Semantic layer rooted at ``data/kb/knowledge.jsonl`` (append-only JSONL)
+    with an embedding index.  ``KnowledgeStore.record(task_result)`` is the
+    single write entry point: it summarizes, dedups, and persists.  The index is
+    mirrored into SQLite (``data/kb/knowledge.sqlite3``, table ``knowledge`` +
+    ``idx_knowledge_signature``) when ``sqlite3``/filesystem permissions allow,
+    otherwise it degrades to an in-memory dict rebuilt by scanning the JSONL
+    log.  Use ``by_signature()``, ``similar()``, ``stats

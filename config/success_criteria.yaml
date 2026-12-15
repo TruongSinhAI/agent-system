@@ -1,184 +1,35 @@
-# Task Outcome Rubric v4 — machine-checkable, graded contract per task type
+# Task Outcome Rubric v4.1 — machine-checkable, graded contract per task type
 # File: rubric/verification_rubric.yaml
 #
-# Replaces three prior implicit/flat success definitions:
-#   1. "no exception raised"                        (deprecated in v2)
+# Replaces four prior implicit/flat success definitions:
+#   1. "no exception raised"                        (deprecated in v2 — and again as the *reported* success rate in v4.1)
 #   2. "exit code == 0"                             (deprecated in v3 — the binary rule)
 #   3. "three-state verdict PASS | FAIL | UNVERIFIED" (deprecated in v4 — flat, not per task type)
+#   4. "silent binary pass/fail with no verification evidence" (deprecated in v4.1)
 #
 # Outcome is now a FOUR-STATE, GRADED verdict declared per task type:
 #   SUCCESS | SUCCESS_WITH_WARNINGS | DEGRADED | FAIL
 #
 # Every task type must declare its own contract before it may be executed:
-#   assertions: []  (must be non-empty), max_retries: N, p95_latency_ms: N,
-#   max_tokens: N, non_empty_output: true
+#   assertions: []  (must be non-empty), acceptance_criteria: []  (must be non-empty),
+#   max_retries: N, p95_latency_ms: N, max_tokens: N, non_empty_output: true
 #
-# The executor FAILS CLOSED: a task type with no declared assertions is never
-# executed and never scored. There is no silent pass and no UNVERIFIED limbo.
+# Every executed task must emit all three of:
+#   outcome:             success | partial_success | failed
+#   verification_passed: bool   (automated check of the task's declared acceptance criteria)
+#   confidence:          0.0 .. 1.0
+#
+# The reported success rate is `verification_passed == true`, NOT "no exception raised".
+# `--strict-metrics` surfaces partial successes as their own line in every report.
+#
+# The executor FAILS CLOSED: a task type with no declared assertions or no declared
+# acceptance criteria is never executed and never scored. There is no silent pass,
+# no UNVERIFIED limbo, and no manual override of `verification_passed`.
 
-schema_version: "4.0"
+schema_version: "4.1"
 rubric_id: task_outcome_rubric
 replaces:
-  - "implicit_success: no_exception_raised"     # deprecated, see metrics.aliases
-  - "binary_success: exit_code == 0"            # deprecated, see legacy_exit_code_rule
-  - "flat_verdict: PASS | FAIL | UNVERIFIED"    # deprecated, see outcome_states
-
-# ---------------------------------------------------------------------------
-# 0. Graded verdict contract (replaces the binary pass/fail verdict)
-# ---------------------------------------------------------------------------
-outcome_states:
-
-  SUCCESS:
-    label: "SUCCESS"
-    definition: >
-      The task ran on the primary path, within all declared budgets
-      (p95_latency_ms, max_tokens, max_retries), produced non-empty output, and
-      every declared hard assertion evaluated to `pass`. No near-miss signal
-      fired and no retry or fallback was used.
-    requires:
-      - all_hard_assertions_pass
-      - no_retry_used
-      - no_fallback_path_used
-      - no_near_miss_signal_fired
-      - output_non_empty
-    counts_as_success: true
-    counts_as_clean_success: true
-    slo_numerator: true
-    renders_as: "green"
-
-  SUCCESS_WITH_WARNINGS:
-    label: "SUCCESS_WITH_WARNINGS"
-    definition: >
-      The task passed every declared hard assertion, but triggered at least one
-      near-miss signal: latency at or above the p95 threshold without breaching
-      it, token usage at or above the declared ceiling without breaching it, a
-      retry that eventually succeeded, use of a declared fallback path, or one
-      or more resolved validation warnings. The task is still a success, but it
-      is not a clean success.
-    requires:
-      - all_hard_assertions_pass
-      - output_non_empty
-      - at_least_one_near_miss_signal_fired
-    forbidden:
-      - any_hard_assertion_failed
-      - latency_budget_ms_breached
-      - unresolved_validation_warnings
-    counts_as_success: true
-    counts_as_clean_success: false
-    slo_numerator: true
-    renders_as: "amber"
-
-  DEGRADED:
-    label: "DEGRADED"
-    definition: >
-      The task produced output that a consumer could act on, but did so through
-      a reduced-capability path: a fallback handler, a partial or truncated
-      result, a retry that only succeeded after exhausting the retry budget, or
-      output that satisfied soft assertions only. Degraded output is reported as
-      a success for availability purposes but is explicitly excluded from the
-      clean-success numerator.
-    requires:
-      - output_non_empty
-      - output_actually_consumable
-      - at_least_one_of
-    any_of:
-      - fallback_path_used
-      - partial_result_returned
-      - retry_budget_exhausted_but_output_returned
-      - soft_assertion_only_satisfied
-    counts_as_success: true
-    counts_as_clean_success: false
-    slo_numerator: false
-    renders_as: "orange"
-
-  FAIL:
-    label: "FAIL"
-    definition: >
-      The task did not produce a usable result. Any hard assertion failed, the
-      output was empty when `non_empty_output: true` was declared, a declared
-      budget was breached, or the executor refused to run the task type because
-      its assertion contract was empty.
-    requires:
-      - any_of
-    any_of:
-      - any_hard_assertion_failed
-      - output_empty_when_required
-      - latency_budget_ms_breached
-      - token_budget_breached
-      - retry_budget_exhausted_no_output
-      - no_assertions_declared_fail_closed
-    counts_as_success: false
-    counts_as_clean_success: false
-    slo_numerator: false
-    renders_as: "red"
-
-# ---------------------------------------------------------------------------
-# 1. Success definition — four-gate, diagnostic (replaces the binary flag)
-# ---------------------------------------------------------------------------
-# The legacy `success: bool` field is RETIRED. It is retained for one release
-# as a derived read-only alias so downstream dashboards do not break, and it is
-# computed from the gates below rather than from the exit status alone.
-success_definition:
-  replaces: "success: exit_status == 0"
-  form: four_gate_conjunction
-  is_binary: false
-  diagnostic: true
-  derived_alias:
-    field: success
-    deprecated: true
-    formula: "gate_exit_ok AND gate_schema_valid AND gate_latency_ok AND gate_no_unresolved_warnings"
-    note: >
-      Read-only. Emitted so legacy consumers keep working, but it must not be
-      used for SLO math — use `quality_tier` for that.
-
-  gates:
-    gate_exit_ok:
-      order: 1
-      name: "exit status ok"
-      description: >
-        The process terminated with a declared-ok exit status and the executor
-        did not raise an unhandled exception.
-      evaluator: "exit_status in task_type.exit_status_ok_set AND no_unhandled_exception"
-      on_fail: "quality_tier = failed"
-      alone_is_not_success: true
-
-    gate_schema_valid:
-      order: 2
-      name: "output schema / validator passes"
-      description: >
-        The emitted payload validates against the task type's declared output
-        schema and passes its registered validator.
-      evaluator: "validator(task_type.output_schema, output).valid == true"
-      on_fail: "quality_tier = failed"
-      requires:
-        - task_type.output_schema is declared
-      if_schema_missing: "fail_closed — task type is never executed (see 0. fail-closed rule)"
-
-    gate_latency_ok:
-      order: 3
-      name: "completed within latency_budget_ms"
-      description: >
-        Wall-clock task duration is at or below `latency_budget_ms`. The budget
-        is declared per task type and defaults to 2x the measured p50 for that
-        task type.
-      evaluator: "duration_ms <= latency_budget_ms"
-      on_fail: "quality_tier = degraded"
-      breach_action: "record latency_budget_breach; do not silently clamp or extend"
-      budget:
-        field: latency_budget_ms
-        scope: per_task_type
-        default_formula: "2 * p50_latency_ms(task_type)"
-        default_window_days: 14
-        minimum_samples: 200
-        if_insufficient_samples: "fall back to task_type.latency_budget_ms if declared, else 2 * p95_latency_ms, and flag the default as provisional"
-        recalculation: "recomputed nightly; changes are versioned, not applied silently mid-day"
-
-    gate_no_unresolved_warnings:
-      order: 4
-      name: "zero unresolved validation warnings"
-      description: >
-        Every validation warning raised during the run was either resolved
-        within the run or explicitly acknowledged with a reason code. Any
-        warning left unresolved blocks a clean success.
-      evaluator: "count(warnings where resolved == false) == 0"
-      on_fail: "
+  - "implicit_success: no_exception_raised"       # deprecated, see metrics.aliases and reported_success_rate
+  - "binary_success: exit_code == 0"              # deprecated, see legacy_exit_code_rule
+  - "flat_verdict: PASS | FAIL | UNVERIFIED"      # deprecated, see outcome_states
+  -
