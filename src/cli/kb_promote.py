@@ -5,56 +5,37 @@ Adds the `kb` command group to the agent CLI:
     agent kb list [--type procedure|fact|constraint] [--sort hit_count]
     agent kb search "query" [--top-k 5]
     agent kb promote <task_id>
+    agent kb promote --min-hits 3 --sort frequency|score --limit 25
     agent kb retire <entry_id> --reason <text>
     agent kb stats
 
 `list` enumerates knowledge entries with optional type filtering and
 sorting.  `search` performs embedding-based retrieval and prints matching
-entry ids with their confidence scores.  `promote` manually distils a single
-successful trace into a procedure entry, prompting for a parameterized
-template and a short rule statement.  `retire` soft-deletes an entry while
-preserving audit history.  `stats` reports entry count, coverage (percent of
-today's task classes with a matching entry), and stale entries (>30 days
-unhit).
+entry ids with their confidence scores.  `promote <task_id>` manually
+distils a single successful trace into a procedure entry, prompting for a
+parameterized template and a short rule statement.  `retire` soft-deletes an
+entry while preserving audit history.  `stats` reports entry count, coverage
+(percent of the last 7 days of tasks that hit a playbook), stale entries
+(>30 days unhit), and the top-10 signatures by hit count.
 
-`kb search` is also wired into the agent's task-start hook: the top-3
-matching procedures are injected into the system prompt as 'prior art' and
-their hit_count is incremented on use.
-"""
+`kb promote` has a second, batch form: with `--min-hits` it scans the
+knowledge base for high-hit-count signatures and promotes them into a
+curated `knowledge/playbooks/*.md` set of always-loaded instructions.  Each
+playbook is rendered from the aggregated `plan_steps` of every entry sharing
+a signature; conflicting steps are diffed and flagged for human review rather
+than silently merged.
 
-from __future__ import annotations
+    agent kb promote --min-hits 3 --sort frequency|score --limit 25
+    agent kb promote --min-hits 5 --diff --dry-run
+    agent kb promote --min-hits 3 --archive <entry_id> [--archive ...]
+    agent kb promote --min-hits 3 --emit-prompt-block
 
-import argparse
-import hashlib
-import json
-import math
-import shutil
-import sys
-from collections import Counter, defaultdict
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+Supporting flags for the batch form:
 
-# --------------------------------------------------------------------------- #
-# Paths
-# --------------------------------------------------------------------------- #
-
-DATA_ROOT = Path("data")
-KB_DIR = DATA_ROOT / "knowledge"
-TRACES_PATH = KB_DIR / "success_traces.jsonl"
-ENTRIES_DIR = KB_DIR / "entries"
-ARCHIVE_DIR = KB_DIR / "archive"
-PROMOTE_INDEX = KB_DIR / "promotions.jsonl"
-AUDIT_LOG = KB_DIR / "audit_log.jsonl"
-
-DEFAULT_MIN_COUNT = 5
-DEFAULT_MIN_SUCCESS = 0.95
-AUDIT_STALE_DAYS = 30
-PRUNE_STALE_DAYS = 60
-STALE_UNHIT_DAYS = 30
-PRIOR_ART_TOP_K = 3
-
-FRONTMATTER_DELIM = "---"
-
-ENTRY_TYPES = ("procedure", "fact", "
+    --dry-run            render playbooks to stdout; write nothing
+    --diff               show a unified diff against the existing playbook
+                         and list conflicting plan steps for review
+    --archive <id>       soft-archive the named source entries after a
+                         successful promotion (repeatable)
+    --emit-prompt-block  print the playbook in the exact system-prompt
+                         injection format used by the task-start hook
