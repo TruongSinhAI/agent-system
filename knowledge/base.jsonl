@@ -84,8 +84,4 @@ The empty base is now bootstrapped by an auto-capture pipeline: after every comp
 `{task_id, timestamp, task_type, prompt_hash, tools_invoked, duration_ms, tokens_used, outcome, extracted_pattern}` is
 appended to `knowledge/base.jsonl`, a `kb capture --task <id>` hook is invoked from the task-completion handler to write
 that record, and a dedup step hashes (`task_type` + normalized prompt) so repeat occurrences are merged into a single
-entry with an incrementing `seen_count` field instead of writing duplicates.
-
-The empty base is now bootstrapped by an automatic
-
-Bootstrap the empty knowledge base with a typed schema and an auto-ingest pipeline. Each entry: {"id", "ts", "task_type", "trigger" (success|near_miss|failure|user_correction), "query", "resolution", "tags", "confidence", "hit_count"}. Seed it with the first 200 completed tasks from today's 1263 runs, clustering them by task_type so recurring patterns become retrievable. Add a dedupe step (embedding cosine similarity > 0.92 merges into existing entry and increments hit_count) so the KB stays compact rather than noisy.
+entry

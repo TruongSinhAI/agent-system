@@ -37,6 +37,8 @@ failed_assertions: [ <assertion_id>, ... ]
 
 `soft_fail` tasks are excluded from both headline rates in Section 2.10.3, are reported as their own line in the daily summary, and are re-run or escalated after three `soft_fail` occurrences for the same task type.
 
+A task that passes execution but fails the **post-execution verification stage** (Section 2.10.7) is also recorded `soft_fail`, distinguished by `gate_stage: post_execution` and counted under its own metric. The three-occurrence escalation for a `task_type` applies to both sources, and the escalation action is the review entry defined in Section 2.10.7.
+
 ### 2.10.3 Daily summary: `hard_success_rate` and `strict_success_rate`
 
 The daily summary reports **two** rates, and neither may be reported alone:
@@ -101,4 +103,4 @@ post_condition:
     never: success
 ```
 
-**Threshold rule.** Any `task_type` whose `unverified` count exceeds **20% of its completions** in a rolling **24h window** is flagged. The flag is raised per `task_type`, not globally, and is reported in the daily summary as `unverified_threshold_breach` with the task type, its `unverified` count, its completion count, and the observed percentage. A flagged task type keeps running, but its outputs remain excluded from KB auto-capture and from `strict_success_rate` numerator credit until the 24h-window ratio falls back to 20% or below.
+**Threshold rule.** Any `task_type` whose
