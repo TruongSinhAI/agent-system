@@ -21,6 +21,14 @@ stream, and rolled up daily as `soft_failure_rate` alongside per-task_type
 p50/p95 latency so the digest can show "99.4% success, but 11% of those were
 soft."
 
+The **near-miss** group that follows is the last mile of that same argument: a
+task can be a clean success by the counters and still have needed help to get
+there. Any task that emits a retry, a fallback tool, a timeout extension, an
+empty-result-then-requery, or a schema-validation warning is logged as
+`status=success, near_miss=true, near_miss_reason=<enum>` and counted
+separately from clean successes, so the digest can report clean successes and
+near-miss successes as distinct lines rather than one merged total.
+
 ```yaml
 # ops/alerting-rules/data-absence.yaml
 #
@@ -36,3 +44,108 @@ soft."
 #   pipeline_tokens_total{task_type}                  counter, monotonic
 #   validation_steps_total{task_type}                 counter, monotonic
 #   retrieval_requests_total{outcome}                 counter; outcome
+#                                                     in {hit, miss, empty}
+#   pipeline_near_misses_total{task_type, reason}     counter, monotonic;
+#                                                     reason in
+#                                                     {retry, fallback_tool,
+#                                                      timeout_extension,
+#                                                      empty_then_requery,
+#                                                      schema_validation_warning}
+#   pipeline_clean_successes_total{task_type}         counter, monotonic;
+#                                                     successes_total minus
+#                                                     near_misses_total
+#   task_latency_p95_seconds{task_type}               gauge, 24h rolling
+#   task_latency_p95_baseline_seconds{task_type}      gauge, trailing 7-day
+#                                                     baseline, recomputed daily
+
+# ---------------------------------------------------------------------------
+# Near-miss capture rule
+# ---------------------------------------------------------------------------
+#
+# A task is recorded as a near miss when it reaches status=success only after
+# one or more of the following recovery events. Each event is appended to
+# near_miss_reasons on the task record; the first (chronologically) is
+# promoted to near_miss_reason for the counter label so that reason cardinality
+# stays bounded to the enum above.
+#
+#   retry                     — any tool or model call re-issued after failure
+#   fallback_tool             — a different tool substituted for the planned one
+#   timeout_extension         — the per-step deadline was extended mid-task
+#   empty_then_requery        — an empty result set was followed by a re-query
+#   schema_validation_warning — output parsed, but a schema warning was raised
+#
+# Near misses are NOT failures: they increment pipeline_successes_total like
+# any other success. They are counted separately via
+# pipeline_near_misses_total so that clean successes remain a distinct,
+# non-overlapping series.
+
+near_miss_capture:
+  emit:
+    status: success
+    near_miss: true
+    near_miss_reason: <enum>        # retry | fallback_tool |
+                                    # timeout_extension |
+                                    # empty_then_requery |
+                                    # schema_validation_warning
+    near_miss_reasons: [<enum>, …]  # full ordered list, task record only
+  counters:
+    pipeline_successes_total{task_type}: +1
+    pipeline_near_misses_total{task_type, reason}: +1   # per distinct reason
+    pipeline_clean_successes_total{task_type}: +0       # only when no reason
+  derived:
+    near_miss_rate: >
+      sum(rate(pipeline_near_misses_total[24h])) by (task_type)
+      /
+      sum(rate(pipeline_successes_total[24h])) by (task_type)
+  log_stream: near_miss
+  digest_line: "near-miss rate {near_miss_rate} ({near_misses}/{successes})"
+
+# ---------------------------------------------------------------------------
+# Near-miss alert thresholds
+# ---------------------------------------------------------------------------
+
+alerts:
+  - name: NearMissRateHigh
+    severity: warning
+    surface: daily_ops_digest
+    condition: near_miss_rate > 0.10
+    window: rolling_24h
+    group_by: task_type
+    for: 30m
+    annotations:
+      summary: "near-miss rate {{ $value | humanizePercentage }} for {{ $labels.task_type }}"
+      detail: >
+        More than 10% of successes for this task_type required a retry, a
+        fallback tool, a timeout extension, an empty-result-then-requery, or a
+        schema-validation warning. Success is real but no longer cheap.
+      diagnostic: "ops digest → near_miss stream, filter task_type={{ $labels.task_type }}, group by near_miss_reason"
+
+  - name: TaskLatencyP95Regressed
+    severity: warning
+    surface: daily_ops_digest
+    condition: >
+      task_latency_p95_seconds / task_latency_p95_baseline_seconds > 1.40
+    window: rolling_24h
+    baseline: trailing_7d
+    group_by: task_type
+    for: 30m
+    annotations:
+      summary: "p95 latency {{ $value }}s is >40% above 7-day baseline for {{ $labels.task_type }}"
+      detail: >
+        A single task_type's p95 latency has risen more than 40% against its
+        own trailing 7-day baseline. Usually precedes timeout_extension and
+        retry near misses before any failure counter moves.
+      diagnostic: "ops digest → latency panel, task_type={{ $labels.task_type }}, compare p50/p95 vs baseline"
+
+  - name: NearMissRateHighAndLatencyRegressed
+    severity: critical
+    surface: daily_ops_digest
+    condition: NearMissRateHigh and TaskLatencyP95Regressed
+    group_by: task_type
+    annotations:
+      summary: "{{ $labels.task_type }} is slowing down and leaning on recovery paths"
+      detail: >
+        Both thresholds are firing for the same task_type: latency is above
+        baseline and more than 10% of successes needed recovery. Treat as the
+        earliest reliable signal that this task_type is heading toward silence.
+      diagnostic: "ops digest → near_miss stream + latency panel for {{ $labels.task_type }}"

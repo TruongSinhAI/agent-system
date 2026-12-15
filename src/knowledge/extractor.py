@@ -84,6 +84,44 @@ executed**; the backfill walks the existing task log in chronological order
 and feeds it through the same consolidation path, so historical clusters are
 indistinguishable from newly captured ones.
 
+Success-pattern extractor
+-------------------------
+
+On top of the nightly consolidation, ``SuccessPatternExtractor`` runs at
+**end-of-day** and additionally **after every N = 50 completed tasks**, so a
+busy day does not have to wait for the 02:00 job to learn from its own traces.
+
+It groups successful task traces by the triple
+``(task_type, tool_sequence, arg_signature)`` — the classifier label, the
+ordered tool-call trace, and the masked argument shape — and keeps only
+clusters with **>= 3 occurrences and 100% success**.  Each surviving cluster is
+written as a knowledge entry::
+
+    {
+      "pattern_id": "sp_9f31c7",
+      "task_type": "db.migrate",
+      "canonical_steps": ["fs.read", "sql.exec", "fs.write"],
+      "avg_latency_ms": 12940,
+      "occurrence_count": 17,
+      "first_seen": "2024-06-01T09:14:22Z",
+      "last_seen": "2024-06-09T17:41:03Z",
+      "confidence": 1.0
+    }
+
+Deduplication is by **hash of ``canonical_steps``**, not by task id or by
+volume: a pattern seen a hundred times produces one entry whose
+``occurrence_count`` climbs, so the KB grows with **distinct patterns, not raw
+volume**.  Re-running the extractor over the same traces is therefore
+idempotent.
+
+The public surface is::
+
+    extract(traces) -> list[KnowledgeEntry]
+
+and it is wired into the task-completion hook in ``src/core/executor.py``,
+which feeds the finished trace to the extractor and flushes on the 50-task
+counter or at end-of-day.
+
 CLI::
 
     kb add <key> <pattern>        # write an entry by hand

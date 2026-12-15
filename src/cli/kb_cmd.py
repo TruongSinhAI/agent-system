@@ -147,3 +147,17 @@ argparse/click entrypoint alongside the existing commands::
 
 ``kb seed`` backfills entries from the last ``30`` days of task logs using the
 new extractor, so a fresh install starts
+
+A ``kb`` CLI subcommand group is added for pattern inspection and promotion::
+
+    kb list [--type T] [--limit N]
+    kb show <pattern_id>
+    kb search <query>
+    kb promote <pattern_id> --to prompts/
+    kb stats
+
+``kb list [--type T] [--limit N]`` enumerates the stored patterns, optionally
+filtered to one ``--type`` and capped at ``--limit`` rows.  ``kb show
+<pattern_id>`` prints a single pattern in full: its task type, occurrence count,
+steps and provenance.  ``kb search <query>`` scores patterns with BM25 over the
+pattern steps plus the ``task
