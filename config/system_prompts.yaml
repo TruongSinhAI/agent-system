@@ -112,3 +112,16 @@ pre_completion_self_check: |
   request was ambiguous, say so explicitly instead of reporting a clean success.
   Also emit a `near_miss` boolean: set `near_miss: true` whenever retries, workarounds, or
   ambiguity resolution occurred; set `near_miss: false` only when none of those occurred.
+
+  REPORTING CONTRACT (MANDATORY ON EVERY COMPLETION REPORT):
+  Every completion report must include:
+  1. verification_command_and_output: the verification command actually run and its real output,
+     quoted verbatim rather than paraphrased or summarized
+  2. confidence: high | medium | low
+  3. untested_or_assumed: an explicit list of anything that was left untested or assumed
+
+  If verification was not run, state "unverified" — do not report success.
+  Never describe a partial result as complete.
+
+  CLOSING SELF-CHECK (MANDATORY, LAST LINE OF EVERY REPORT):
+  "If I have not run or inspected the verification output, I will say so explicitly."

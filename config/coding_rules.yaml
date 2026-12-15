@@ -113,3 +113,79 @@ success_criteria:
     numerator: verified_success_only
     denominator: all_tasks
     excludes_unverified_from_numerator: true
+
+knowledge_capture:
+  enabled: true
+  hook:
+    trigger: on_task_complete
+    failure_only: false
+    fires_on_outcomes:
+      - success
+      - unverified
+      - failure
+    runs_after: outcome_status_assignment
+    non_blocking: true
+  write_if:
+    - task_type_is_recurring
+    - task_type_seen_before
+    - duration > 2x_median_for_type
+    any_condition_sufficient: true
+  entry_schema:
+    required_fields:
+      - task_type
+      - problem_signature
+      - approach
+      - verification_command
+      - outcome
+      - reusable_pattern
+      - tags
+    fields:
+      task_type:
+        type: string
+        required: true
+      problem_signature:
+        type: string
+        required: true
+        role: dedupe_key
+      approach:
+        type: string
+        required: true
+      verification_command:
+        type: string
+        required: true
+      outcome:
+        type: enum
+        required: true
+        allowed_values:
+          - success
+          - unverified
+          - failure
+      reusable_pattern:
+        type: string
+        required: true
+      tags:
+        type: array
+        items: string
+        required: true
+        min_items: 0
+    validation: schema_must_validate_before_write
+    reject_on_invalid: true
+  dedupe:
+    key: problem_signature
+    strategy: replace_existing
+    on_duplicate: update_existing_entry
+    preserve_original_created_at: true
+    refresh_last_seen_at: true
+    increment_occurrence_count: true
+  capacity:
+    scope: per_task_type
+    max_entries: 50
+    approximate: true
+    eviction:
+      strategy: recency_based
+      order_by: last_seen_at
+      evict_oldest_first: true
+      evict_when_over_capacity: true
+  storage:
+    index_by: task_type
+    lookup_by: problem_signature
