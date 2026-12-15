@@ -138,8 +138,3 @@ Task-driven knowledge-base group (registered in the main
 
     python -m src.cli kb ingest [--since 7d] [--dry-run]
         Backfill the knowledge base from the existing task log so the
-        empty KB is seeded immediately rather than waiting for new
-        traffic. `--since 7d` bounds the backfill to tasks recorded in
-        the
-
-Four-verb operator group (SQLite FTS5

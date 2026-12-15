@@ -1,0 +1,114 @@
+# Task Taxonomy, Classification, Routing & Per-Type Metrics
+
+## 1. Task Taxonomy
+
+Every incoming task is assigned exactly one primary type. Types are mutually exclusive; a task that spans several concerns is split into subtasks before execution.
+
+| Type | Description | Success Criteria | Expected Latency Band (p50 / p95) | Default Tool Set |
+|---|---|---|---|---|
+| `research` | Open-ended information gathering, synthesis, citation of sources | ≥3 independent sources; every claim cited; explicit confidence note; no unresolved contradictions | 45s / 180s | `web_search`, `fetch_url`, `note_taker`, `citation_formatter` |
+| `codegen` | Write, refactor, or debug source code | Compiles/parses; unit tests pass; no new lint errors; diff scoped to stated files | 30s / 120s | `repo_read`, `file_write`, `shell_exec`, `test_runner`, `linter` |
+| `summarization` | Compress a given input to a target length/audience | All required sections present; ≤ target length; no facts absent from source; fidelity spot-check passes | 10s / 45s | `doc_reader`, `chunker`, `length_checker` |
+| `data_transform` | Deterministic or semi-deterministic reshaping of structured data | Schema validates; row count reconciles; null/edge cases handled; idempotent on re-run | 15s / 90s | `schema_inspector`, `transform_runner`, `validator`, `diff_reporter` |
+| `communication` | Draft, reply to, or reformat human-facing messages | Tone matches register; requested ask present; ≤ length cap; no unverified claims | 8s / 40s | `style_guide`, `template_store`, `spellcheck` |
+| `planning` | Decompose a goal into ordered, owned, time-boxed steps | Every step has owner + deadline + exit criterion; dependencies ordered; no orphan steps | 20s / 75s | `goal_parser`, `dependency_graph`, `calendar_probe` |
+
+### 1.1 Latency Bands
+- **Fast**: ≤ 45s p50 — `communication`, `summarization`
+- **Standard**: 45s–120s p50 — `codegen`, `data_transform`, `planning`
+- **Slow**: > 120s p50 — `research`
+
+A task that exceeds its p95 band is flagged `latency_breach` and, for `research`, may be downgraded to a partial-answer response with an explicit gap list.
+
+## 2. Classifier Step
+
+The classifier runs **before** any execution, tool allocation, or budget reservation.
+
+```yaml
+classifier:
+  stage: pre_execution
+  model: taxonomy_classifier_v2
+  output:
+    primary_type: enum[research, codegen, summarization, data_transform, communication, planning]
+    confidence: float            # 0..1
+    secondary_types: list[str]   # at most 2
+    split_required: bool
+  fallback:
+    on_low_confidence:          # confidence < 0.60
+      action: route_to_default
+      default_type: communication
+      flag: low_confidence_classification
+    on_ambiguous_multi_type:    # split_required == true
+      action: decompose_into_subtasks
+      each_subtask_classified_independently: true
+  overrides:
+    explicit_user_tag: wins
+    retry_of_same_task: inherits_original_type
+```
+
+Rules:
+1. The classifier never mutates the task payload; it only annotates it.
+2. Classification is cached by task hash so retries do not re-classify.
+3. `low_confidence_classification` tasks are sampled at 100% for human review.
+
+## 3. Routing: Type-Specific Prompt Templates
+
+Routing table maps `primary_type` to template and retry policy.
+
+| Type | Prompt Template | Retry Policy |
+|---|---|---|
+| `research` | `templates/research.v3` — requires source list, confidence, gap section | max 2 retries; retry #1 widens query set; retry #2 relaxes source-count to 2 with gap note |
+| `codegen` | `templates/codegen.v3` — requires file scope, test command, no-pseudo-code rule | max 3 retries; retry #1 feeds compiler/test output; retry #2 reduces scope to single file |
+| `summarization` | `templates/summarize.v2` — requires length cap and audience | max 1 retry; retry re-chunks input at smaller size |
+| `data_transform` | `templates/transform.v2` — requires schema and row-count assertion | max 2 retries; retry #1 re-reads schema; retry #2 falls back to row-by-row mode |
+| `communication` | `templates/communicate.v2` — requires register, ask, length cap | max 1 retry; retry applies style guide only, no content change |
+| `planning` | `templates/plan.v2` — requires owner, deadline, exit criterion per step | max 2 retries; retry #1 resolves dependency cycles; retry #2 drops steps lacking owners |
+
+Retry backoff: exponential, base 2s, jitter ±25%. A retry that changes type is forbidden; it is recorded as a new task.
+
+## 4. Metrics Pipeline (per-type)
+
+Global aggregates are retained for compatibility but are no longer the reporting unit. All dashboards, alerts, and regressions are computed per type.
+
+```yaml
+metrics:
+  dimensions:
+    - task_type
+    - confidence_bucket        # [0,.6) [.6,.8) [.8,1]
+    - retry_count
+    - latency_band
+  measures:
+    success_rate:
+      definition: tasks_meeting_type_success_criteria / tasks_completed
+      evaluated_by: type_specific_judge
+    quality_score:
+      definition: weighted rubric per type (see 4.1)
+      scale: 0..100
+    latency_p50: {window: 1h}
+    latency_p95: {window: 1h}
+    latency_breach_rate: {threshold: 0.05}
+    retry_rate: {by_type: true}
+    classification_confidence_mean: {by_type: true}
+    misclassification_rate: {source: human_review_sample}
+  removals:
+    - global_success_rate      # deprecated, retained 30 days for migration
+    - global_quality_score     # deprecated, retained 30 days for migration
+  alerts:
+    - per_type_success_rate_drop > 5pp over 24h
+    - per_type_quality_drop > 8 points over 24h
+    - per_type_latency_p95 > band
+    - misclassification_rate > 0.08
+```
+
+### 4.1 Quality Rubrics
+- `research`: source_independence 30, citation_coverage 30, contradiction_handling 20, gap_disclosure 20
+- `codegen`: tests_pass 40, lint_clean 20, scope_discipline 20, readability 20
+- `summarization`: fidelity 40, coverage_of_required 30, length_compliance 20, concision 10
+- `data_transform`: schema_valid 35, row_reconciliation 30, edge_case_handling 25, idempotency 10
+- `communication`: ask_present 35, register_match 30, length_compliance 20, claim_verification 15
+- `planning`: exit_criteria_present 30, dependency_order_valid 30, ownership_complete 25, timeboxing 15
+
+### 4.2 Reporting
+- Daily per-type table: `type | n | success_rate | quality | p50 | p95 | retry_rate | breach_rate`
+- Weekly per-type trend with confidence-bucket breakdown
+- Monthly taxonomy review: types with `n < 50` or success rate below 0.60 for two consecutive months are candidates for merge or split
