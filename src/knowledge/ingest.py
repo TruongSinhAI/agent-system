@@ -166,3 +166,6 @@ Nine responsibilities live in this module:
     *not* appended -- instead the existing entry's ``seen_count`` is
     incremented and its ``avg_duration_ms`` / ``avg_tokens`` aggregates are
     updated in place, so near-duplicate
+
+11. **Automatic post-task auto-ingest pipeline (JSONL + TF-IDF retrieval)** --
+    after every *successful

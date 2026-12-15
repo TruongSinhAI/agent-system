@@ -1,111 +1,47 @@
-# Task Verification Gate Specification
+### 2.10.1 Three-stage verification gate
 
-**Status:** Mandatory
-**Scope:** All task execution, all run logs
-**Applies to:** Every task emitted by any agent, planner, or orchestrator
+The single boolean success check (`success: true | false`) is **retired**. Every task now passes a **three-stage gate**, and a task is recorded `success` only if it survives every stage that applies to it. A task that satisfies one stage but not the next is never collapsed into a boolean.
 
----
+**Stage 1 — Output schema / validation check.** The emitted output is validated against the task's declared output schema (required fields, types, ranges, and any format constraints). A schema failure ends the gate immediately: the task is recorded `failed` with `gate_stage: schema` and no later stage is run.
 
-## 1. Purpose
+**Stage 2 — Assertion list from `expected_outcome`.** Each task declares an `expected_outcome` at emit time (Section 2.1). That declaration is compiled into an explicit, individually enumerable **assertion list**, and every assertion is evaluated independently against observed state. Assertions are never merged into a single aggregate verdict; each carries its own `assertion_id`, `expected`, `observed`, and `pass|fail`. A task that passes Stage 1 but misses **one or more** assertions is not a success — it is recorded `soft_fail` (Section 2.10.2).
 
-No task may be reported as `success` on the basis of an intention, an emitted tool call, or a plausible-looking output. Every task must pass a **post-task verification gate** before it is recorded. Tasks that cannot be verified are recorded as `unverified` — never `success`.
-
-**Rationale (negative-control gap):** A period in which 252/252 tasks reported `success` with 0 failures over 7 days is not evidence of health — it is evidence that the success detector has never been exercised. With zero negative examples, the detector's sensitivity is unknown. This specification therefore mandates (a) a machine-checkable completion assertion for every task type, (b) an honest `unverified` state when no assertion exists, (c) **seeded canary tasks** that are known to fail, so the detector is provably capable of reporting failure, and (d) a **scored** rather than binary verification signal (Section 2.2), so that a bare `true` carries a measurable weight instead of being taken at face value.
-
-**Rationale (self-reporting gap):** A task that grades its own output is not verified — it is merely self-certified. This specification therefore mandates (e) an **independent verification gate** in which success is established by a check the executing agent does not author or evaluate (Section 2.3), (f) a mandatory `acceptance_check` declared *before* execution, so the assertion cannot be reverse-fitted to whatever the run happened to produce, and (g) a headline metric of `verified_success_rate` reported alongside the legacy self-reported rate, so that the two can never be confused (Section 2.3.4). Self-asserted success is **removed** from the success path: the executing agent writes `reported_success`, and only the Verifier may write `verified` (Section 2.5).
-
-**Rationale (evidence gap):** A `success` status with nothing behind it is unfalsifiable. This specification therefore mandates (h) `success_evidence_required` (Section 2.2.1): no task may be recorded `success` without at least one retrievable, machine-checkable verification artifact, and completions lacking such an artifact are quarantined into a separate `success_unverified` counter that is excluded from the headline success rate and monitored by a weekly alert.
-
-**Rationale (evidence-coverage gap):** Even when evidence is required, a task type can satisfy the requirement formally while its evidence is thin, uniform, or self-referential. This specification therefore mandates (i) a mandatory `outcome_evidence` field emitted by every task before it may be marked `success` (Section 3.4), and (j) a **weekly evidence-coverage audit** that flags any task type dominating volume with a perfect success record but weak evidence coverage (Section 3.5).
-
-**Rationale (perfect-score gap):** A 100% success rate is a **warning signal, not a clean bill of health**. This specification treats a sustained zero-failure record as evidence about the *detector*, not about the *work*.
-
----
-
-## 2. Success-Verification Contract
-
-Success is a **contract**, not an outcome. A task is `success` if and only if it satisfied a pre-declared, machine-checkable contract **and** the Verifier emitted at least one machine-checkable artifact proving that satisfaction (Section 2.6). A task whose success rests only on the executing agent's own claim is not a success: it is recorded with `success_basis: self_reported` and counted as **unconfirmed** in the success-rate metric (Section 2.7). A task with zero verifier checks can never report success (Section 2.8). Everything else is a distinct, explicitly named status.
-
-### 2.1 Pre-execution: `acceptance_criteria` (mandatory)
-
-Every task must carry an `acceptance_criteria` field, populated **at emit time and before execution begins**. Criteria declared after execution starts, or after any output exists, are invalid.
-
-### 2.6 Mandatory evidence requirement (`success_evidence_required`)
-
-A task may be marked `succeeded` **only if** the Verifier emits at least one **machine-checkable artifact**. Self-description, narrative summaries, and agent-asserted conclusions are not artifacts.
-
-Accepted artifact classes (one or more required):
-
-| # | Artifact class | Emitted by | Example |
-|---|---|---|---|
-
----
-
-## 2.9 `require_verification` (mandatory post-condition checks)
-
-For the high-consequence task types listed below, a task may be marked successful **only after** at least one **post-condition check** has run and passed. The check is executed after the action, observes real system state, and is independent of the executing agent's own report.
+**Stage 3 — Independent second verifier pass (`high_stakes` only).** Tasks tagged `high_stakes` receive a second verification pass executed by a verifier that did not author, run, or evaluate Stage 1 or Stage 2. The second pass re-derives its assertions from the same `expected_outcome` and must reach the same verdict; a disagreement is recorded as `verifier_disagreement` and drives the task to `unverified`, never to `success`. Non-`high_stakes` tasks skip Stage 3 and are marked `stage3: not_applicable`.
 
 ```yaml
-require_verification:
-  applies_to_task_types:
-    - deploy
-    - file_write
-    - config_change
-    - api_call
-    - data_migration
-  min_post_condition_checks: 1
-  allowed_check_kinds:
-    - exit_code_assertion        # process exit code equals expected value
-    - file_exists_or_contents    # path exists and/or contents match expected
-    - http_status_2xx            # response status in 200..299
-    - row_count_delta            # pre/post row-count delta matches expected
-  verification_timeout_s: 15
-  on_no_check_passed:
-    success: unverified          # never success=true
-  fallback: warn                 # 7-day tuning window
-  fallback_window_days: 7
+verification_gate:
+  stages:
+    - id: schema
+      kind: output_schema_validation
+      on_fail: failed
+    - id: assertions
+      source: expected_outcome
+      evaluate: per_assertion
+      on_any_fail: soft_fail
+    - id: independent_pass
+      applies_to: [high_stakes]
+      verifier: independent
+      on_disagreement: unverified
+  retired: boolean_success_check
 ```
 
-### 2.9.1 Per-task-type minimum check
+### 2.10.2 `soft_fail` (partial) status
 
-| Task type | Required post-condition check |
-|---|---|
-| `deploy` | `exit_code_assertion` on the deploy command, plus a post-deploy health probe |
-| `file_write` | `file_exists_or_contents` against the written path |
-| `config_change` | `file_exists_or_contents` (or effective-config read-back) matching the intended value |
-| `api_call` | `http_status_2xx` on the observed response |
-| `data_migration` | `row_count_delta` matching the expected delta |
-
-A task type in `applies_to_task_types` that runs **zero** of the allowed check kinds cannot be marked successful, regardless of how the run appeared to go.
-
-### 2.9.2 Unverified completions
-
-If the post-condition check does not run, times out, or fails to produce a passing result, the task is recorded as:
+`soft_fail` is a first-class status for a task that **passes the schema check but misses at least one assertion**. It is recorded as **partial**, never as success, and is never silently folded into the success count.
 
 ```
-success: unverified
+status: soft_fail
+gate_stage: assertions
+failed_assertions: [ <assertion_id>, ... ]
 ```
 
-**not** `success: true`. The `unverified` state is a first-class, queryable status; it is excluded from the headline success rate and counted separately in `success_unverified` (Section 2.2.1). A task is never silently promoted from `unverified` to `success` without a later passing check.
+`soft_fail` tasks are excluded from both headline rates in Section 2.10.3, are reported as their own line in the daily summary, and are re-run or escalated after three `soft_fail` occurrences for the same task type.
 
-### 2.9.3 `verification_timeout_s: 15`
+### 2.10.3 Daily summary: `hard_success_rate` and `strict_success_rate`
 
-Each post-condition check is bounded by a 15-second budget. A check that exceeds the budget is recorded as `check_outcome: timeout` and drives the task to `success: unverified`. Timeouts are reported per task type so that a chronically slow check can be re-scoped rather than silently ignored.
+The daily summary reports **two** rates, and neither may be reported alone:
 
-### 2.9.4 `fallback: warn` — 7-day tuning window
+- `hard_success_rate` — tasks passing Stages 1 and 2 (schema plus all assertions), over all tasks emitted.
+- `strict_success_rate` — tasks passing every applicable stage **including** the Stage 3 independent pass for `high_stakes`, over all tasks emitted.
 
-For the first **7 days** after this rule is enabled, `fallback: warn` is in effect:
-
-- Failing or missing post-condition checks emit a **warning** and are logged with `verification_enforced: false`.
-- Reported success rates are **not** changed during the window; `unverified` is recorded but does not yet move the headline metric.
-- The window exists so the rule can be tuned — check kinds, per-type minimums, and the 15s timeout — before it starts affecting reported success rates.
-
-After day 7 the fallback expires automatically and `on_no_check_passed: success: unverified` becomes enforced. Expiry is a deliberate, logged event; extending the window requires an explicit override with a stated end date, and the override is itself recorded in
-
----
-
-## 2.10 Mandatory post-execution `verification` object
-
-Every task — **without exception, and irrespective of task type** — must emit an explicit `verification` object at completion. This is a *per-task* requirement and is additional to, not a substitute for, the task-type post-condition checks in Section 2.9.
-
-### 2.10.1
+`soft_fail`, `unverified`, `failed`, and `verifier_disagreement` counts are reported alongside both rates. Because `strict_success_rate` ≤ `hard_success_rate` by construction, a widening gap between them is itself a signal that `high_stakes` volume or independent-verifier coverage is falling.

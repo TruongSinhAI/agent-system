@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """kb -- knowledge-base CLI (search / add / list / promote / retire / stats /
-prune / export / distill / query).
+prune / export / distill / query / ingest).
 
 The `kb` group exposes the subcommands used both by operators and by the
 agent runtime, all over the entry tree in `kb/entries/`, one JSON file per
@@ -133,3 +133,5 @@ Operator knowledge-base group (SQLite/JSON backed):
     python -m src.cli kb search <query> --limit 5
         Rank the store against `<query>` and print the top-N entries,
         highest score first
+
+Task-driven knowledge-base group (registered in the main
