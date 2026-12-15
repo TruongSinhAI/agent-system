@@ -140,33 +140,4 @@ export function TelemetryPanel({
   const kbStaleDays = thresholds?.kbStaleDays ?? KB_STALE_DAYS;
   const retryAmber = thresholds?.retryRateAmber ?? RETRY_RATE_AMBER;
 
-  const reasons = amberReasons(snapshot, kbStaleDays, retryAmber);
-  const amber = reasons.length > 0;
-
-  const costDelta =
-    snapshot.tokenCostPerTaskPrev > 0
-      ? (snapshot.tokenCostPerTask - snapshot.tokenCostPerTaskPrev) /
-        snapshot.tokenCostPerTaskPrev
-      : 0;
-
-  const last = snapshot.latencySeries[snapshot.latencySeries.length - 1];
-
-  return (
-    <section
-      className={`tp ${amber ? 'tp--amber' : 'tp--ok'}`}
-      aria-label="Telemetry panel"
-    >
-      <div className="tp-tiles">
-        <button
-          type="button"
-          className="tp-tile"
-          onClick={() => onTileClick?.('success')}
-        >
-          <span className="tp-tile__label">Success rate</span>
-          <span className="tp-tile__value">{pct(snapshot.successRate, 1)}</span>
-        </button>
-
-        <button
-          type="button"
-          className="tp-tile tp-tile--wide"
-          onClick={() => onTileClick?.('latency')}
+  const reasons

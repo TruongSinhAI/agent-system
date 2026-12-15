@@ -2,16 +2,16 @@
 
 Append-only JSONL store of reusable task insights. One record per line.
 
-The store is seeded by an auto-populated distillation pipeline: a capture step runs at the end of every successful
-task and appends one structured record to `knowledge/base.jsonl`, and a nightly compaction job then clusters those
-records by task-type signature and emits distilled entries, so the KB grows from successes, not only failures.
+The store is seeded by an auto-populated distillation pipeline: a capture step runs at the end of every task — not only
+on failure — and appends one structured record to `knowledge/base.jsonl`, and a nightly compaction job then clusters
+those records by task-type signature and emits distilled entries, so the KB grows from successes, not only failures.
 
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
-- Capture step: runs at the end of every successful task and writes one JSONL record per task to
-  `knowledge/base.jsonl` with `{task_id, ts, type, inputs_hash, plan, tools_used, duration_ms, tokens, outcome, retry_count}`
+- Capture step: runs at the end of every task completion and writes one JSONL record per task to
+  `knowledge/base.jsonl` with the entry schema below; failures are captured too, but successes are no longer skipped
 - Seeding: the base starts empty and is auto-populated by that pipeline; the first 50 entries are distilled from
-  today's 897 successful tasks, so the base is never empty
+  today's 948 successful tasks, so the base is never empty
 - Playbooks: `knowledge/playbooks/<intent_slug>.md` (consolidated entries emitted by `kb-compact`)
 - Compaction job: nightly `kb-compact`, clusters records by task-type signature and emits distilled entries of the
   form `{key: '<task_type>::<condition>', value: '<what worked>', confidence: n/906, last_verified}`; raw records stay
@@ -26,20 +26,23 @@ records by task-type signature and emits distilled entries, so the KB grows from
 One record per line, no updates in place — a re-run appends, never rewrites:
 
 - `id` — stable entry identifier
-- `kind` — one of `pattern | fix | constraint | glossary`
-- `trigger` — task-type + precondition regex, e.g. `{"task_type": "etl_backfill", "precondition": "partition_count > 500"}`
-- `action` — concrete instruction to carry out when the trigger matches
-- `evidence` — list of `task_ids` that produced this entry
+- `task_signature` — normalized task type + input shape
+- `approach` — concrete instruction/strategy that was carried out
+- `tool_sequence` — ordered list of tools used
+- `duration_ms` — wall-clock duration of the task
+- `tokens_used` — tokens consumed
+- `retries` — integer retry count
 - `confidence` — float in `0..1`
-- `hits` — integer counter of times the entry has been applied
-- `last_used` — timestamp of the most recent application
+- `first_seen` — timestamp of the first occurrence of this signature
+- `last_seen` — timestamp of the most recent occurrence
+- `hit_count` — integer counter of times the entry has been applied
 
 ## Capture pipeline
 
 After every task completes, append one record to `knowledge/base.jsonl`:
 
 ```json
-{"task_id": "...", "ts": "...", "type": "...", "inputs_hash": "...", "plan": "...", "tools_used": ["..."], "duration_ms": 0, "tokens": 0, "outcome": "...", "retry_count": 0}
+{"id": "...", "task_signature": "...", "approach": "...", "tool_sequence": ["..."], "duration_ms": 0, "tokens_used": 0, "retries": 0, "confidence": 0.0, "first_seen": "...", "last_seen": "...", "hit_count": 0}
 ```
 
 ## Compaction job
@@ -58,18 +61,18 @@ system prompt as a `prior art` block.
 
 ## Seeding
 
-Seed from the first 50 successful tasks of today's 897:
+Initialize the empty base from the first 50 successful tasks of today's 948:
 
 1. Group those tasks on `(task_type, tool_sequence)`.
 2. Emit one entry per cluster with `>= 3` occurrences.
 3. Set `confidence = min(0.9, occurrences / 20)`.
-4. Populate `evidence` with the task_ids in the cluster; `hits = 0`, `last_used = null`.
+4. Populate `first_seen`/`last_seen` from the cluster's earliest and latest timestamps; `hit_count = 0`.
 
 Clusters below 3 occurrences are dropped rather than seeded, so the initial store carries only
 repeatedly-observed behaviour.
 
 ## Dedupe
 
-Dedupe key is `normalized(trigger)` (lowercased, whitespace-collapsed, regex source canonicalized).
-On a re-run that produces the same key, the existing entry's `hits` is incremented and `last_used`
+Dedupe key is `normalized(task_signature)` (lowercased, whitespace-collapsed, input shape canonicalized).
+On a re-run that produces the same key, the existing entry's `hit_count` is incremented and `last_seen`
 updated instead of appending a duplicate line; a new key appends a new line.

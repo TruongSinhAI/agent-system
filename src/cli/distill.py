@@ -9,6 +9,9 @@ Scheduled as a daily cron at 02:00.
 
     system distill [--since 7d] [--dry-run]
     system distill --stats
+
+    system distill [--window 7d] [--min-count 3] [--dry-run]
+    system distill --rollback
 """
 
 from __future__ import annotations
@@ -28,9 +31,14 @@ STORE_PATH = Path(os.environ.get("KNOWLEDGE_STORE", "var/store.jsonl"))
 DIFF_PATH = Path(os.environ.get("DISTILL_DIFF", "var/distill_diff.jsonl"))
 STATS_PATH = Path(os.environ.get("DISTILL_STATS", "var/distill_stats.json"))
 
+# promotion target + rollback journal for the `distill` command
+BASE_PATH = Path(os.environ.get("KNOWLEDGE_BASE", "knowledge/base.jsonl"))
+BATCH_PATH = Path(os.environ.get("DISTILL_BATCH", "var/distill_batch.json"))
+
 MIN_PATTERN_COUNT = 3
 MERGE_THRESHOLD = 0.88
 DEFAULT_SINCE = "7d"
+DEFAULT_WINDOW = "7d"
 CRON_SCHEDULE = "0 2 * * *"  # daily at 02:00
 
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
@@ -144,6 +152,16 @@ def write_store(path: Path, entries: list[dict], dry_run: bool) -> None:
     tmp.replace(path)
 
 
+def write_json(path: Path, payload: dict, dry_run: bool) -> None:
+    if dry_run:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
+        json.dump(payload, fh, sort_keys=True, indent=2)
+    tmp.replace(path)
+
+
 # --------------------------------------------------------------------------- #
 # embedding similarity (placeholder backend; swap for a real model)
 # --------------------------------------------------------------------------- #
@@ -161,6 +179,17 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 def signature(candidate: Candidate) -> str:
     return " -> ".join(candidate.tool_sequence) + f" [{candidate.outcome}] on {candidate.task_type}"
+
+
+def task_signature(record: TaskRecord) -> str:
+    """Stable clustering key for a raw task trace."""
+    return "|".join(
+        [
+            record.task_type,
+            ",".join(record.tool_sequence),
+            record.outcome,
+        ]
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -204,29 +233,4 @@ def group(tasks: list[TaskRecord]) -> list[Candidate]:
                 example=rows[-1].raw,
             )
         )
-    return sorted(candidates, key=lambda c: (-c.count, signature(c)))
-
-
-def dedupe_and_merge(candidates: list[Candidate], store: list[dict]) -> tuple[list[dict], list[dict], list[dict], RunStats]:
-    stats = RunStats(started_at="", since="", dry_run=False)
-    added: list[dict] = []
-    diffs: list[dict] = []
-    for cand in candidates:
-        sig = embed(signature(cand))
-        best_i, best_sim = None, -1.0
-        for i, entry in enumerate(store):
-            sim = cosine(sig, entry.get("embedding", []))
-            if sim > best_sim:
-                best_i, best_sim = i, sim
-        if best_i is not None and best_sim > MERGE_THRESHOLD:
-            entry = dict(store[best_i])
-            entry["hit_count"] = int(entry.get("hit_count", 0)) + 1
-            entry["last_seen"] = datetime.now(timezone.utc).isoformat()
-            store[best_i] = entry
-            stats.merged += 1
-            diffs.append({"op": "merge", "id": entry["id"], "similarity": round(best_sim, 4), "count": cand.count})
-        else:
-            new = {
-                "id": f"k{len(store) + len(added) + 1:06d}",
-                "task_type": cand.task_type,
-                "tool
+    return sorted
