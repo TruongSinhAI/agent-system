@@ -1,4 +1,3 @@
-```markdown
 # Output Validation Rules
 
 ## Purpose
@@ -114,6 +113,82 @@ Notes:
 - `degraded` is a reporting status. It does **not** alter retries, side effects,
   or downstream control flow unless a caller explicitly opts in.
 
+## Verification
+
+Success is asserted, not inferred. A zero exit code is necessary but not
+sufficient.
+
+### (1) Evidence requirement — `require_evidence`
+
+A task may only be marked `success` if a **verifier step ran and returned a
+positive assertion** about the produced output. Exit code `0` alone does not
+establish success.
+
+```yaml
+require_evidence: true
+evidence_source: verifier_step
+positive_assertion_required: true
+exit_code_is_not_evidence: true
+```
+
+Notes:
+- If no verifier step ran, or the verifier returned no assertion (or a negative
+  / inconclusive one), the run cannot be reported as `success`; it is reported
+  as `degraded` with rule `missing_evidence`.
+- The verifier assertion is recorded in the run log alongside the result so the
+  evidence can be re-checked later.
+
+### (2) Canary tasks — `canary_tasks`
+
+Three synthetic tasks are executed on a fixed schedule to detect a broken
+pipeline independently of real work:
+
+| Canary | Kind | Positive assertion |
+| --- | --- | --- |
+| `canary_read` | read | a known fixture file is returned byte-identical |
+| `canary_write` | write | a known sentinel file is created with expected contents |
+| `canary_tool_call` | tool-call | a stub tool returns its expected structured response |
+
+```yaml
+canary_tasks:
+  - canary_read
+  - canary_write
+  - canary_tool_call
+interval_hours: 6
+on_failure: probe_failure
+```
+
+Notes:
+- Canary failures are logged **separately** as `probe_failures`, never as task
+  failures, and never count against any real task signature's success rate.
+- Canaries are excluded from the `duration_anomaly` baseline window.
+
+### (3) Suspicious success — `suspicious_success`
+
+Flags runs that claim success while showing no plausible work, and routes them
+to a review queue rather than silently accepting them.
+
+A violation is raised when a run reports `success` and:
+
+```
+duration_ms < 50  or  tool_calls == 0
+```
+
+```yaml
+suspicious_success:
+  max_duration_ms: 50
+  min_tool_calls: 1
+  action: route_to_review_queue
+  review_queue: data/metrics/review_queue.jsonl
+```
+
+Notes:
+- Flagged runs are downgraded to `degraded` and enqueued for human review with
+  the triggering condition recorded in `detail`.
+- Tasks whose signature declares itself as pure-compute (`no_tools: true`) are
+  exempt from the `tool_calls == 0` condition but still subject to the duration
+  condition.
+
 ## Logging
 
 Every violation is appended as one JSON object per line to:
@@ -135,11 +210,14 @@ Record fields:
 | `ts` | ISO-8601 UTC timestamp |
 | `task_signature` | Stable signature identifying the task type |
 | `task_id` | Identifier of the run that violated |
-| `rule` | `empty_result` \| `schema_violation` \| `duration_anomaly` \| `validator_error` |
+| `rule` | `empty_result` \| `schema_violation` \| `duration_anomaly` \| `missing_evidence` \| `suspicious_success` \| `validator_error` |
 | `severity` | `downgrade` for violations; `info` for `skipped` / `validator_error` |
 | `detail` | Rule-specific evidence (length, schema path, duration vs. p95, …) |
 | `reported_status` | Status reported to the caller after downgrade |
 | `success_rate_impact` | Always `none` during rollout (see below) |
+
+Canary failures are written to a separate stream as `probe_failures` and are not
+mixed into `degraded_events.jsonl`.
 
 ## Success-rate reporting (rollout safety)
 
@@ -148,47 +226,4 @@ During rollout, output-validation results are **observational only**:
 - The reported success rate continues to be computed from the pre-existing
   definition (`success` / `failed` as before).
 - `degraded` events are written to `data/metrics/degraded_events.jsonl` and are
-  **excluded** from the success-rate numerator and denominator.
-- Existing dashboards therefore remain stable and unchanged.
-
-Dashboard and metric changes are a separate, later step. Before any change to
-success-rate definitions, verify that:
-
-1. `degraded_events.jsonl` volume has stabilized for at least one full reporting
-   cycle;
-2. per-rule violation rates are reviewed for false-positive noise (especially
-   `empty_result` on legitimately short outputs and `duration_anomaly` on cold
-   windows);
-3. the affected dashboards are identified and updated in the same change.
-
-## Configuration summary
-
-```yaml
-output_validation:
-  enabled: true
-  run_after: every_task
-  log_path: data/metrics/degraded_events.jsonl
-  downgrade:
-    from: success
-    to: degraded
-  rules:
-    empty_result:
-      enabled: true
-      primary_output_field: result
-      min_length: 20
-    schema_conformance:
-      enabled: true
-      source: task.output_schema
-      strict_unknown_fields: true
-    duration_anomaly:
-      enabled: true
-      metric: duration_ms
-      group_by: task_signature
-      multiplier: 5.0
-      rolling_window: 200
-      min_samples: 20
-  reporting:
-    success_rate_definition: unchanged
-    include_degraded_in_success_rate: false
-```
-```
+  **excluded** from the success-rate numerator and
