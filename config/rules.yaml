@@ -1,4 +1,3 @@
-```yaml
 # =============================================================================
 # agent_policy.yaml
 # Task classification, routing, and regression monitoring policy.
@@ -224,3 +223,30 @@ regression_watch:
     condition: drop
     threshold_percentage_points: 10
     comparison: short_mean
+
+# -----------------------------------------------------------------------------
+# GUARDRAILS
+# Absolute floors that sit above the per-task-type thresholds: a canonical
+# smoke suite on a fixed cadence, hard success-rate and latency ceilings,
+# knowledge-base freshness, and a minimum sample size so that a 100% rate on a
+# low-volume day is never reported as meaningful.
+# -----------------------------------------------------------------------------
+guardrails:
+  # (1) Canonical synthetic tasks exercised on a fixed cadence. Any failure
+  # flips system status to degraded and raises an alert immediately.
+  smoke_suite:
+    enabled: true
+    interval_minutes: 30
+    tasks:
+      - id: smoke_code_edit_basic
+        task_type: code_edit
+        description: apply a one-line edit to a fixture file and verify the diff
+      - id: smoke_code_review_basic
+        task_type: code_review
+        description: review a fixture diff containing one planted defect
+      - id: smoke_test_generation_basic
+        task_type: test_generation
+        description: generate a passing unit test for a pure fixture function
+      - id: smoke_debugging_basic
+        task_type: debugging
+        description: locate and fix a planted off-by-one in a
