@@ -1,59 +1,55 @@
-mod agents;
-mod core;
-mod utils;
-mod llm;
-mod scheduler;
-mod telegram;
-mod cli;
-mod autonomous;
-
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
-use clap::Parser;
+
+mod core;
+mod agents;
+mod llm;
+mod utils;
+mod telegram;
 
 fn main() -> Result<()> {
-    // Parse CLI arguments
-    let cli = cli::Cli::parse();
-
-    match cli.command {
-        Some(cli::Commands::Run) => {
-            run_orchestrator()?;
-        }
-        Some(cli::Commands::Autonomous) => {
-            run_autonomous_mode()?;
-        }
-        Some(cmd) => {
-            cli::commands::run_cli_with_command(cmd)?;
-        }
-        None => {
-            // Default: run orchestrator
-            run_orchestrator()?;
-        }
+    let args: Vec<String> = std::env::args().collect();
+    
+    if args.len() > 1 && args[1] == "telegram" {
+        run_telegram_bot()?;
+    } else {
+        println!("Agent System v0.3.0");
+        println!("Usage:");
+        println!("  agent_system telegram - Run Telegram bot mode");
+        println!("  agent_system <command> - Other commands (see --help)");
     }
-
+    
     Ok(())
 }
 
-fn run_orchestrator() -> Result<()> {
-    println!("Agent System v0.3.0 - Orchestrator Mode");
-    println!("Processing tasks from queue...\n");
+fn run_telegram_bot() -> Result<()> {
+    println!("Agent System v0.3.0 - Telegram Bot Mode");
+    println!("Listening for commands from Telegram...\n");
 
-    // Load configuration
+    let bot_token = std::env::var("TELEGRAM_BOT_TOKEN")
+        .expect("TELEGRAM_BOT_TOKEN must be set");
+    
+    let chat_id: i64 = std::env::var("TELEGRAM_CHAT_ID")
+        .expect("TELEGRAM_CHAT_ID must be set")
+        .parse()
+        .expect("TELEGRAM_CHAT_ID must be a valid number");
+
+    println!("✅ Bot token configured");
+    println!("✅ Chat ID: {}\n", chat_id);
+
+    let bot = telegram::bot::TelegramBot::new(&bot_token);
+
     let config = utils::config::SystemConfig::default_config();
-
-    // Initialize LLM client
     let llm_client = llm::providers::get_default_provider()
         .unwrap_or_else(|| {
             println!("Warning: No LLM provider configured, using mock responses");
             llm::client::LlmClient::new_ollama("http://localhost:11434")
         });
 
-    // Initialize orchestrator
     let orchestrator = Arc::new(Mutex::new(
         core::orchestrator::AgentOrchestrator::new_with_config(&config, llm_client)?
     ));
 
-    // Register agents
     {
         let mut orch = orchestrator.lock().unwrap();
         orch.register_agent("coder", Arc::new(agents::coder::CoderAgent::new()));
@@ -61,101 +57,83 @@ fn run_orchestrator() -> Result<()> {
         orch.register_agent("reviewer", Arc::new(agents::reviewer::ReviewerAgent::new()));
     }
 
-    // Initialize scheduler
-    let scheduler = scheduler::tasks::Scheduler::new(
-        config.scheduler.daily_review_hour,
-        config.scheduler.enhancement_hour,
-        config.scheduler.weekly_check_day,
-    );
+    println!("🤖 Telegram bot listening for commands...\n");
+    println!("Available commands:");
+    println!("  /status - Show system status");
+    println!("  /add_task <description> - Add a new task");
+    println!("  /list_tasks - List pending tasks");
+    println!("  /approve <task_id> - Approve a task");
+    println!("  /reject <task_id> <reason> - Reject a task");
+    println!("\nPress Ctrl+C to stop\n");
 
-    println!("Orchestrator started. Processing tasks...");
-
-    // Main loop
-    let mut counter = 0u32;
+    let mut offset: Option<i64> = None;
+    
     loop {
-        {
-            let mut orch = orchestrator.lock().unwrap();
-            if let Err(e) = orch.process_next_task() {
-                eprintln!("Orchestrator error: {}", e);
+        match bot.get_updates(offset) {
+            Ok(updates) => {
+                for update in updates {
+                    offset = Some(update.update_id + 1);
+                    
+                    if let Some(text) = &update.text {
+                        println!("📨 Received from {}: {}", update.from.first_name, text);
+                        
+                        match bot.parse_command(text) {
+                            Some(cmd) => {
+                                handle_telegram_command(&bot, chat_id, cmd, &orchestrator)?;
+                            }
+                            None => {
+                                bot.send_message(chat_id, "❓ Unknown command. Try /status, /add_task, /list_tasks, /approve, /reject")?;
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("Error getting updates: {}", e);
+                std::thread::sleep(std::time::Duration::from_secs(5));
             }
         }
 
-        // Check scheduler every minute
-        if counter % 60 == 0 {
-            if scheduler.should_run_daily_review() {
-                println!("Running daily review...");
-            }
-
-            if scheduler.should_run_enhancement() {
-                println!("Running enhancement analysis...");
-            }
-
-            if scheduler.should_run_weekly_check() {
-                println!("Running weekly check...");
-            }
-        }
-
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        counter += 1;
-
-        // Print status every 5 minutes
-        if counter % 300 == 0 {
-            let orch = orchestrator.lock().unwrap();
-            let status = orch.get_status();
-            println!("Status: {}", serde_json::to_string_pretty(&status)?);
-        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
     }
 }
 
-fn run_autonomous_mode() -> Result<()> {
-    println!("Agent System v0.3.0 - AUTONOMOUS MODE");
-    println!("Self-thinking, self-generating tasks, proactive execution\n");
-
-    // Initialize LLM client
-    let llm_client = llm::providers::get_default_provider()
-        .unwrap_or_else(|| {
-            println!("Warning: No LLM provider configured, using Ollama default");
-            llm::client::LlmClient::new_ollama("http://localhost:11434")
-        });
-
-    // Initialize autonomous loop
-    let mut autonomous_loop = autonomous::autonomous_loop::AutonomousLoop::new(llm_client)?;
-
-    println!("Starting autonomous cycle loop...\n");
-
-    // Run autonomous cycles
-    let mut cycle_counter = 0u32;
-    loop {
-        match autonomous_loop.run_cycle() {
-            Ok(result) => {
-                let summary = result.format_summary();
-                println!("{}", summary);
-
-                // Log cycle completion
-                println!("\n✅ Autonomous cycle #{} completed at {}", 
-                    result.cycle_number,
-                    chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
-                );
-            }
-            Err(e) => {
-                eprintln!("\n❌ Autonomous cycle failed: {}", e);
-            }
+fn handle_telegram_command(
+    bot: &telegram::bot::TelegramBot,
+    chat_id: i64,
+    cmd: telegram::bot::Command,
+    orchestrator: &Arc<Mutex<core::orchestrator::AgentOrchestrator>>,
+) -> Result<()> {
+    match cmd {
+        telegram::bot::Command::Status => {
+            let orch = orchestrator.lock().unwrap();
+            let status = orch.get_status();
+            let status_str = serde_json::to_string_pretty(&status)?;
+            bot.send_message(chat_id, &format!("📊 System Status:\n", status_str))?;
         }
-
-        cycle_counter += 1;
-
-        // Wait before next cycle (configurable interval)
-        let interval_secs = std::env::var("AUTONOMOUS_CYCLE_INTERVAL")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(3600); // Default: 1 hour
-
-        println!("\n⏳ Next autonomous cycle in {} seconds...\n", interval_secs);
-        std::thread::sleep(std::time::Duration::from_secs(interval_secs));
-
-        // Print progress every 10 cycles
-        if cycle_counter % 10 == 0 {
-            println!("📈 Completed {} autonomous cycles total", cycle_counter);
+        
+        telegram::bot::Command::AddTask { description } => {
+            let mut orch = orchestrator.lock().unwrap();
+            let task_id = orch.task_store.add_task(&description, "telegram", "normal")?;
+            bot.send_message(chat_id, &format!("✅ Task added! ID: {}\nDescription: {}", task_id, description))?;
+        }
+        
+        telegram::bot::Command::Approve { task_id } => {
+            let mut orch = orchestrator.lock().unwrap();
+            orch.task_store.approve_task(task_id, "telegram")?;
+            bot.send_message(chat_id, &format!("✅ Task {} approved!", task_id))?;
+        }
+        
+        telegram::bot::Command::Reject { task_id, reason } => {
+            let mut orch = orchestrator.lock().unwrap();
+            orch.task_store.reject_task(task_id, &reason)?;
+            bot.send_message(chat_id, &format!("❌ Task {} rejected. Reason: {}", task_id, reason))?;
+        }
+        
+        telegram::bot::Command::Details { task_id } => {
+            bot.send_message(chat_id, &format!("📋 Task {} details coming soon...", task_id))?;
         }
     }
+    
+    Ok(())
 }

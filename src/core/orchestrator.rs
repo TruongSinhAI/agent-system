@@ -22,7 +22,7 @@ pub struct AgentResult {
 }
 
 pub struct AgentOrchestrator {
-    task_store: TaskStore,
+    pub task_store: TaskStore,
     logger: ActionLogger,
     prioritizer: Prioritizer,
     eval_scorer: EvalScorer,

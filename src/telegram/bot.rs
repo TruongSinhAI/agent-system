@@ -2,8 +2,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TelegramMessage {
-    pub message_id: i64,
+pub struct TelegramUpdate {
+    pub update_id: i64,
     pub from: User,
     pub chat: Chat,
     pub text: String,
