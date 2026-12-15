@@ -115,3 +115,21 @@ ENTRY_DIR = Path("kb/entries")
 BASE_FILE = Path("kb/base.jsonl")
 EPISODE_FILE = Path("kb/episodes.jsonl")
 TOP_K_DEFAULT = 5
+
+# --------------------------------------------------------------------------
+# kb command group
+# --------------------------------------------------------------------------
+
+KB_SUBCOMMANDS: Sequence[str] = ("list", "show", "promote", "prune", "stats")
+
+_DURATION_RE = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$")
+_DURATION_UNITS = {"s": "seconds", "m": "minutes", "h": "hours",
+                   "d": "days", "w": "weeks"}
+
+
+@dataclass
+class Entry:
+    """One knowledge-base entry, as stored on disk under `kb/entries/`."""
+
+    id: str
+    kind: str =

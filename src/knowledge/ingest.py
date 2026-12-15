@@ -157,4 +157,12 @@ Nine responsibilities live in this module:
    where ``payload`` holds the six extracted fields verbatim, ``embedding`` is
    the dense vector of ``task_signature``, ``hit_count`` starts
 
-10. **Nightly auto-ingestion pipeline (top-decile traces)**
+10. **Nightly auto-ingestion pipeline (top-decile traces)
+
+11. **Automatic post-task capture + promotion pipeline** -- ``ingest(task_result)``
+   runs after **every** completed task and serializes a six-field projection of
+   the run into ``src/knowledge/store.jsonl`` (append-only JSONL)::
+
+       {
+         task_signature, normalized_prompt, tool_call_sequence[],
+         duration_ms
