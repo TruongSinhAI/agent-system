@@ -44,3 +44,74 @@ A second, self-contained hook runs after *every successful* task completion.
   * the task **prompt** (``prompt`` / ``instruction`` / ``query``),
   * the **final output** (``output`` / ``final_output`` / ``result``),
   * the
+
+Automatic post-task knowledge distillation (``learning.distill``)
+----------------------------------------------------------------
+
+A third hook distills *every* completed task -- successful or not -- into
+durable, reusable knowledge.  On task completion the scheduler hands the raw
+record to ``distill_task()``, which serializes it into a ``TaskRecord`` and
+passes it to ``extract_entries()``.
+
+The serialized record carries four sections:
+
+  * ``spec``      -- the task spec (category, prompt, input signature, params),
+  * ``trace``     -- the full tool-call trace (tool name, args, result, status,
+                    latency, in call order),
+  * ``output``    -- the final output as delivered to the caller,
+  * ``retries``   -- any retry attempts, each with the failure reason, the
+                    correction applied, and the attempt index.
+
+``extract_entries(record) -> list[KnowledgeBase]`` then emits zero or more
+entries, each typed as one of:
+
+  * ``pattern``      -- a recurring trigger/situation and how it was resolved,
+  * ``tool_recipe``  -- an ordered, reusable sequence of tool calls that worked,
+  * ``pitfall``      -- a failure observed in the trace or retries, with the
+                       correction that avoided it.
+
+Every emitted entry carries the full provenance and lifecycle metadata::
+
+    KnowledgeBase(
+        type="tool_recipe",                 # pattern | tool_recipe | pitfall
+        source_task_id=record.task_id,      # task this was distilled from
+        trigger_conditions={                # when this entry applies
+            "category": record.spec["category"],
+            "input_signature": record.spec["input_signature"],
+        },
+        resolution="...",                   # what actually worked
+        confidence=0.5,                     # starts at 0.5, moves with evidence
+        hit_count=0,                        # incremented on every retrieval/use
+        last_used_at=None,                  # set on first retrieval or use
+    )
+
+Entries are written through ``KnowledgeBase.add(entry, dedupe=True)``.  With
+``dedupe=True`` the store embeds the entry's ``trigger_conditions`` +
+``resolution`` and merges any near-duplicate whose embedding similarity is
+>= 0.92, folding the incoming evidence into the existing entry (bumping
+``confidence``, appending ``source_task_id`` to its provenance list) instead of
+storing a second copy.  Below the threshold the entry is stored as new.
+
+The hook is wired into the task-completion path and runs **asynchronously and
+non-blocking** -- it is never allowed to delay or fail the task itself -- with
+a hard **5 second timeout** after which distillation is abandoned and the
+record is dropped (logged, never raised)::
+
+    from learning.distill import distill_task, wire_distillation
+
+    # non-blocking, bounded at 5s
+    wire_distillation(scheduler, kb=kb, timeout=5.0)
+
+    # or attach directly
+    scheduler.add_post_completion_hook(
+        lambda record: distill_task(record, kb=kb, timeout=5.0),
+    )
+
+    # explicit form
+    record = serialize_task(task)              # spec + trace + output + retries
+    for entry in extract_entries(record):
+        kb.add(entry, dedupe=True)             # merge at 0.92 similarity
+
+``hit_count`` and ``last_used_at`` are maintained on retrieval, so the store
+self-prioritizes: entries that keep firing rise in ``confidence`` and recency,
+while stale ones are reclaimed by the existing LRU-by-recency eviction policy.

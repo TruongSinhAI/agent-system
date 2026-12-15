@@ -7,51 +7,43 @@ available to the planner before it runs.
 
 Command groups
 --------------
-kb stats [--json]
-    Print a formatted summary of the store:
-
-      * total entry count,
-      * growth per day (entries added per day over the trailing window),
-      * the most frequent tags,
-      * stale entries -- those not retrieved for more than 30 days.
-
-    kb stats
-    kb stats --json
-
 kb search "<query>" [--top-k 5] [--json]
-    Hybrid retrieval: lexical BM25 over `base.jsonl` blended with an
-    embedding similarity score over the stored vectors, so short queries
-    still match entries that phrase things differently. Returns the top-k
-    entries with their score, tags, and entry IDs.
+    Embedding retrieval over the knowledge base. The query is embedded and
+    matched against the stored vectors, returning the highest-confidence
+    entries with their text, the source task id they were distilled from,
+    and the confidence score.
 
     kb search "how do I retry a flaky deploy" --top-k 5
     kb search "rotate credentials" --top-k 3 --json
 
-kb add --text "..." --tags a,b [--json]
-    Append a new entry to `base.jsonl` with the given text and tag list.
-    Tags are split on commas, lowercased, and de-duplicated; the entry is
-    indexed immediately so it is retrievable on the next search.
+kb add "<text>" [--tags a,b] [--confidence 0.8] [--json]
+    Manually seed a new entry into `base.jsonl`. Tags are split on commas,
+    lowercased, and de-duplicated; `--confidence` records how much the
+    entry should be trusted when it is surfaced to the planner. The entry
+    is indexed immediately so it is retrievable on the next search.
 
-    kb add --text "always drain connections before a blue/green swap" \\
-           --tags deploy,runbook
-    kb add --text "retry with jitter, max 3 attempts" --tags retry --json
+    kb add "always drain connections before a blue/green swap" \\
+           --tags deploy,runbook --confidence 0.8
+    kb add "retry with jitter, max 3 attempts" --tags retry --json
 
-kb promote --task-id <id> [--json]
-    Manually promote a completed task into a durable rule. The task's
-    steps and observations are distilled into a rule entry and appended to
-    the store, marked as promoted with the originating task ID recorded as
-    provenance.
+kb stats [--json]
+    Print a formatted summary of the store:
 
-    kb promote --task-id t_0182
-    kb promote --task-id t_0044 --json
+      * total entry count,
+      * entries by type,
+      * the top 10 most-hit entries,
+      * stale entries -- those unused for more than 30 days.
 
-kb export [--format md] [--out PATH] [--json]
-    Serialize the store for hand-off. The default `--format md` renders the
-    entries as a human-readable Markdown document, suitable for redirecting
-    into `KNOWLEDGE.md`; `--out` writes to a file instead of stdout.
+    kb stats
+    kb stats --json
 
-    kb export --format md > KNOWLEDGE.md
-    kb export --format md --out KNOWLEDGE.md
+kb prune [--older-than 90d] [--dry-run] [--json]
+    Remove entries older than the given age. `--dry-run` reports what would
+    be deleted without touching `base.jsonl`, so the prune can be reviewed
+    before it is applied.
+
+    kb prune --older-than 90d --dry-run
+    kb prune --older-than 90d
 
 Planner integration
 -------------------

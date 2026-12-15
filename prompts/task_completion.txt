@@ -1,0 +1,27 @@
+## Mandatory Pre-Completion Reflection
+
+Before marking any task complete, the model MUST emit a structured reflection block, exactly once, as the final output of the task:
+
+```json
+{"learning": {"what_worked": "...", "what_cost_retries": "...", "reusable_recipe": "...", "novelty": "high|low"}}
+```
+
+### Field requirements
+
+| Field | Requirement |
+|---|---|
+| `what_worked` | The specific approach, tool, or sequence that produced the accepted result. |
+| `what_cost_retries` | Failed attempts, dead ends, wasted turns, or corrections that forced retries. State `"none"` if genuinely none. |
+| `reusable_recipe` | A condensed, transferable procedure another agent could follow to accomplish this class of task. |
+| `novelty` | Exactly `"high"` or `"low"` — no other values, no free text. |
+
+### `novelty` semantics
+
+- **`novelty: "low"`** — The task matched an existing knowledge base entry. The reflection MUST cite that entry's id (e.g. `"kb-0142"`) inside `reusable_recipe`.
+- **`novelty: "high"`** — The task did not match any existing KB entry. No id may be cited.
+
+### Routing
+
+- Only records with `novelty: "high"` are forwarded to the knowledge extractor for ingestion as new KB entries.
+- Records with `novelty: "low"` are logged and discarded by the extractor; they are never ingested.
+- A task is not considered complete until the reflection block has been emitted with a valid `novelty` value.
