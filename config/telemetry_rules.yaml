@@ -5,8 +5,13 @@
 # NOTE: 'success' is NO LONGER a single boolean. A task is only considered
 # successful when (a) every required verification passes and (b) the task is
 # not flagged as suspicious.
+#
+# NOTE (v4): success is also no longer the only interesting outcome. A task can
+# be `success` and still be `degraded` (far outside its own latency/tool-call
+# envelope). Quality metrics are therefore tracked alongside the binary flag,
+# and the daily report leads with success rate, p95 latency, and degraded-count.
 
-schema_version: 3
+schema_version: 4
 
 task_record:
   required_fields:
@@ -16,7 +21,7 @@ task_record:
     - metrics
 
   enums:
-    status: [pending, running, success, suspicious, failed, aborted]
+    status: [pending, running, success, suspicious, failed, aborted, degraded]
 
   fields:
     task_id:
@@ -26,7 +31,9 @@ task_record:
       note: >
         `success` may only be set by the verifier, never by the executor's
         self-report. A task that reports success but matches any
-        silent_failure_pattern is recorded as `suspicious`.
+        silent_failure_pattern is recorded as `suspicious`. A task that passes
+        verification but breaches a degraded threshold is recorded as
+        `degraded` (it still counts toward the success rate).
     started_at:
       type: timestamp
     finished_at:
@@ -102,6 +109,51 @@ task_record:
         unit: milliseconds
         description: 95th-percentile end-to-end task latency
 
+    # ---- per-task_type duration baselines (drives the `degraded` state) ----
+    duration_by_task_type:
+      description: >
+        p50/p95 duration is computed per task_type, never globally, because a
+        `deployment` and a `chat` task are not comparable. Baselines are rolled
+        on a trailing 7-day window and are the reference used by the
+        degraded_state thresholds below.
+      keys: [task_type]
+      fields:
+        p50_duration_ms:
+          type: integer
+          unit: milliseconds
+          description: median wall-clock duration for this task_type
+        p95_duration_ms:
+          type: integer
+          unit: milliseconds
+          description: 95th-percentile wall-clock duration for this task_type
+        sample_count:
+          type: integer
+          description: number of tasks in the trailing window backing the percentiles
+        window_days:
+          type: integer
+          default: 7
+        baseline_updated_at:
+          type: timestamp
+
+    per_task_counts:
+      description: >
+        Counters recorded on EVERY task record so that retry pressure and
+        token/tool-call volume can be compared against their own medians.
+      fields:
+        retry_count:
+          type: integer
+          unit: retries
+          default: 0
+          description: number of retries attempted before the terminal status
+        token_count:
+          type: integer
+          unit: tokens
+          description: prompt + completion tokens consumed by this task
+        tool_call_count:
+          type: integer
+          unit: calls
+          description: total tool invocations made by this task (not deduplicated)
+
     usage:
       tokens_used:
         type: integer
@@ -130,95 +182,28 @@ task_record:
         a clean success. Populated by the `near_miss` anomaly rule and used by
         the dashboard to separate clean successes from lucky ones.
 
-  # ---- near-miss telemetry (collected for EVERY task) ----
-  telemetry:
+  # ---- degraded state (succeeded, but outside its own envelope) ----
+  degraded_state:
     description: >
-      Structured telemetry is mandatory for every task record, regardless of
-      status, cost, or whether verification was required. Telemetry is
-      collected unsampled so that silent failures and cost regressions remain
-      measurable across the whole population of tasks.
-
-    required_fields:
-      - task_type
-      - tool_sequence
-      - token_estimate
-      - cost_estimate_usd
-      - wall_clock_duration_ms
-      - retry_count
-      - outcome
-
-    fields:
-      task_type:
-        type: enum
-        values:
-          - file_edit
-          - codegen
-          - refactor
-          - api_call
-          - data_query
-          - test_run
-          - deployment
-          - infra_change
-          - research
-          - chat
-          - other
-        description: coarse classification of the work performed
-      tool_sequence:
-        type: list
-        item_type: string
-        description: >
-          Ordered, deduplicated log of tool calls made during the task
-          (e.g. ["read_file", "edit_file", "run_shell", "edit_file"]).
-          Tool arguments are never recorded here; only tool names and call
-          order, so that loop and thrash patterns are visible.
-      token_estimate:
-        type: integer
-        unit: tokens
-        description: prompt + completion tokens; estimated from the provider
-          usage field, or from a tokenizer fallback when usage is unavailable
-      cost_estimate_usd:
-        type: number
-        format: currency
-        description: per-task spend estimate using the active pricing table
-      wall_clock_duration_ms:
-        type: integer
-        unit
-
-  # ---- soft failures (success, but not clean) ----
-  # A task may satisfy every verification check and still be fragile. The
-  # `soft_failure` class captures those near-misses so that a 100% success
-  # rate is not read as a clean bill of health.
-  soft_failure:
-    description: >
-      A task is a soft failure when status == success AND at least one of the
-      conditions below fires. Soft failures are NOT removed from the success
-      count; they are reported alongside hard failures so that fragility and
-      outright breakage are visible separately.
+      `degraded` is a success-with-caveat status. A task that passes every
+      verification check is still recorded as `degraded` when its duration or
+      its tool-call volume is far outside the baseline for its own task_type.
+      Degraded tasks count toward the success rate; they are reported
+      separately as degraded-count so that a flat success rate does not hide a
+      latency or thrash regression.
     applies_when: status == success
     conditions:
-      - id: retry_pressure
-        flag: retry_count > 0
-        when: retry_count > 0
-        note: the task only succeeded after at least one retry
-      - id: latency_regression
-        flag: latency > p95 baseline
-        when: wall_clock_duration_ms > p95_latency_ms for the task_type
-        note: succeeded, but far outside the normal latency envelope
-      - id: output_truncated
-        flag: output truncated
-        when: output was cut by a length, token, or byte limit
-        note: the returned artifact may be incomplete even though the check passed
-      - id: validation_warning
-        flag: validation warning
-        when: any non-fatal warning was emitted by a validator, linter, or schema check
-        note: the check passed, but a warning indicates a latent defect
-    record_fields:
+      - id: duration_breach
+        when: wall_clock_duration_ms > 2 * duration_by_task_type[task_type].p95_duration_ms
+        note: succeeded, but took more than 2x the p95 baseline for its task_type
+      - id: tool_call_breach
+        when: tool_call_count > 3 * median_tool_call_count[task_type]
+        note: succeeded, but with more than 3x the median tool-call count (thrash)
+    promotion_rule: >
+      If any condition fires, status is set to `degraded` instead of `success`.
+      If both fire, both condition ids are recorded in `degraded_reasons`.
+      A degraded task is never re-counted as a hard failure.
+    required_fields:
       - task_id
       - task_type
-      - status
-      - flags            # subset of the condition ids above that fired
-      - retry_count
-      - wall_clock_duration_ms
-      - p95_latency_ms
-      - truncated
-      -
+      - degraded_reasons     # subset

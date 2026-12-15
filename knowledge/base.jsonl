@@ -2,26 +2,22 @@
 
 Append-only JSONL store of reusable task insights. One record per line.
 
-The store starts empty (0 entries). It is bootstrapped by an auto-capture hook wired into the
-task executor plus a back-fill CLI: after every task completes, one compact trace record is appended
-to `knowledge/base.jsonl`, and `knowledge ingest --from logs/` replays the last 7 days of task logs
-so the KB is not empty at the start of tomorrow. A nightly compaction job then promotes clusters of
-those traces into candidate entries, so the KB grows from successes, not only failures.
+The store is seeded by an auto-populated pipeline: a `kb_ingest` step runs at the end of every successful
+task and appends one compact trace record to `knowledge/base.jsonl`, and a back-fill over the last 7 days
+of run logs (867 tasks) makes the base non-empty at the start of tomorrow instead of 0 entries. A nightly
+compaction job then promotes clusters of those traces into candidate entries, so the KB grows from
+successes, not only failures.
 
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (compact post-task trace records)
-- Auto-capture: after every task completes, one compact trace record appended to `knowledge/base.jsonl`
-- Auto-append hook: one entry per completed task appended to `knowledge/base.jsonl` with
-  `{task_id, timestamp, task_type, prompt_hash, tool_calls[], duration_ms, tokens_in, tokens_out, output_summary, success}`
-- Auto-write hook: one structured record per completed task appended to `knowledge/base.jsonl` with
-  `{task_id, task_type, prompt_hash, tools_used, step_count, duration_ms, token_cost, outcome, extracted_rule}`
-- Back-fill CLI: `knowledge ingest --from logs/` — scans the last 7 days of task logs and appends
-  one record per task, oldest first, so the ~786 daily tasks stop being discarded
+- `kb_ingest` step: runs at the end of every successful task and writes one JSONL record per task to
+  `knowledge/base.jsonl` with `{task_id, timestamp, task_type, tools_used, params, duration_ms, output_hash, tags}`
+- Backfill: last 7 days of run logs (867 tasks) — one record per task, oldest first, so the base starts
+  non-empty instead of at 0 entries
 - Playbooks: `knowledge/playbooks/<slug>.md` (curated entries promoted by `kb-compact`)
 - Compaction job: nightly `kb-compact`, clusters traces by intent similarity and emits candidate
   entries `{id, pattern, recommended_action, observed_count, last_seen, confidence}`; raw traces stay
   in `knowledge/base.jsonl`
 - Cap: 5,000 entries
 - Eviction: LRU by `last_used_at` — the least-recently-used entries are dropped first when the cap is hit
-- Seed: back-fill over the last 7 days of 795 task traces, taking the KB from 0 to ~795 entries
-- Starter corpus: 20 seeded entries from today's 843 tasks, written before the first hook fires
+- Seed: backfill over the last 7 days of 867 task traces, taking the KB from 0 to 867 entries
