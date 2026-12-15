@@ -3,24 +3,32 @@
 ## Retrieval Slot
 
 ```
-{knowledge_context}
+{% if knowledge.hits %}Prior successful approaches for similar tasks:
+{% for k in knowledge.hits %}- {{ k.signature }} -> {{ k.tool_sequence }} ({{ k.seen_count }}x, avg {{ k.duration_ms }}ms)
+{% endfor %}{% endif %}
 ```
 
 Retrieval configuration:
 
-- **Source:** `knowledge/base.jsonl`
-- **Method:** similarity search over entry `intent` field, ranked against the current task description
-- **Limit:** top-3 entries by intent match
+- **Sources:** `knowledge/rules.yaml` and `knowledge/entries.jsonl`
+- **Key:** `task_signature` similarity against the current task description
+- **Method:** similarity search over `task_signature`, ranked against the current task description
+- **Limit:** top-3 entries by `task_signature` match
 - **Budget:** capped at 400 tokens; truncate on entry boundary, never mid-entry
 - **Empty result:** slot resolves to `(no playbook matched)`
 
 ## Prompt Body
 
 ```
+{% if knowledge.hits %}Prior successful approaches for similar tasks:
+{% for k in knowledge.hits %}- {{ k.signature }} -> {{ k.tool_sequence }} ({{ k.seen_count }}x, avg {{ k.duration_ms }}ms)
+{% endfor %}{% endif %}
 TASK: {task_description}
 
 RELEVANT PLAYBOOKS:
 {knowledge_context}
+
+If a prior approach above matches, reuse it and note any deviation in the result.
 
 If a matched playbook exists, follow its recipe unless evidence contradicts
 it; otherwise proceed freely and flag the task as novel.
