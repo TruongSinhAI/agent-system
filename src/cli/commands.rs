@@ -82,10 +82,49 @@ pub fn run_cli() -> Result<()> {
     match cli.command {
         Some(Commands::Run) => {
             println!("Starting orchestrator daemon...");
+            let config = crate::utils::config::SystemConfig::load("config/system_prompts.yaml")
+                .unwrap_or_else(|_| crate::utils::config::SystemConfig::default_config());
+            let llm_client = crate::llm::providers::get_default_provider()
+                .unwrap_or_else(|| crate::llm::client::LlmClient::new_ollama("http://localhost:11434"));
+            
+            let mut orchestrator = crate::core::orchestrator::AgentOrchestrator::new_with_config(&config, llm_client)?;
+            
+            println!("Processing tasks...");
+            orchestrator.process_next_task()?;
+            println!("Done!");
             Ok(())
         }
         Some(Commands::Autonomous) => {
             println!("Starting autonomous mode...");
+            
+            let config = crate::utils::config::SystemConfig::load("config/system_prompts.yaml")
+                .unwrap_or_else(|_| crate::utils::config::SystemConfig::default_config());
+            let llm_client = crate::llm::providers::get_default_provider()
+                .unwrap_or_else(|| crate::llm::client::LlmClient::new_ollama("http://localhost:11434"));
+            
+            let reflection_engine = crate::autonomous::self_reflection::SelfReflectionEngine::new(llm_client.clone())?;
+            let goal_generator = crate::autonomous::goal_generator::GoalGenerator::new(llm_client.clone());
+            let task_autogenerator = crate::autonomous::task_autogenerator::TaskAutoGenerator::new(llm_client.clone())?;
+            
+            println!("Running autonomous cycle...");
+            
+            let reflection = reflection_engine.reflect()?;
+            println!("Reflection: {} strengths, {} weaknesses", reflection.strengths.len(), reflection.weaknesses.len());
+            
+            let goals = goal_generator.generate_goals(&reflection)?;
+            println!("Generated {} goals", goals.len());
+            
+            for goal in &goals {
+                let tasks = task_autogenerator.generate_tasks_from_goal(goal)?;
+                println!("Goal '{}' -> {} tasks", goal.title, tasks.len());
+                
+                let mut store = crate::core::task_store::TaskStore::new("logs/tasks.db")?;
+                for task_desc in tasks {
+                    store.add_task(&task_desc, "autonomous", "normal")?;
+                }
+            }
+            
+            println!("Autonomous cycle complete!");
             Ok(())
         }
         Some(Commands::AddTask { description, source, priority }) => {

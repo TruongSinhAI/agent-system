@@ -8,6 +8,7 @@ mod utils;
 mod telegram;
 mod dashboard;
 mod cli;
+mod autonomous;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
