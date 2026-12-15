@@ -127,37 +127,4 @@ writes one structured record to `knowledge/entries.jsonl`:
 
 Writes are gated by a novelty check: the record's `intent_embedding` is
 compared against the embeddings of existing entries, and it is stored only if
-the maximum cosine similarity is below 0.85. Entries at or above that
-threshold are treated as duplicates of an existing pattern and are dropped
-rather than appended:
-
-    best = max(cosine(rec["intent_embedding"], e["intent_embedding"])
-               for e in index)
-    if best < 0.85:
-        buffer.append(rec)      # novel pattern
-    else:
-        drop(rec)               # duplicate of an existing entry
-
-Records are not written one at a time; they accumulate in an in-memory buffer
-and are batch-flushed to `knowledge/entries.jsonl` (and to the SQLite index)
-when either 50 records have buffered or 5 minutes have elapsed since the last
-flush, whichever comes first:
-
-    if len(buffer) >= 50 or elapsed() >= 300:
-        flush(buffer)           # append batch, rebuild index, clear buffer
-
-A flush is also forced on shutdown so no buffered record is lost.
-
-Seeding the empty store
------------------------
-Because `knowledge/entries.jsonl` starts empty, the first live runs would
-otherwise have no embeddings to compare against and would store every record
-as novel. `kb ingest --backfill` seeds the store by replaying the last 7 days
-of task logs through the same extraction, novelty gate, and batch-flush path:
-
-    kb ingest --backfill            # replay the last 7 days of task logs
-
-Backfill walks the logs in chronological order so that later duplicates are
-correctly suppressed by earlier entries, honours the same 50-record / 5-minute
-flush cadence, and reports the number of records replayed, stored, and dropped
-as duplicates.
+the maximum cosine similarity is below 0.85. Entries at

@@ -13,12 +13,23 @@ Provides the ``kb`` subcommand group with the following verbs:
                                         points at a JSON file holding the
                                         ordered step list (a list, or an object
                                         with a ``steps`` key).
-  kb search "<query>" [--k 5] [--min-confidence 0.6] [--kind K] [--json]
+  kb ingest [--since 7d] [--dry-run] [--json]
+                                        backfill the KB from historical task
+                                        logs: replay every task recorded in the
+                                        window (``--since``, default ``7d``) and
+                                        emit the procedures, diagnostics and
+                                        heuristics implied by each one.  With
+                                        ``--dry-run`` the derived entries are
+                                        only reported, nothing is written to the
+                                        index.
+  kb search "<query>" [--k 5] [--top-k 5] [--min-confidence 0.6] [--kind K] [--json]
                                         token-overlap scoring over the entry
                                         text blended with an exact trigger-hash
-                                        match; prints the matched steps so an
-                                        operator can eyeball quality before the
-                                        entry is trusted.
+                                        match; ``--top-k`` (alias ``--k``)
+                                        caps the number of hits returned,
+                                        default 5.  Prints the matched steps so
+                                        an operator can eyeball quality before
+                                        the entry is trusted.
   kb top [--by hits|score] [--limit 20] [--json]
                                         highest-value live entries; always
                                         prints a one-line summary (total
@@ -26,14 +37,21 @@ Provides the ``kb`` subcommand group with the following verbs:
   kb list [--kind procedure] [--sort hits|recent|alpha] [--limit 20] [--json]
                                         tabular dump of live entries with kind,
                                         hit count, confidence and age.
-  kb stats [--json]                     entry count, kind distribution, top-10
-                                        entries by hits, average hits per entry
-                                        and the count of stale entries unused
-                                        for more than 30 days.
-  kb prune [--older-than 90d] [--min-hits 1] [--dry-run] [--json]
+  kb stats [--json]                     entry count, kind distribution,
+                                        coverage by ``task_type`` (how many
+                                        entries serve each task type), oldest
+                                        and newest entry, duplicate rate
+                                        (near-identical entries as a share of
+                                        the index), top-10 entries by hits,
+                                        average hits per entry and the count of
+                                        stale entries unused for more than
+                                        30 days.
+  kb prune [--stale-days 30] [--older-than 90d] [--min-hits 1] [--dry-run] [--json]
                                         archive low-value entries to
                                         ``kb_archive/`` and drop them from the
-                                        live index.
+                                        live index.  ``--stale-days`` (default
+                                        30) archives entries with zero
+                                        retrievals for that many days.
   kb export [--format json|md] [--out PATH]
                                         write the knowledge base as JSON or as
                                         a human-readable ``KNOWLEDGE.md``.

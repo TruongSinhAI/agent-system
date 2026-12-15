@@ -19,8 +19,15 @@
 # tokens_out, retry_count, and tool_call_count must be present on every task
 # record; records missing any of them are rejected at ingest. The `alerting`
 # block below defines the thresholds that page on drift rather than on failure.
+#
+# NOTE (v7): the telemetry block is now explicitly keyed by task_type and also
+# carries tools_used[] and validation_result. Two new rules are mandatory:
+# `require_output_nonempty` (an empty or too-short output downgrades a passing
+# task to `degraded`) and `alert_on_perfect_streak` (a 100% success rate for 3
+# consecutive days is logged as a warning that the success definition may be
+# too weak to be meaningful).
 
-schema_version: 6
+schema_version: 7
 
 task_record:
   required_fields:
@@ -35,6 +42,8 @@ task_record:
     - tokens_out
     - retry_count
     - tool_call_count
+    - tools_used
+    - validation_result
 
   enums:
     status: [pending, running, success, suspicious, failed, aborted, degraded]
@@ -47,6 +56,7 @@ task_record:
       - schema_violation
       - assertion_failure
       - unknown
+    validation_result: [pass, fail, skipped, empty_output, too_short]
 
   fields:
     task_id:
@@ -55,7 +65,8 @@ task_record:
       type: string
       description: >
         Cluster key for baselines and for the promotion job. Required on every
-        record; a trace without it is rejected at ingest.
+        record; a trace without it is rejected at ingest. Also the key used by
+        the telemetry block and by per-task-type minimum output lengths.
     tool_sequence:
       type: list
       item_type: string
@@ -70,13 +81,15 @@ task_record:
         self-report. A task that reports success but matches any
         silent_failure_pattern is recorded as `suspicious`. A task that passes
         verification but breaches a degraded threshold is recorded as
-        `degraded` (it still counts toward the success rate).
+        `degraded` (it still counts toward the success rate). A task whose
+        output is empty or below its per-task-type minimum length is likewise
+        recorded as `degraded` under `rules.require_output_nonempty`.
     started_at:
       type: timestamp
     finished_at:
       type: timestamp
 
-    # ---- mandatory per-task telemetry (v6) ----
+    # ---- mandatory per-task telemetry (v6, extended in v7) ----
     duration_ms:
       type: integer
       unit: milliseconds
@@ -110,6 +123,23 @@ task_record:
       description: >
         Total tool invocations including retries and fallback substitutions;
         must equal len(tool_sequence).
+    tools_used:
+      type: list
+      item_type: string
+      required: true
+      description: >
+        De-duplicated set of distinct tools invoked by this task. Derived from
+        tool_sequence; must be present on every record. Used for per-task_type
+        tool-breadth baselines and for near-miss clustering.
+    validation_result:
+      type: enum
+      values: [pass, fail, skipped, empty_output, too_short]
+      required: true
+      description: >
+        Outcome of the post-condition check for this task. `pass` requires
+        verification.passed == true; `empty_output` and `too_short` are set by
+        the `require_output_nonempty` rule and force status == degraded even
+        when verification passed.
 
     # ---- verification (replaces bare success boolean) ----
     verification_required:
@@ -157,69 +187,4 @@ task_record:
           type: string
           description: id of automated checker or human who confirmed
 
-      # concrete acceptance thresholds
-      pass_criteria:
-        exit_code: "observed == 0"
-        file_exists: "path resolves to a regular file after execution"
-        http_response: "status_code >= 200 and status_code < 300"
-        schema_valid: "payload validates without errors"
-        state_query: "observed state equals expected state"
-
-  # ---- structured outcome record (emitted by EVERY task execution) ----
-  outcome_record:
-    description: >
-      Every task execution MUST emit exactly one structured outcome record.
-      The record is the single source of truth for the daily report, the
-      near-miss queue, and the promotion job. It is written before the task
-      record is finalised, so a missing or malformed record is a hard error.
-    emitted_by: verifier
-    required_fields:
-      - task_id
-      - task_type
-      - tool_sequence
-      - success
-      - near_miss
-      - retries
-      - latency_ms
-      - tokens
-      - error_class
-    fields:
-      task_id:
-        type: string
-      task_type:
-        type: string
-        description: cluster key; must match task_record.task_type
-      tool_sequence:
-        type: list
-        item_type: string
-        description: >
-          Ordered tool invocations, including repeated calls from retries and
-          any fallback tool substituted after a failure.
-      success:
-        type: boolean
-        note: >
-          True only when verification passed and no silent_failure_pattern
-          matched. Mirrors status == success or status == degraded.
-      near_miss:
-        type: boolean
-        default: false
-        description: true when the near_miss rule fired for this task.
-      retries:
-        type: integer
-        unit: retries
-        default: 0
-        description: retries attempted before the terminal outcome
-      latency_ms:
-        type: integer
-        unit: milliseconds
-        description: end-to-end wall-clock duration of this execution
-      tokens:
-        type: integer
-        unit: tokens
-        description: prompt + completion tokens consumed by this execution
-      error_class:
-        type: enum
-        values: [none, tool_error, timeout, rate_limit, auth,
-                 schema_violation, assertion_failure, unknown]
-        description: >
-          Coarse failure class. `
+      #
