@@ -10,9 +10,11 @@ into the long-lived columnar history ``metrics/history.parquet`` (override with
 ``metrics/history.db`` (SQLite; override with ``$TASK_METRICS_DB``), is appended
 to the flat task table ``metrics/tasks.parquet`` (override with
 ``$TASK_METRICS_PARQUET``), is written to the queryable trend store
-``metrics/history.db`` (SQLite; override with ``$TASK_METRICS_DB``), and — when
-it qualifies as a near-miss — is also appended to
-``metrics/near_misses.jsonl`` (override with ``$TASK_METRICS_NEAR_MISS_PATH``)::
+``metrics/history.db`` (SQLite; override with ``$TASK_METRICS_DB``), is rolled
+up once per UTC day into ``metrics/daily_<date>.json`` (override with
+``$TASK_METRICS_DAILY_ROLLUP``), and — when it qualifies as a near-miss — is
+also appended to ``metrics/near_misses.jsonl`` (override with
+``$TASK_METRICS_NEAR_MISS_PATH``)::
 
     {
       "schema_version": 7,
@@ -36,6 +38,7 @@ it qualifies as a near-miss — is also appended to
       "outcome_detail": "degraded_retry",
       "status": "success",
       "success": true,
+      "first_attempt_success": false,
       "retry_count": 1,
       "fallback_used": false,
       "self_correction_count": 2,
@@ -80,9 +83,15 @@ aliases ``estimated_cost_usd``.  ``duration_ms`` aliases ``latency_ms`` and is
 written by the same clock read, so the two can never disagree.  ``success`` is
 the old boolean, kept for backward compatibility: it is true exactly when
 ``status`` is ``"success"``, and readers that have not migrated to the graded
-``outcome`` label continue to read it unchanged.  ``degraded`` is true when the
-task completed but only via a fallback path — a retry, a partial verification,
-or a judge override — and is set at the same point as ``outcome_detail``.
+``outcome`` label continue to read it unchanged.  ``first_attempt_success`` is
+the narrower question the boolean cannot answer: it is true only when the task's
+first attempt satisfied its verification signal, with no retry, no fallback and
+no absorbed self-correction, so a task may be ``success: true`` and
+``first_attempt_success: false`` at the same time.  It is written at the same
+point as ``retry_count`` and is never inferred from it after the fact.
+``degraded`` is true when the task completed but only via a fallback path — a
+retry, a partial verification, or a judge override — and is set at the same
+point as ``outcome_detail``.
 ``fallback_used`` is the narrow, non-graded half of that: true only when a
 designated fallback path actually ran (cached answer, reduced model, stubbed
 tool, hand-written default), and it is set before the task returns so that the
@@ -90,23 +99,4 @@ fallback rate can be computed without re-reading ``outcome_detail``.
 ``output_bytes`` is the size of the artifact the task produced, measured after
 normalization and before any diffing step, and is zero for tasks that produce no
 artifact.
-``self_consistency_score`` is a 0–1 agreement score between the task's own
-result and a re-run of its verification signal; it is computed at write time
-from the two verification results and is ``null`` when verification ran only
-once.  ``self_reported_confidence`` is the 0–1 confidence the task reported for
-itself before verification ran, taken from the model's own confidence field when
-one is emitted and otherwise from the same normalization applied to
-``quality_score``; unlike ``quality_score`` it is never recomputed after the
-fact, which is what makes the gap between the two usable as a calibration
-signal.  ``self_correction_count`` counts in-task corrections that never
-surfaced as a task-level retry (re-parsed output, re-issued tool call with
-amended arguments, a rewritten patch before commit); it is incremented by the
-same call sites that emit a retry event but only when the retry is absorbed
-inside the task.  ``human_intervention_flag`` is a boolean set when the task
-pauses for, or is resumed by, a person — an approval prompt, a manual override
-of a verification verdict, or a hand-edit of the produced artifact.
-``steps_completed`` and ``steps_expected`` are taken from the plan the task was
-dispatched with, and are written even when the task aborts early.  All of the
-new fields are copied from values already computed during the task; none is
-re-derived at write time, with the single exceptions of ``quality_score`` and
-``self_consistency_score``, which are pure functions of fields already
+``self_consistency_score`` is a 0–1 agreement score between the task

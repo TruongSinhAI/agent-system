@@ -150,6 +150,32 @@ outcome_schema:
       note: >
         Guarantees the failure-review workflow always has input, even in a
         zero-failure week; near misses are reported separately from failures.
+    # (5) success-path capture: a clean success is a learning signal even when
+    # no failure occurred. If the task_signature is new to the knowledge base,
+    # or is present but still under-represented, the signature is appended to
+    # the pending-knowledge queue instead of being written straight to base.
+    success_capture:
+      applies_when: >
+        outcome == success AND (task_signature not in knowledge_base
+                                OR knowledge_entry.hit_count < 3)
+      action: append
+      queue: knowledge/pending.jsonl
+      dedupe_key: task_signature
+      on_duplicate: increment_occurrences   # never append a second row
+      fields:
+        - task_signature
+        - task_type
+        - complexity
+        - verifier_score
+        - confidence
+        - latency_ms
+        - occurrences
+        - first_seen
+        - last_seen
+      note: >
+        Signatures already at hit_count >= 3 are considered established and are
+        not re-queued; promotion out of the queue is handled by
+        `knowledge_promotion` below.
 
 # -----------------------------------------------------------------------------
 # DEGRADED LEDGER RULE
@@ -185,37 +211,4 @@ degraded_ledger:
 success_definition:
   requires_all_of:
     - executor_returned_without_exception   # (1) no raised/propagated error
-    - output_passed_task_class_validator    # (2) validator for the task_class
-    - no_manual_retry_or_human_escalation   # (3) zero human intervention
-  evaluator: task_class_validator
-  on_any_condition_unmet: not_success
-  audit:
-    emit_per_task: true                 # each task records which conditions held
-    fields:
-      - executor_returned_without_exception
-      - validator_id
-      - validator_result
-      - manual_retry
-      - human_escalation
-
-  rules:
-    # A task_class with no registered validator cannot be verified, so it is
-    # never stamped 'success' by default.
-    flag
-
-# -----------------------------------------------------------------------------
-# LEARNING
-# Single source of truth for the thresholds that the executor and the metrics
-# module previously held as hardcoded constants. Both components MUST read
-# these values at startup (and on policy reload) rather than embedding
-# literals, so a tuning change is a config edit and not a code change.
-# -----------------------------------------------------------------------------
-learning:
-  # Thresholds that mark a task as a near miss and therefore a learning signal.
-  near_miss_threshold:
-    retry_count: 1                     # >= 1 retry consumed
-    latency_multiplier: 3.0            # latency_ms > 3.0 x p95_latency_ms
-    token_multiplier: 3.0              # tokens_used > 3.0 x budget_for_task_type
-  kb_min_ingest_score: 0.55            # verifier_score floor for kb ingestion
-  kb_dedup_threshold: 0.92             # cosine similarity at which entries merge
-  kb_auto
+    - output_passed_task_class_validator    #

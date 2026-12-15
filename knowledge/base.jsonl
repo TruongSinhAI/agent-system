@@ -98,4 +98,4 @@ structured record
 `{task_id, timestamp, task_type, tools_used, input_signature, resolution_steps, duration_ms, retry_count}` is appended to
 `knowledge/base.jsonl`, and the store is seeded with the last 7 days of the 1221 completed tasks (retroactively extracted
 from task logs) so the empty knowledge base is not permanently empty, with the file capped at 10k entries using LRU
-eviction by recency.
+ev

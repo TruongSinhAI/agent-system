@@ -126,18 +126,4 @@ Operator knowledge-base group (SQLite/JSON backed):
         Append one knowledge entry. `<text>` is the free-text body,
         `--tags t1,t2` takes a comma-separated tag list, and
         `--source <task_id>` records the task the entry was distilled
-        from (`--source human` for an operator-authored lesson). The entry
-        is written with a freshly minted
-
-`kb` command group (ingest / query / stats / export):
-
-    python -m src.cli kb ingest [--since 7d] [--task-type X]
-        Batch-convert existing task logs into KB records. Every task log
-        created inside the `--since` window is walked, each one distilled
-
-`kb` command group (search / stats / promote / prune / export):
-
-    python -m src.cli kb search <query> [--top-k 5]
-        Semantic retrieval over the playbook store. `<query>` is matched
-        against entry bodies, tags, and signatures; `--top-k 5` caps the
-        result set at the five best matches. Each
+        from (`--source human` for an operator-authored lesson
