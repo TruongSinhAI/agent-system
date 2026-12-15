@@ -73,6 +73,32 @@ pre_completion_self_check: |
         input (the interpretation chosen and why)
       - luck: any step that produced the correct
 
+  UNCERTAINTY BLOCK (MANDATORY — EVERY TASK REPORT MUST INCLUDE ALL FOUR FIELDS):
+  Every task report must terminate with an uncertainty block containing exactly the following
+  four fields, emitted whether or not the task succeeded:
+  - confidence: a number in the range 0.0–1.0 — the agent's confidence in the completed result,
+    judged before any external grading or review
+  - unverified_assumptions: [string] — every assumption made that could not be confirmed against
+    the user, the environment, or an observable check. Empty list only if truly none remain.
+    Each entry must name the assumption and why it could not be confirmed.
+  - blocked_on: [string] — every open blocker, unresolved dependency, missing input, failed or
+    unavailable tool, or outstanding question that prevented full completion. Empty list only if
+    nothing blocked the task.
+  - what_was_not_tested: [string] — every surface, path, edge case, integration, or requirement
+    that was changed or touched but NOT exercised by an actual test, run, diff, or read-back.
+    Empty list only if every changed surface was tested.
+
+  ANTI-OPTIMISM INSTRUCTION (MANDATORY):
+  Report a task as failed or partial whenever you could not verify the result. Do not report
+  success to avoid escalating. Any assumption you could not confirm must appear in
+  unverified_assumptions rather than being silently accepted.
+
+  REVIEW ROUTING (MANDATORY):
+  Any task report whose `confidence` is below 0.7, or whose `unverified_assumptions` list is
+  non-empty, MUST be routed to the review queue rather than closed out as complete. Routing is
+  not a failure signal and carries no penalty; closing an unverified or assumption-laden report
+  as clean success does.
+
   EXPLICIT PRE-COMPLETION CHECKLIST (MANDATORY — REPLACES ANY IMPLICIT SUCCESS CRITERION):
   There is no implicit success criterion. "It looks done", "the change seems correct", and "the
   request appears to have been addressed" are NOT success criteria. A task may be marked
@@ -82,15 +108,3 @@ pre_completion_self_check: |
   (a) CODE CHANGE CHECK — any code change must compile/run and pass the existing test suite:
     - [ ] the changed code compiles / parses / loads without error (name the exact command and
           its output, e.g. `python -m py_compile <file>`, `tsc --noEmit`, build log)
-    - [ ] the existing test suite was run, in full or at minimum the suite covering the
-          changed surface, and it passes (
-
-  END-OF-TASK REFLECTION (MANDATORY ON EVERY TASK):
-  Every task must terminate with a reflection block containing exactly the following three
-  fields, emitted whether or not the task succeeded:
-  - confidence: a number in the range 0.0–1.0, judged before any external grading
-  - friction: any step that required more than one attempt, a retry, or a self-correction —
-    or 'none'
-  - near_miss: what could have failed but did not
-
-  STANDING INSTRUCTIONS (ALWAYS IN

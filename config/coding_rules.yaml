@@ -71,6 +71,61 @@ verification:
         must_run: true
         skip_allowed: false
         detected_conditions:
+task_outcome:
+  allowed_values:
+    - success
+    - unverified
+    - partial
+    - failed
+  success_requires_all:
+    - automated_tests_pass
+    - lint_and_typecheck_clean
+    - stated_acceptance_criteria_met
+  default_when_unverifiable: unverified
+  failures_feed_includes:
+    - failed
+    - partial
+    - unverified
+  rule: "A task with no executable verification step may not be counted toward success_rate; report it as 'unverified' instead."
+  outcome_must_be_explicitly_assigned: true
+  silent_success_default_is_not_allowed: true
+  unverified_tasks_reported_separately: true
+  outcome_mapping:
+    automated_checks_passed_and_acceptance_criteria_met: success
+    automated_checks_passed_but_acceptance_criteria_unmet: partial
+    automated_checks_ran_and_failed: failed
+    no_executable_verification_step_or_missing_artifact: unverified
+  unverified_outcome_requires_follow_up:
+    reason_must_be_recorded: true
+    follow_up_or_explicit_acceptance_required: true
+metrics:
+  tracked_together:
+    - success_rate
+    - verification_coverage
+  success_rate:
+    definition: tasks_marked_success / total_tasks
+    numerator_requires: automated_verification_step_passed
+    denominator: total_tasks
+    unverified_tasks_excluded_from_numerator: true
+    unverified_tasks_reported_separately: true
+    partial_tasks_excluded_from_numerator: true
+  verification_coverage:
+    definition: tasks_with_automated_checks / total_tasks
+    numerator: tasks_with_automated_checks
+    denominator: total_tasks
+    automated_check_sources:
+      - test_suite
+      - linter_or_type_checker
+      - schema_validation
+      - output_diff_check
+    measurement_window: rolling_7_days
+    measured_at: weekly_review
+    reported_alongside: success_rate
+    a_task_counts_as_covered_only_if_an_automated_check_ran_and_its_artifact_is_attached: true
+    self_reported_completion_does_not_count_as_coverage: true
+    zero_coverage_status: alert
+    coverage_gap_status: reported_not_silently_dropped
+    below_target_action: flag_for_review_and_record_reason
 knowledge_capture:
   enabled: true
   require_evidence: true
@@ -90,70 +145,3 @@ knowledge_capture:
       - id
       - trigger_pattern
       - context
-      - resolution
-      - verified_on
-      - source_task_id
-    optional_fields:
-      - related_entry_ids
-      - superseded_by
-      - confidence
-    validation:
-      entry_must_validate_against_entry_schema: true
-      entry_must_reference_an_existing_source_task_id: true
-      verified_on_must_be_a_resolvable_date_or_commit: true
-      duplicate_trigger_pattern_requires_superseded_by_or_related_entry_ids: true
-      invalid_entry_status: rejected_not_silently_dropped
-  lookup_rule:
-    rule_id: kb_lookup_before_task_start
-    statement: before_a_task_is_started_the_knowledge_base_is_queried_for_matching_trigger_patterns_and_the_top_matches_are_injected_into_the_task_context
-    trigger: task_start
-    phase: before_any_work_is_performed
-    steps:
-      - collect_task_description_and_declared_scope
-      - query_knowledge_base_for_matching_trigger_patterns
-      - rank_matches_by_specificity_and_recency
-      - inject_top_matches_into_task_context
-      - record_injected_entry_ids_in_the_task_record
-    top_k: 5
-    record_injected_entries: true
-    injected_entry_ids_logged_in_task_record: true
-    no_matches_is_an_accepted_outcome: true
-    lookup_may_be_skipped: false
-    silent_skip_status: not_compliant
-  write_back_rule:
-    rule_id: kb_write_back_after_learning_event
-    statement: after_any_task_that_involved_an_error_a_retry_a_user_correction_or_a_non_obvious_fix_exactly_one_knowledge_base_entry_is_appended
-    trigger: task_completion
-    mandatory_when_any_of:
-      - an_error_or_failure_occurred_and_was_resolved
-      - a_retry_or_rework_loop_was_required
-      - a_user_correction_or_rejection_changed_the_approach
-      - a_non_obvious_fix_was_applied
-      - a_root_cause_was_found_that_is_not_immediately_apparent_from_the_code
-    entry_count_per_qualifying_task: 1
-    entry_must_be_appended: true
-    source_task_id_must_be_linked: true
-    resolution_must_be_verified_not_hypothesized: true
-    unverified_resolution_status: not_captured
-    write_back_may_be_skipped: false
-    silent_skip_status: not_compliant
-  reviewable_target:
-    metric: knowledge_base_entries_appended_per_week
-    minimum_entries_per_week: 10
-    measurement_window: rolling_7_days
-    measured_at: weekly_review
-    target_status: reviewable_expectation_not_a_hard_pass_gate
-    below_target_action: flag_for_review_and_record_reason
-  zero_entry_alert:
-    condition: knowledge_base_entries_appended_in_window == 0
-    window: rolling_7_days
-    status: alert
-    treated_as: alert_not_silent_default
-    silent_zero_entry_status: violation
-    required_response:
-      - raise_kb_zero_entry_alert
-      - record_reason_for_zero_entries
-      - state_whether_qualifying_tasks_existed_but_were_not_captured
-      - assign_follow_up_or_explicitly_accept
-    zero_entries_with_qualifying_tasks_status: violation
-    zero_entries_without_qualifying_tasks_status: alert_only
