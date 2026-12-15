@@ -14,7 +14,8 @@ KB starts compounding on day one.
 - Eviction: LRU-by-`seen_count * recency`
 - Provenance: `auto` (ingest hook, backfill) | `human` (manual curation)
 - Consolidation: nightly, `scripts/consolidate_kb.py`
-- Seed: 20 highest-frequency task signatures from today's 596 tasks
+- Seed: 50 entries back-filled from the last 7 days of task logs (614 tasks today alone), highest-frequency signatures first
+- Dedupe: embedding-similarity threshold 0.92, collapsed into one canonical entry with `seen_count`
 - Throughput: ~539 tasks/day, deduped into a growing, queryable pattern library
 
 ## Auto-ingest hook
@@ -91,36 +92,4 @@ Properties:
 
 1. Only `outcome: "success"` runs are captured; failures and near misses stay in
    `kb/insights.jsonl` only.
-2. Exactly one line per task, appended single-write and line-buffered; `knowledge/base.jsonl` is
-   never rewritten in place.
-3. Capture is best-effort: serialization or I/O errors are swallowed and logged, never raised into
-   the task's `finally:` block.
-
-## Auto-bootstrapping capture pipeline
-
-On top of the compact capture record, every completed task also writes a **structured bootstrap
-entry** to `knowledge/base.jsonl`. This is the pipeline that makes the store self-seeding: no
-manual curation is required for the KB to accumulate signal from the very first run.
-
-`src/knowledge/bootstrap.py`:
-
-```python
-def bootstrap_capture(result: TaskResult) -> None: ...
-```
-
-Called from the same `finally:` block, after `record_run`:
-
-```python
-try:
-    return executor.run(task)
-finally:
-    record_run(result)
-    bootstrap_capture(result)   # structured entry, every outcome
-```
-
-Entry shape (one line per completed task, all outcomes):
-
-```json
-{
-  "task_id": "9f2c4be6-1d47-4a05-9c3e-7b1a8d0e5f21",
-  "timestamp": "2024-05-1
+2. Exactly one line per
