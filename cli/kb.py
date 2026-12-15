@@ -5,12 +5,23 @@ BM25 + embedding retrieval, plus wiring into the task planner.
 
 CLI surface:
 
-    kb search <query> [--k N]        ranked precedents with scores + hit counts
-    kb stats                         counts, top-hit signatures, cache hit rate,
-                                     average plan-replay savings (ms / tokens)
-    kb prune --stale-days 30         archive never-hit entries older than N days
-    kb export --format jsonl         stream the store as JSON Lines
-    kb import <file>                 merge a JSONL/JSON export back in
+    kb distill --since 7d --min-confidence 0.7
+                                 replays recent task traces, groups them by
+                                 task_signature, and emits candidate entries
+                                 from clusters that succeeded >=3 times with
+                                 identical tool sequences; prints a diff-style
+                                 preview before anything is written
+    kb add --text "..." --tags a,b
+                                 manual seeding of a single entry
+    kb stats                     entry count, top 10 most-hit entries, entries
+                                 never retrieved (dead weight), and entries
+                                 stale beyond 30 days
+    kb prune --confidence-below 0.4
+                                 decays or removes entries whose last 10 uses
+                                 failed
+
+`kb distill` is also registered as the daily scheduled job so distillation
+happens automatically without operator intervention.
 
 The group is registered in the main argparse entrypoint via
 `register_kb_commands(subparsers)` (a thin `register(app)` shim is provided for
@@ -18,16 +29,17 @@ click-based entrypoints).
 """
 
 import argparse
+import difflib
 import json
 import math
 import os
 import re
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------------
 # Text utilities
@@ -50,18 +62,4 @@ def tokenize(text: str) -> List[str]:
 
 
 def signature(text: str, max_tokens: int = 12) -> str:
-    """Canonical signature used for hit aggregation."""
-    return " ".join(tokenize(text)[:max_tokens])
-
-
-def _now() -> datetime:
-    return datetime.now()
-
-
-def _parse_iso(value: Optional[str]) -> Optional[datetime]:
-    if not value:
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        return
+    """
