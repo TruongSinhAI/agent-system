@@ -1,3 +1,10 @@
+{# retrieval step (runs before planning): kb_top3 = knowledge_base.retrieve(query=task_signature, top_k=3, order_by="success_count desc, median_duration asc") #}
+## Prior successful executions
+{# inject kb_top3 only; max 3 entries; keep this block under 400 tokens #}
+{% for e in kb_top3 %}- {{e.signature}} | tools_used: {{e.tools_used}} | arg_schema: {{e.arg_schema}} | median {{e.median_duration}}ms
+{% endfor %}
+Fallback: if no entry matches, emit `kb_signature: NEW` in the task record so auto_capture can seed the base.
+
 {% if kb_entries %}### Known-good playbooks for similar tasks (use as default plan, deviate only with justification) {% for e in kb_entries %} - {{e.signature }}: {{e.winning_recipe }} (used {{e.success_count}}x, avg {{e.avg_duration}}ms) {% endfor %}{% endif %}
 {# retrieval wiring: kb_entries = knowledge_base.retrieve(query=task_signature, top_k=3, order_by="success_count desc, avg_duration asc") #}
 {# metric: {% if kb_entries %} metrics.increment("kb_hit", value=len(kb_entries)) {% endif %} #}
