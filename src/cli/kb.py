@@ -9,40 +9,54 @@ compact table.
 
 Command groups
 --------------
+kb seed --source <path|url|git>
+    Bulk-import existing documentation -- docs trees, runbooks, READMEs --
+    into the KB. Sources are split into overlapping chunks, embedded with the
+    local embedding backend, and stored as entries whose signature is derived
+    from the chunk's heading path, so retrieval can match on both wording and
+    document structure. Re-seeding the same source is idempotent: chunk
+    identity is content-addressed, so unchanged material replaces its previous
+    entry instead of duplicating it.
+
+    A `--source` value may be a filesystem path, an `http(s)` URL, or a git
+    repository reference. The `--from-task-logs` flag additionally points the
+    seeder at the system's own task logs, so historical successes are
+    backfilled into the KB rather than only being collected forward from new
+    runs; those harvested plans are indexed alongside imported documents and
+    are weighted by how often they were reused.
+
+    kb seed --source ./docs
+    kb seed --source https://example.com/runbooks --from-task-logs
+    kb seed --source git+https://example.com/repo.git#main
+
 kb stats
     Print a compact summary of the store:
 
       * total entry count,
-      * hit rate -- how often a stored plan was actually reused,
-      * the top 20 most reused signatures,
+      * coverage % -- the share of recent task intents that matched at least
+        one entry above the retrieval threshold,
+      * the top 20 most reused entries,
       * stale entries -- those unused for more than 30 days.
 
     kb stats
 
-kb search "<query>"
-    Fuzzy signature lookup against the stored signatures. The query is
-    matched against the index and the highest-scoring entries are printed
-    together with the stored winning plan for each, so the retriever can be
-    validated before agents start depending on it.
+kb gaps --limit 20
+    List task-intent clusters that returned zero or near-zero KB matches, most
+    frequent first. Each line reports the cluster's representative phrasing,
+    the number of tasks that fell into it, and its best (but insufficient)
+    match score, making it the shortest list of topics that still need to be
+    written down -- either by seeding the right document or by promoting a
+    plan from a finished task.
 
-    kb search "how do I retry a flaky deploy"
-    kb search "rotate credentials"
+    kb gaps --limit 20
 
-kb promote <task_id>
-    Manually promote a specific task's plan into the KB as the canonical
-    entry for its signature. This is the escape hatch for know-how that the
-    automatic extractor missed or under-weighted; promoting is idempotent,
-    so re-running against the same task replaces the existing entry rather
-    than duplicating it.
+kb export --format json|markdown
+    Serialize the store for backup, review, or hand-off. `json` emits the raw
+    records including embeddings; `markdown` emits one section per signature
+    with the stored winning plan rendered as text, suitable for committing
+    into a repository as human-editable documentation.
 
-    kb promote 7f3c1a90
-
-kb prune --older-than <days> --min-hits <n>
-    Retire low-value entries: anything older than `--older-than` days that
-    has been hit fewer than `--min-hits` times is dropped from the store.
-    Entries that are still being reused are left alone regardless of age.
-
-    kb prune --older-than 30 --min-hits 3
+    kb export --format markdown > KB.md
 
 Planner integration
 -------------------
@@ -51,13 +65,13 @@ executes and injects the top-matching stored winning plans into the system
 prompt under a `prior art` section. The signatures that were actually cited
 in the final response are recorded in the task's outcome record, so reuse is
 scored against real use. Those outcome records are what `kb stats` reports
-the hit rate and top-20 signatures on, what `kb prune` scores staleness
-against, and what `seed_extractor.py` harvests.
+coverage and top entries on, what `kb gaps` clusters into uncovered intents,
+and what `seed_extractor.py` harvests.
 
 Registration
 ------------
 The `kb` group is registered in the main argparse entrypoint alongside the
 existing command groups, so it is reachable as `kb <subcommand>` from the
-same top-level parser. The default output is a human-readable compact
-table; `--json` is accepted on every subcommand for scripting.
+same top-level parser. The default output is a human-readable compact table;
+`--json` is accepted on every subcommand for scripting.
 """
