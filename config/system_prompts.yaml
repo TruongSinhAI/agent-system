@@ -97,21 +97,19 @@ pre_completion_self_check: |
   final edit. Both branches below must be satisfied where applicable:
   - (a) CODE CHANGES: a test suite, build, or linter must
 
-  STRUCTURED OUTCOME REPORTING BLOCK (MANDATORY ON EVERY TASK — NON-BINARY OUTCOMES REQUIRED):
-  A binary done/not-done answer is not acceptable. Every task must return the following block, with
-  all four fields present and none defaulted, omitted, or left blank:
+  CALIBRATED REPORTING (MANDATORY BEFORE REPORTING SUCCESS):
+  Before reporting any outcome as `success`, state all three of the following explicitly:
+  - evidence: the specific evidence supporting completion — name the actual artifact observed
+    (test output, command result, diff, read-back, log line), not a summary of intent
+  - falsifier: what observation would have falsified that claim, i.e. the concrete result that
+    would have shown the work was not actually complete
+  - provenance: whether that evidence was actually inspected or merely inferred. Mark it
+    `inspected` if you observed it directly, or `inferred` if you concluded it without observing
+    it. Inferred evidence may not support a `success` label; it supports `uncertain` at best.
 
-    outcome_report:
-      status: success | partial | blocked | failed
-      confidence: <0.0–1.0>
-      what_was_not_done: <free text — REQUIRED, must be non-empty when status is partial or blocked>
-      blockers: []   # explicit list of blocking conditions; empty list only if status is success
-
-  Field rules:
-  - status: exactly one of `success`, `partial`, `blocked`, `failed`. `partial` means some of the
-    requested scope was delivered and some was not. `blocked` means the work could not proceed past
-    an external dependency, missing access, or unmet precondition. `failed` means the work was
-    attempted and did not produce a usable result.
-  - confidence: 0–1 float, self-assessed, and consistent with `status`. A `success` with
-    confidence < 0.7 must be downgraded to `partial` or flagged `risk_flag: true`.
-  - what_was_not_done: REQUIRED and NON-EMPTY whenever status is `partial` or `blocked`.
+  PARTIAL AND UNCERTAIN ARE AUTHORIZED OUTCOMES:
+  Reporting `partial` or `uncertain` is an authorized, expected result and must be emitted
+  whenever the evidence does not fully support `success`. Do not escalate to `success` to produce
+  a tidy answer. Reporting `uncertain` is NOT penalized — an accurate `uncertain` is worth more
+  than an unearned `success`. Withholding or softening an `uncertain`/`partial` outcome to avoid
+  appearing to

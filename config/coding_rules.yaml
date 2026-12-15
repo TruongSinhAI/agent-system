@@ -18,6 +18,33 @@ success_criteria:
     - schema_validation
     - build_exit_0
 
+task_acceptance:
+  declare_before_execution: true
+  required_fields:
+    - verification_command
+    - expected_exit_code
+    - required_tests
+    - allowed_outcomes
+  verification_command: <str>
+  expected_exit_code: 0
+  required_tests:
+    - <str>
+  allowed_outcomes:
+    - PASS
+    - FAIL
+    - PARTIAL
+    - BLOCKED
+  rules:
+    record_success_only_if_verification_passed: true
+    success_conditions:
+      - verification_command_exits_with_expected_exit_code
+      - named_test_suite_passes
+    success_without_passing_verification: forbidden
+    undeclarable_verification_outcome: BLOCKED
+    blocked_is_not_success: true
+    partial_is_not_success: true
+    acceptance_declared_after_execution: invalid
+
 task_telemetry:
   record:
     - attempts
@@ -97,7 +124,9 @@ weekly_summary_report:
       success_condition: retries == 0
       requires_objective_check: true
       objective_check_source: success_criteria.allowed_checks
+      acceptance_gate_source: task_acceptance.rules.success_conditions
       counts_retried_tasks_as_success: false
+      counts_blocked_tasks_as_success: false
       excludes_self_reported: true
     secondary_figure: self_reported_success_rate
     self_reported_success_rate:
