@@ -1,0 +1,172 @@
+# knowledge_base.yaml
+# Bootstrap seed for the agent knowledge base.
+# Retrieval contract: filter on {domain, task_type, severity} BEFORE any text matching.
+# Never fall back to flat full-text search when a tag filter can express the query.
+
+schema_version: 1
+tags_required: [domain, task_type, severity]
+severity_levels: [info, warning, critical]
+
+entries:
+
+  # ---------- tool quirks & rate limits ----------
+
+  - id: kb-001
+    domain: tooling
+    task_type: [web_scrape, research]
+    severity: warning
+    title: fetch_page drops meta/og tags and returns rendered-text only
+    body: >
+      fetch_page returns visible text; <meta>, <link rel=canonical>, and JSON-LD
+      blocks are stripped. If you need structured metadata, call fetch_raw_html
+      and parse it yourself. Do not infer "page has no description" from
+      fetch_page output.
+
+  - id: kb-002
+    domain: rate_limits
+    task_type: [web_scrape]
+    severity: critical
+    title: 5 req/sec per host hard ceiling; 429s are token-bucket, not QPS
+    body: >
+      Exceeding 5 requests/second to a single host returns 429 with
+      Retry-After. The bucket refills at 1/sec, so a burst of 5 then a 1s pause
+      is sustainable. Retrying immediately without honoring Retry-After
+      re-arms the bucket and extends the penalty.
+
+  - id: kb-003
+    domain: rate_limits
+    task_type: [llm_call, codegen]
+    severity: critical
+    title: completion API allows 60 req/min and 4 concurrent streams
+    body: >
+      60 requests/min and 4 concurrent streams. The 5th concurrent stream is
+      queued silently for up to 30s before erroring with 529. Cap the pool at 3
+      to leave headroom for retries.
+
+  - id: kb-004
+    domain: tooling
+    task_type: [file_edit, codegen]
+    severity: warning
+    title: write_file is not atomic and truncates before writing
+    body: >
+      write_file truncates the target, then writes. A crash mid-write leaves a
+      zero-length file. For files over ~50KB, write to a .tmp path and rename.
+      Never write_file into a path that is also being read in the same step.
+
+  - id: kb-005
+    domain: tooling
+    task_type: [shell_exec]
+    severity: warning
+    title: shell_exec has no stdin and a 120s wall clock
+    body: >
+      shell_exec runs with stdin closed and kills the process at 120s.
+      Interactive prompts hang until the kill. Pass flags explicitly
+      (--yes, --non-interactive) and set a timeout inside the command too.
+
+  # ---------- canonical prompt templates ----------
+
+  - id: kb-006
+    domain: prompt_templates
+    task_type: [codegen]
+    severity: info
+    title: canonical codegen template
+    body: >
+      TEMPLATE/codegen: "Task: {goal}\nConstraints: {constraints}\nFiles:
+      {file_list}\nExisting signatures (do not change): {signatures}\nOutput:
+      full file contents only, no prose, no diff markers."
+
+  - id: kb-007
+    domain: prompt_templates
+    task_type: [review]
+    severity: info
+    title: canonical review template
+    body: >
+      TEMPLATE/review: "Diff:\n{diff}\nFor each finding emit exactly:
+      severity | file:line | one-sentence defect | minimal fix. No summary
+      paragraph. Skip style-only nits unless severity is critical."
+
+  - id: kb-008
+    domain: prompt_templates
+    task_type: [research]
+    severity: info
+    title: canonical research template
+    body: >
+      TEMPLATE/research: "Question: {question}\nAllowed sources: {allowlist}\n
+      Answer in <=200 words. Cite each claim as [n]. If sources disagree, state
+      both and mark confidence low. Do not add sources not in the allowlist."
+
+  - id: kb-009
+    domain: prompt_templates
+    task_type: [summarize]
+    severity: info
+    title: canonical summarize template
+    body: >
+      TEMPLATE/summarize: "Source: {source}\nTarget length: {words} words.\n
+      Preserve: numbers, names, dates, and every explicit decision. Drop:
+      hedging, restated context, and boilerplate."
+
+  # ---------- retry / backoff policy ----------
+
+  - id: kb-010
+    domain: retry_policy
+    task_type: [all]
+    severity: critical
+    title: exact backoff schedule — 1s, 2s, 4s, 8s, 16s, max 5 attempts
+    body: >
+      delay_n = min(2^(n-1), 16) seconds, full jitter: sleep uniform(0, delay_n).
+      Max 5 attempts. Retry only on {408, 429, 500, 502, 503, 504, ECONNRESET,
+      ETIMEDOUT}. Never retry 400, 401, 403, 404, 422. Honor Retry-After when
+      present and treat it as a floor, not a cap.
+
+  - id: kb-011
+    domain: retry_policy
+    task_type: [file_edit, shell_exec]
+    severity: critical
+    title: non-idempotent operations retry at most once
+    body: >
+      POST, write_file, shell_exec, and any command with side effects are not
+      idempotent. Retry once, then surface the error. Do not blanket-retry a
+      mutation loop; a duplicate write is worse than a reported failure.
+
+  - id: kb-012
+    domain: retry_policy
+    task_type: [llm_call]
+    severity: warning
+    title: stream truncation counts as a retryable failure
+    body: >
+      A stream that ends before finish_reason is a failure, not a short answer.
+      Re-issue with the same seed and temperature. Two truncations in a row on
+      the same prompt means the prompt is too long — truncate context, do not
+      retry a third time.
+
+  # ---------- anti-patterns ----------
+
+  - id: kb-013
+    domain: anti_patterns
+    task_type: [all]
+    severity: critical
+    title: do not re-read a file you just wrote in the same step
+    body: >
+      write_file returns the byte count you wrote. Re-reading to "verify" costs
+      a round trip, risks a stale cache hit, and cannot catch a logic error
+      anyway. Verify by test, not by re-read.
+
+  - id: kb-014
+    domain: anti_patterns
+    task_type: [codegen, file_edit]
+    severity: critical
+    title: do not regenerate a whole file to change one line
+    body: >
+      Full-file rewrites discard unshown regions and silently revert unrelated
+      edits made by other steps. Use a targeted patch for edits under ~30
+      changed lines; reserve full rewrite for files under 200 lines.
+
+  - id: kb-015
+    domain: anti_patterns
+    task_type: [research, web_scrape]
+    severity: warning
+    title: do not fan out more than 4 concurrent fetches to one host
+    body: >
+      Parallel fetches to a single host exhaust the token bucket in under a
+      second and convert a fast task into a 429 backoff chain. Parallelize
+      across hosts; serialize within a host.

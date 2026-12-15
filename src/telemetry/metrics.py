@@ -2,7 +2,7 @@ Task telemetry: per-task metrics, emitted as JSON lines and rolled up daily.
 
 Replaces the old binary success/failure counter with structured collection.
 Every completed task appends exactly one JSON line to
-``logs/metrics.jsonl`` (override with ``$TASK_METRICS_PATH``)::
+``data/metrics.jsonl`` (override with ``$TASK_METRICS_PATH``)::
 
     {
       "schema_version": 4,
@@ -59,11 +59,15 @@ timestamps are authoritative: if ``finished_at`` is missing (process
 
 ## Metrics collector
 
-A metrics collector appends one JSONL row per completed task to
-``logs/telemetry.jsonl`` (override with ``$TASK_TELEMETRY_PATH``).  The row
-is intentionally narrow — one flat record per task, no nesting — so it can be
-streamed, grepped, and loaded by the rollup without parsing the richer
-``logs/metrics.jsonl`` envelope::
+The collector appends one JSONL row per completed task to
+``data/metrics.jsonl`` (override with ``$TASK_METRICS_PATH``).  It is no
+longer limited to a binary success/failure flag: each row records
+``duration_ms``, ``token_in``, ``token_cost``, ``retry_count``,
+``tool_calls`` and ``task_type`` alongside the outcome, so latency, cost,
+machinery and kind of work are all recoverable from the same stream.  The
+row is intentionally flat — no nesting — so it can be streamed, grepped, and
+loaded by the rollup and by ``metrics report`` without parsing the richer
+envelope above::
 
     {
       "ts": "2024-05-17T09:12:44.512310Z",
@@ -117,3 +121,11 @@ for a window is the only one that should be read.
         "per_task_out": 808
       },
       "tool_calls": {
+
+## Reporting
+
+``metrics report --window 7d`` reads the collector rows in the trailing
+seven days and prints latency percentiles, cost per task, cost broken down
+by ``task_type``, and the retry rate.  The window is rolling and
+half-open — ``(now - 7d, now]`` — matching the rollup writer, so the report
+and the newest ``7d`` rollup line agree by

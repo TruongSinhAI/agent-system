@@ -119,3 +119,21 @@ Playbook surface added for the agent runtime:
 
     python -m src.cli kb search <query> [--top-k N] [--json]
         Hybrid BM25 + embedding retrieval over the playbook store.
+
+Operator knowledge-base group (SQLite/JSON backed):
+
+    python -m src.cli kb add <text> --tags t1,t2 --source <task_id>
+        Append one knowledge entry. `<text>` is the free-text body,
+        `--tags t1,t2` takes a comma-separated tag list, and
+        `--source <task_id>` records the task the entry was distilled
+        from (`--source human` for an operator-authored lesson). The entry
+        is written with a freshly minted id, `created_at` stamped with the
+        current UTC time, `hit_count` 0, and `last_hit_at` null.
+
+    python -m src.cli kb search <query> --limit 5
+        Rank the store against `<query>` and print the top-N entries,
+        highest score first. `--limit` (alias `--top-k`) caps the result
+        set and defaults to 5. Each hit is stamped with a bumped
+        `hit_count` and a fresh `last_hit_at` so reuse is visible.
+
+    python -m src.cli kb list --tag <tag

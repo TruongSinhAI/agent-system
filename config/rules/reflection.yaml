@@ -16,4 +16,14 @@ reflection:
       actions:
         - increment_entry_usage(id)
         - if actual_tool_sequence != playbook.tool_sequence then append divergence_note
+
+    - id: kb_candidate_capture
+      when: task.completed AND (tool_calls >= 2 OR unexpected_result == true) AND no_reflect != true
+      action: append_line_to_file
+      target: data/kb_candidates.jsonl
+      line_format: 'PATTERN: <condition> -> <action> | TAGS: <csv>'
+      constraints:
+        - max_candidates_per_task: 1
+        - emit_before_reporting_completion: true
+        - skip_if: no_reflect == true
 ```
