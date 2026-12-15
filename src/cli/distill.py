@@ -12,6 +12,18 @@ Scheduled as a daily cron at 02:00.
 
     system distill [--window 7d] [--min-count 3] [--dry-run]
     system distill --rollback
+
+The `distill` command is the promotion front-end: it reads task logs,
+groups traces by intent cluster, promotes any pattern seen >= 3 times with
+100% success into a KB candidate, dedupes against existing entries by
+embedding cosine similarity > 0.92, and assigns
+confidence = min(1.0, support / 20).
+
+    distill --window 7d --min-support 3 \
+            --output knowledge/base.jsonl --dry-run
+    distill --prune --stale-days 60
+
+Registered with the scheduler as a nightly job (03:30).
 """
 
 from __future__ import annotations
@@ -41,6 +53,13 @@ DEFAULT_SINCE = "7d"
 DEFAULT_WINDOW = "7d"
 CRON_SCHEDULE = "0 2 * * *"  # daily at 02:00
 
+# `distill` promotion knobs
+MIN_SUPPORT = 3
+PROMOTE_THRESHOLD = 0.92
+CONFIDENCE_DIVISOR = 20.0
+DEFAULT_STALE_DAYS = 60
+NIGHTLY_SCHEDULE = "30 3 * * *"  # nightly distill job
+
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 
 
@@ -61,6 +80,12 @@ def parse_since(value: str, now: datetime | None = None) -> datetime:
     except ValueError:
         raise ValueError(f"bad --since value {value!r}") from None
     return now - timedelta(seconds=amount * DURATION_UNITS[unit])
+
+
+def parse_days(value: str) -> int:
+    """Parse a duration into whole days (used by --stale-days)."""
+    seconds = parse_since(value).total_seconds()
+    return max(1, int(seconds // 86400))
 
 
 # --------------------------------------------------------------------------- #
@@ -86,6 +111,33 @@ class Candidate:
     outcome: str
     count: int
     example: dict
+
+
+@dataclass
+class KBEntry:
+    """A promoted knowledge-base candidate."""
+
+    intent: str
+    tool_sequence: tuple[str, ...]
+    support: int
+    successes: int
+    confidence: float
+    vector: list[float]
+    last_used: datetime
+    use_count: int = 0
+    demoted: bool = False
+
+    def as_dict(self) -> dict:
+        return {
+            "intent": self.intent,
+            "tools": list(self.tool_sequence),
+            "support": self.support,
+            "successes": self.successes,
+            "confidence": round(self.confidence, 4),
+            "use_count": self.use_count,
+            "demoted": self.demoted,
+            "last_used": self.last_used.isoformat(),
+        }
 
 
 @dataclass
@@ -136,101 +188,4 @@ def append_jsonl(path: Path, rows: Iterable[dict], dry_run: bool) -> None:
     if dry_run or not rows:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(row, sort_keys=True) + "\n")
-
-
-def write_store(path: Path, entries: list[dict], dry_run: bool) -> None:
-    if dry_run:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as fh:
-        for entry in entries:
-            fh.write(json.dumps(entry, sort_keys=True) + "\n")
-    tmp.replace(path)
-
-
-def write_json(path: Path, payload: dict, dry_run: bool) -> None:
-    if dry_run:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as fh:
-        json.dump(payload, fh, sort_keys=True, indent=2)
-    tmp.replace(path)
-
-
-# --------------------------------------------------------------------------- #
-# embedding similarity (placeholder backend; swap for a real model)
-# --------------------------------------------------------------------------- #
-def embed(text: str) -> list[float]:
-    vec = [0.0] * 64
-    for tok in text.lower().split():
-        vec[hash(tok) % 64] += 1.0
-    norm = sum(v * v for v in vec) ** 0.5 or 1.0
-    return [v / norm for v in vec]
-
-
-def cosine(a: list[float], b: list[float]) -> float:
-    return sum(x * y for x, y in zip(a, b))
-
-
-def signature(candidate: Candidate) -> str:
-    return " -> ".join(candidate.tool_sequence) + f" [{candidate.outcome}] on {candidate.task_type}"
-
-
-def task_signature(record: TaskRecord) -> str:
-    """Stable clustering key for a raw task trace."""
-    return "|".join(
-        [
-            record.task_type,
-            ",".join(record.tool_sequence),
-            record.outcome,
-        ]
-    )
-
-
-# --------------------------------------------------------------------------- #
-# distillation
-# --------------------------------------------------------------------------- #
-def load_tasks(since: datetime) -> list[TaskRecord]:
-    tasks: list[TaskRecord] = []
-    for row in read_jsonl(LOG_PATH):
-        try:
-            ts = datetime.fromisoformat(row["ts"])
-        except (KeyError, ValueError):
-            continue
-        if ts < since:
-            continue
-        tasks.append(
-            TaskRecord(
-                task_type=row.get("task_type", "unknown"),
-                tool_sequence=tuple(row.get("tools", [])),
-                outcome=row.get("outcome", "unknown"),
-                ts=ts,
-                raw=row,
-            )
-        )
-    return tasks
-
-
-def group(tasks: list[TaskRecord]) -> list[Candidate]:
-    buckets: dict[tuple, list[TaskRecord]] = defaultdict(list)
-    for task in tasks:
-        buckets[task.key].append(task)
-    candidates = []
-    for key, rows in buckets.items():
-        if len(rows) < MIN_PATTERN_COUNT:
-            continue
-        candidates.append(
-            Candidate(
-                task_type=key[0],
-                tool_sequence=key[1],
-                outcome=key[2],
-                count=len(rows),
-                example=rows[-1].raw,
-            )
-        )
-    return sorted
+    with path.open("a", encoding="utf

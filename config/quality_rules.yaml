@@ -60,7 +60,6 @@ success_thresholds:
 | Band | Condition | Class |
 |---|---|---|
 | success | `score >= 0.75` | `soft_failure` or `clean_success` (see §5) |
-|
 
 ---
 
@@ -98,4 +97,69 @@ success_definition:
 | 3 — latency budget | `degraded` (never `success`) |
 
 Any task failing gate 2 or gate 3 is recorded as `degraded`, not `success`, and counts toward the
-degrading-signal count used by `
+degrading-signal count used by the `degraded_rate` metric in §1.
+
+---
+
+## 5. Near-miss detection rule set
+
+A 100% `success_rate` is not evidence of health: it can hide fragility. Any task that scores
+`≥ 0.75` (i.e. would otherwise be `clean_success`) is re-classified as `soft_failure` if **any**
+of the following degrading signals fires. The signals are evaluated independently and are
+disjunctive — one hit is enough.
+
+```yaml
+soft_failure_signals:
+  retry_used:
+    rule: retry_count > 0
+    signal: retry_used
+
+  self_correction_spam:
+    rule: self_correction_count > 1
+    signal: self_correction_spam
+
+  latency_outlier:
+    rule: total_latency > 3 * p95_latency[intent_cluster]
+    signal: latency_outlier
+
+  post_hoc_validation_fail:
+    rule: final_output_failed_schema_or_validation_check
+    signal: post_hoc_validation_fail
+```
+
+| Signal | Fires when | Why it indicates fragility |
+|---|---|---|
+| `retry_used` | `retry_count > 0` | The first attempt was not good enough; success was recovered, not produced |
+| `self_correction_spam` | `self_correction_count > 1` | The task needed repeated self-repair before stabilizing |
+| `latency_outlier` | `total_latency > 3 × p95` for its intent cluster | Correct but pathologically slow relative to peers |
+| `post_hoc_validation_fail` | Final output failed a post-hoc schema/validation check | The result only looked acceptable at the in-loop gate |
+
+Classification after signal evaluation:
+
+- `score ≥ 0.75` **and** 0 signals ⇒ `clean_success`
+- `score ≥ 0.75` **and** ≥ 1 signal ⇒ `soft_failure`
+- `0.50 ≤ score < 0.75` ⇒ `near_miss`
+- `score < 0.50` ⇒ `hard_failure`
+
+### 5.1 Reporting
+
+`soft_failure_rate` is reported **alongside** `success_rate` in the daily summary, never as a
+separate or optional metric:
+
+```
+success_rate      = (clean_success + soft_failure) / total_tasks
+soft_failure_rate = soft_failure / total_tasks
+```
+
+A day with `success_rate = 1.0` and `soft_failure_rate > 0` is reported as fully successful **and**
+degraded, so the two numbers are always read together.
+
+### 5.2 Knowledge-base auto-filing
+
+Every `soft_failure` is auto-filed into the KB as an `error_avoidance` entry with
+`confidence: 0.5`:
+
+```yaml
+kb_auto_file:
+  trigger: outcome_class == soft_failure
+  entry_type: error_avoidance

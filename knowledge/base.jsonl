@@ -41,6 +41,12 @@ written by a `kb_ingest` post-task hook that runs after every successful task an
 >3 tool calls — and seeded with the first 20 entries from today's 1101 tasks by clustering on `task_type`, so the base
 starts non-empty rather than at 0.
 
+The empty base is now bootstrapped by a back-fill job that seeds 200-400 entries from the last 30 days of successful
+task traces, each in the schema
+`{id, pattern_type: 'task_template|tool_sequence|param_heuristic|error_avoidance', trigger_conditions, action, observed_outcome, source_task_ids[], confidence, created_at, use_count, last_used_at}`,
+and the seed run clusters the 1125 tasks run today on normalized intent, recording the winning tool sequence per
+cluster.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
@@ -69,3 +75,4 @@ starts non-empty rather than at 0.
 - Post-task ingest hook: `kb_ingest` — runs after every successful task and writes one entry in the strict schema
   `{id, timestamp, task_type, prompt_hash, inputs_summary, action_taken, outcome, confidence, tags[], superseded_by}`
   when the `task_type` is new, the duration exceeds 2x the moving average for that
+- Back-fill job: `scripts/kb_backfill.py` — seeds 200-

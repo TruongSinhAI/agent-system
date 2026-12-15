@@ -2,13 +2,14 @@ Task telemetry: per-task metrics, emitted as JSON lines and rolled up daily.
 
 Replaces the old binary success/failure counter with structured collection.
 Every completed task appends exactly one JSON line to
-``data/metrics.jsonl`` (override with ``$TASK_METRICS_PATH``) and is
-persisted to the per-day shard ``metrics/daily/<date>.jsonl``, where
-``<date>`` is the UTC date of ``finished_at`` (override with
-``$TASK_METRICS_DAILY_PATH``)::
+``data/metrics.jsonl`` (override with ``$TASK_METRICS_PATH``), is persisted to
+the per-day shard ``metrics/daily/<date>.jsonl``, where ``<date>`` is the UTC
+date of ``finished_at`` (override with ``$TASK_METRICS_DAILY_PATH``), and is
+folded into the long-lived columnar history ``metrics/history.parquet``
+(override with ``$TASK_METRICS_HISTORY``)::
 
     {
-      "schema_version": 4,
+      "schema_version": 5,
       "task_id": "task-0187",
       "task_type": "refactor",
       "started_at": "2024-05-17T09:12:43.228090Z",
@@ -25,6 +26,8 @@ persisted to the per-day shard ``metrics/daily/<date>.jsonl``, where
       "outcome_detail": "degraded_retry",
       "status": "success",
       "retry_count": 1,
+      "self_correction_count": 2,
+      "human_intervention_flag": false,
       "tool_calls": 6,
       "tool_call_count": 6,
       "tool_calls_count": 6,
@@ -45,18 +48,26 @@ persisted to the per-day shard ``metrics/daily/<date>.jsonl``, where
     }
 
 The record is deliberately wider than the old boolean.  Alongside the
-outcome label it now carries ``duration_ms``, ``prompt_tokens``,
-``completion_tokens``, ``tool_call_count``, ``retry_count``, ``cache_hit``
-and the ``degraded`` flag, so that "did it work", "how long did it take",
-"what did it cost" and "how much machinery did it burn" are all answerable
-from one row.  ``prompt_tokens`` and ``completion_tokens`` are the canonical
-names; ``tokens_in`` / ``tokens_out`` are retained as aliases for existing
-readers, and ``tool_call_count`` aliases ``tool_calls`` /
-``tool_calls_count``.  ``cost_usd`` aliases ``estimated_cost_usd``.
-``degraded`` is true when the task completed but only via a fallback path —
-a retry, a partial verification, or a judge override — and is set at the
-same point as ``outcome_detail``.  All seven new fields are copied from
-values already computed during the task; none is re-derived at write time.
+outcome label it now carries ``latency_ms``, ``prompt_tokens``,
+``completion_tokens``, ``tool_call_count``, ``retry_count``,
+``self_correction_count``, ``human_intervention_flag``, ``cache_hit`` and the
+``degraded`` flag, so that "did it work", "how long did it take", "what did it
+cost", "how much machinery did it burn" and "how much of it needed fixing or a
+person" are all answerable from one row.  ``prompt_tokens`` and
+``completion_tokens`` are the canonical names; ``tokens_in`` / ``tokens_out``
+are retained as aliases for existing readers, and ``tool_call_count`` aliases
+``tool_calls`` / ``tool_calls_count``.  ``cost_usd`` aliases
+``estimated_cost_usd``.  ``degraded`` is true when the task completed but only
+via a fallback path — a retry, a partial verification, or a judge override —
+and is set at the same point as ``outcome_detail``.  ``self_correction_count``
+counts in-task corrections that never surfaced as a task-level retry (re-parsed
+output, re-issued tool call with amended arguments, a rewritten patch before
+commit); it is incremented by the same call sites that emit a retry event but
+only when the retry is absorbed inside the task.  ``human_intervention_flag``
+is a boolean set when the task pauses for, or is resumed by, a person — an
+approval prompt, a manual override of a verification verdict, or a hand-edit of
+the produced artifact.  All nine new fields are copied from values already
+computed during the task; none is re-derived at write time.
 
 Timing is captured as two timestamps, ``started_at`` and ``finished_at``
 (both UTC, ISO-8601), with ``latency_ms`` derived as
@@ -70,7 +81,7 @@ computed over ``latency_ms``, never over a pre-rounded duration.
 Measured dimensions
 -------------------
 
-The schema is no longer a success/failure counter.  It carries four
+The schema is no longer a success/failure counter.  It carries six
 independent dimensions, each aggregated per ``task_type``:
 
 1. **Latency.**  ``latency_ms`` per task, rolled up to p50, p95 and p99 per
@@ -84,51 +95,29 @@ independent dimensions, each aggregated per ``task_type``:
    per task type.
 4. **Retries.**  ``retry_count`` per task, rolled up as mean retries per task
    and the share of tasks with ``retry_count > 0``.
+5. **Self-corrections.**  ``self_correction_count`` per task, rolled up as mean
+   corrections per task and the share of tasks with
+   ``self_correction_count > 0``.
+6. **Human intervention.**  ``human_intervention_flag`` per task, rolled up as
+   the share of tasks that required a person.
 
-All four are read out of the same JSON line; no dimension requires a second
+All six are read out of the same JSON line; no dimension requires a second
 pass over the record or a join to another store.
 
-Daily shards
-------------
+Derived signals
+---------------
 
-Each completed task is appended to ``metrics/daily/<YYYY-MM-DD>.jsonl``,
-where ``<date>`` is the UTC date of ``finished_at``.  Shards are append-only
-and newline-delimited; a shard is created on first write of the day and is
-never rewritten in place, so a crash mid-day loses at most the in-flight
-record.  ``data/metrics.jsonl`` remains the unsharded stream for readers that
-have not migrated to date-partitioned access; both files carry identical
-lines.  Retention is 90 days of shards, after which a day is compacted into
-the per-type aggregates and the shard is removed.
+Three signals are computed from the recorded dimensions rather than observed
+directly.  p50 and p95 latency per ``task_type`` are the headline latency
+figures and are published by every rollup path.  Cost per task is
+``estimated_cost_usd`` normalised per completed task and per ``task_type``.
+``silent_failure_risk`` scores how likely a task that reported success is
+actually wrong, as a weighted sum of three boolean predicates over the row::
 
-Hourly rollups
---------------
+    silent_failure_risk =
+        0.40 * (retry_count > 0)
+      + 0.35 * (tool_call_count > 5)
+      + 0.25 * (latency_ms > 3 * median_latency_ms[task_type])
 
-On every append the collector also folds the record into the hourly rollup
-store ``data/rollups/hourly.parquet`` (override with
-``$TASK_METRICS_ROLLUPS``), keyed by ``(hour, task_type)`` where ``hour`` is
-the UTC hour truncated from ``finished_at``.  The file is a Parquet dataset
-with one row group per hour and columns::
-
-    hour              timestamp[UTC]
-    task_type         string
-    count             uint32
-    success_count     uint32
-    p50_latency_ms    float
-    p95_latency_ms    float
-    p99_latency_ms    float
-    mean_duration_ms  float
-    mean_tokens_in    float
-    mean_tokens_out   float
-    sum_cost_usd      float
-    mean_tool_calls   float
-    p95_tool_calls    float
-    mean_retry_count  float
-    retry_share       float
-    degraded_share    float
-
-Rollups are recomputed for the touched hour from that hour's shard lines
-rather than incrementally, so a rewrite is idempotent and a crash mid-hour
-leaves the previous hour's rollup intact.  Percentiles in the rollup use the
-same nearest-rank method as the daily path and are ``null`` below 20
-samples.  The rollup is a derived cache: it is rebuilt from the daily shards
-by ``telemetry rebuild-rollups``, and never becomes the
+The median is taken over the same ``task_type`` and window as the rollup, so
+the third term is window-relative; the score is clamped to ``[0
