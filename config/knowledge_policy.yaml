@@ -1,0 +1,194 @@
+# Knowledge Base (KB) Lifecycle Policy
+
+## 1. Overview
+
+This document defines the lifecycle of Knowledge Base (KB) entries — how they are created, validated, promoted, retired, and surfaced to the planner. The KB is the agent's durable memory; every entry must earn continued relevance through observed use.
+
+## 2. Entry Schema
+
+```yaml
+id: kb-0142
+key: "retry-backoff-for-5xx"
+content: >
+  When an upstream returns 5xx, retry with exponential backoff
+  (base 500ms, max 30s) and honor Retry-After when present.
+scope: ["http-client", "resilience"]
+status: candidate          # candidate | active | archived
+confidence: 0.3            # 0.0 - 1.0
+use_count: 0               # successful retrievals + applications
+fail_count: 0              # retrievals that preceded a failure
+created_at: 2025-01-10T09:00:00Z
+last_validated_at: 2025-01-10T09:00:00Z
+last_used_at: null
+provenance: task-8831      # task/run that produced the entry
+tags: []
+```
+
+## 3. Lifecycle States
+
+| Status | Meaning | Injected into planner context? |
+|---|---|---|
+| `candidate` | Newly created or demoted; not yet trusted. | **No.** Logged only. |
+| `active` | Validated and trusted. | **Yes.** |
+| `archived` | Retired; retained for audit/rollback only. | **No.** |
+
+### 3.1 Initial state
+
+All new entries **start at `confidence: 0.3` with `status: candidate`**.
+
+### 3.2 Candidate visibility
+
+`candidate` entries are **logged but not used for autonomous decisions**. Concretely:
+
+- They appear in the retrieval trace / debug log with their `confidence`, `use_count`, and `last_validated_at`.
+- They are **excluded** from the planner prompt, tool-selection heuristics, and any auto-applied remediation.
+- A human may explicitly reference a candidate; doing so counts as a validation event (see §4.2).
+
+## 4. Confidence Updates
+
+Confidence is adjusted only on tasks that **retrieved** the entry. Retrieval without application does not change confidence.
+
+### 4.1 Successful application — `+0.1`
+
+On each successful task that retrieves **and applies** the entry:
+
+```
+confidence = min(1.0, confidence + 0.1)
+use_count  += 1
+last_validated_at = now()
+last_used_at      = now()
+```
+
+The increment is **capped at 1.0**.
+
+### 4.2 Failure after retrieval — `-0.15`
+
+On each task failure where the entry **was retrieved**:
+
+```
+confidence = max(0.0, confidence - 0.15)
+fail_count += 1
+last_used_at = now()
+```
+
+`last_validated_at` is **not** advanced on failure.
+
+### 4.3 Worked example
+
+```
+create                     -> 0.30 candidate
+success                    -> 0.40 candidate
+success                    -> 0.50 candidate
+success                    -> 0.60 candidate
+success                    -> 0.70 candidate  => PROMOTE to active
+failure                    -> 0.55 active
+failure                    -> 0.40 active
+failure                    -> 0.25 active
+failure                    -> 0.10 active     => RETIRE to archived
+```
+
+## 5. Automatic Transitions
+
+Evaluated at the end of every task, and by the nightly lifecycle sweep.
+
+### 5.1 Promotion — `candidate` → `active`
+
+```
+IF status == "candidate"
+   AND confidence >= 0.7
+   AND use_count  >= 3
+THEN status = "active"
+```
+
+Both conditions must hold. An entry that reaches high confidence on a single lucky success is not promoted until it has been applied at least three times.
+
+### 5.2 Retirement — `*` → `archived`
+
+```
+IF status != "archived"
+   AND ( confidence < 0.2
+         OR now() - last_validated_at > 90 days )
+THEN status = "archived"
+```
+
+Archived entries are never deleted by this policy; they remain queryable for audit and can be manually re-activated.
+
+### 5.3 Transition log
+
+Every automatic transition is recorded:
+
+```
+2025-02-01T04:00:00Z kb-0142 candidate -> active
+    reason: confidence 0.70 >= 0.70 and use_count 3 >= 3
+```
+
+## 6. Planner Context Injection
+
+**Only `active` entries are injected into planner context.**
+
+Injection rules:
+
+1. Filter to `status == "active"`.
+2. Rank by `confidence DESC, last_validated_at DESC`.
+3. Apply the context budget; drop lowest-ranked entries when the budget is exhausted (recorded as `budget_truncated` in the retrieval trace).
+
+`candidate` and `archived` entries are excluded from the prompt but remain in the retrieval log.
+
+## 7. Weekly `kb review` Digest
+
+A scheduled job runs weekly and emits a digest listing every entry that crossed a promotion or retirement threshold during the window, plus near-threshold watchlist items.
+
+```
+$ kb review --week 2025-W05
+
+KB REVIEW — 2025-W05 (entries: 412, active: 268, candidate: 97, archived: 47)
+
+PROMOTED (3)
+  kb-0142  retry-backoff-for-5xx          0.60 -> 0.70  uses=3   candidate -> active
+  kb-0207  pin-node-version-20-for-ci     0.65 -> 0.75  uses=5   candidate -> active
+  kb-0088  avoid-n+1-in-order-loader      0.70 -> 0.80  uses=4   candidate -> active
+
+RETIREMENTS (2)
+  kb-0031  use-legacy-auth-header         0.20 -> 0.05  failures=2  active -> archived
+  kb-0119  patch-old-orm-middleware       last_validated 2024-09-30 (128d)  active -> archived
+
+WATCHLIST (approaching thresholds)
+  kb-0255  prefer-bulk-inserts            0.65  uses=2   needs 1 more success + 1 more use
+  kb-0173  disable-flush-on-read          0.25  uses=9   2 failures from retirement
+  kb-0064  rotate-credentials-quarterly   last_validated 2024-11-10 (86d)   4d until stale
+
+THRESHOLD CHANGES: +3 promoted, -2 retired
+```
+
+Digest contents:
+
+- **Promoted** — entries crossing into `active`.
+- **Retirements** — entries crossing into `archived`, with the triggering reason (`confidence < 0.2` or `stale > 90d`).
+- **Watchlist** — entries within one update of a threshold, or within 7 days of going stale.
+- **Summary counts** — totals by status and net movement for the week.
+
+The digest is delivered to the configured review channel and archived alongside the KB snapshot.
+
+## 8. Manual Overrides
+
+A human may set `status` or `confidence` directly. Manual overrides:
+
+- Set `status = "active"` with `confidence >= 0.7` to bypass the `use_count >= 3` requirement.
+- Set `status = "archived"` to force-retire regardless of confidence.
+- Reset `last_validated_at` to re-arm the 90-day staleness clock.
+
+Manual overrides are logged with `actor: human` and are exempt from automatic demotion for one cycle.
+
+## 9. Summary of Rules
+
+| Rule | Value |
+|---|---|
+| Initial confidence | `0.3` |
+| Initial status | `candidate` |
+| Success increment | `+0.1` (cap `1.0`) |
+| Failure decrement | `-0.15` (floor `0.0`) |
+| Promotion threshold | `confidence >= 0.7` **and** `use_count >= 3` |
+| Retirement — confidence | `confidence < 0.2` |
+| Retirement — staleness | unvalidated for `90 days` |
+| Planner injection | `active` only |
+| Candidate handling | logged
