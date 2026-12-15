@@ -37,7 +37,11 @@ fn run_telegram_bot() -> Result<()> {
 
     let bot = telegram::bot::TelegramBot::new(&bot_token);
 
-    let config = utils::config::SystemConfig::default_config();
+    let config = utils::config::SystemConfig::load("config/system_prompts.yaml")
+        .unwrap_or_else(|_| {
+            println!("Warning: Could not load system_prompts.yaml, using defaults");
+            utils::config::SystemConfig::default_config()
+        });
     let llm_client = llm::providers::get_default_provider()
         .unwrap_or_else(|| {
             println!("Warning: No LLM provider configured, using mock responses");
