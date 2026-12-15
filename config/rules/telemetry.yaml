@@ -1,0 +1,67 @@
+"""Structured telemetry capture rules for task execution records.
+
+Every task execution MUST be persisted as a `TaskRecord`.  The schema below is
+the single source of truth for task telemetry and is enforced on write:
+
+Required on every record
+------------------------
+* ``task_type``          -- what kind of work was performed.
+* ``steps``              -- ordered list of ``StepRecord``; each step carries a
+  ``tool_name`` and a ``duration_ms``.
+* ``tokens_in`` / ``tokens_out`` -- prompt/completion token accounting.
+* ``cache_hit``          -- bool; whether the result was served from cache.
+* ``retries``            -- number of retry attempts made for this task.
+* ``validation_result``  -- structured outcome of post-execution validation.
+* ``parent_task_id``     -- id of the parent task for nested/subtask calls
+  (``None`` for root tasks).  Use :func:`current_parent_task_id` /
+  :func:`task_span` to propagate it automatically.
+
+Enforcement
+-----------
+Writes go through :class:`TaskRecordWriter`.  A payload that cannot be
+validated as a ``TaskRecord`` is **never silently dropped**: it is rejected and
+the full failure is appended to ``metrics/schema_violations.log`` as JSON lines
+so the gap is visible and recoverable.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import json
+import os
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+from typing import Any, Iterator, Mapping, MutableMapping
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+__all__ = [
+    "SCHEMA_VERSION",
+    "REQUIRED_FIELDS",
+    "VIOLATION_LOG_PATH",
+    "TaskType",
+    "StepStatus",
+    "ValidationStatus",
+    "StepRecord",
+    "ValidationResult",
+    "TaskRecord",
+    "TaskRecordWriter",
+    "SchemaViolation",
+    "log_schema_violation",
+    "new_task_id",
+    "current_parent_task_id",
+    "task_span",
+]
+
+# --------------------------------------------------------------------------- #
