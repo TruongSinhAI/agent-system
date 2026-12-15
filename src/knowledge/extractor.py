@@ -148,4 +148,22 @@ Automatic post-task extraction pipeline
 Deduping keeps the store small, but it still needs *something* to extract
 from the first task onward.  The automatic post-task extraction pipeline is
 that path: it is wired into the task runner's ``on_success`` hook, so it runs
-after **every successful task** with no manual curation and
+after **every successful task** with no manual curation and no human in the
+loop.  It has two stages -- a cheap capture stage that runs inline, and a
+consolidation stage that runs nightly.
+
+Stage 1 -- capture (inline, after every successful task).  The runner
+serializes a fixed record and appends it as one JSON line to
+``data/knowledge/candidate_entries.jsonl``::
+
+    {
+      "task_prompt": "...",
+      "tool_calls_used": ["fs.read", "sql.exec", "fs.write"],
+      "tokens": 4821,
+      "latency_ms": 12940,
+      "final_output_hash": "sha256:1f9c...",
+      "working_directory": "/repo/services/billing"
+    }
+
+The append is fire-and-forget and non-blocking: a failed write never fails the
+task, and the capture path performs no clustering, no embedding, and no

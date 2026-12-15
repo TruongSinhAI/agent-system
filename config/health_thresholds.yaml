@@ -1,0 +1,7 @@
+min_task_duration_ms: 250
+max_task_duration_ms: 120000
+min_output_chars: 1
+empty_result_rate_warn: 0.02
+retry_rate_warn: 0.05
+streak_ceiling: 50
+health_report_path: data/metrics/daily.jsonl
