@@ -1,0 +1,164 @@
+"""anomaly_watchdog.py — scheduled anomaly detector for task-run telemetry.
+
+Runs hourly (cron/systemd timer) and compares the trailing 24h window against
+trailing 7d baselines for:
+
+  * clean_success_rate   (fraction of runs with status == "success")
+  * p95 latency          (95th percentile of latency_ms)
+  * mean tokens          (mean of tokens)
+  * tool_call_count      (mean tool calls per run)
+
+An alert is emitted when a metric deviates by more than `--sigma` (default 3)
+standard deviations from the baseline, or by more than 25% relative change.
+Findings are appended to `alerts.jsonl` with a human-readable diff, e.g.
+
+  p95 latency 410ms -> 980ms, +139%, driven by task_type=web_scrape
+
+Usage:
+  python anomaly_watchdog.py check --window 24h --baseline-window 7d --sigma 3
+  python anomaly_watchdog.py report --since 24h
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import statistics
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+DEFAULT_LOG = os.environ.get("WATCHDOG_LOG", "runs.jsonl")
+DEFAULT_ALERTS = os.environ.get("WATCHDOG_ALERTS", "alerts.jsonl")
+DEFAULT_WINDOW = "24h"
+DEFAULT_BASELINE_WINDOW = "7d"
+DEFAULT_SIGMA = 3.0
+DEFAULT_REL_TOLERANCE = 0.25  # 25%
+
+# ---------------------------------------------------------------------------
+# time helpers
+# ---------------------------------------------------------------------------
+
+_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def parse_duration(text: str) -> timedelta:
+    """Parse '90m', '24h', '7d', '30s' or a bare number of seconds."""
+    text = str(text).strip().lower()
+    if not text:
+        raise ValueError("empty duration")
+    if text[-1] in _UNITS:
+        value, unit = float(text[:-1]), text[-1]
+    else:
+        value, unit = float(text), "s"
+    return timedelta(seconds=value * _UNITS[unit])
+
+
+def parse_ts(raw) -> Optional[datetime]:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        return datetime.fromtimestamp(float(raw), tz=timezone.utc)
+    text = str(raw).strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# record access
+# ---------------------------------------------------------------------------
+
+def get_field(rec: dict, *names, default=None):
+    for name in names:
+        if name in rec and rec[name] is not None:
+            return rec[name]
+    return default
+
+
+def num(rec: dict, *names, default=0.0) -> float:
+    raw = get_field(rec, *names, default=None)
+    if raw is None:
+        return float(default)
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def is_clean(rec: dict) -> bool:
+    status = str(get_field(rec, "status", "state", "result", default="")).strip().lower()
+    if status:
+        return status in {"success", "ok", "clean", "completed"}
+    return not bool(get_field(rec, "error", "failed", default=False))
+
+
+def task_type(rec: dict) -> str:
+    return str(get_field(rec, "task_type", "type", "kind", default="unknown"))
+
+
+def read_records(path: str, since: datetime) -> List[dict]:
+    out: List[dict] = []
+    if not os.path.exists(path):
+        return out
+    with open(path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ts = parse_ts(get_field(rec, "ts", "timestamp", "time", "created_at"))
+            if ts is None or ts < since:
+                continue
+            out.append(rec)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# metric extraction
+# ---------------------------------------------------------------------------
+
+def percentile(values: Sequence[float], pct: float) -> Optional[float]:
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return float(ordered[0])
+    pos = (len(ordered) - 1) * pct
+    lo, hi = math.floor(pos), math.ceil(pos)
+    if lo == hi:
+        return float(ordered[int(pos)])
+    frac = pos - lo
+    return float(ordered[lo] * (1 - frac) + ordered[hi] * frac)
+
+
+def metric_value(metric: str, recs: Sequence[dict]) -> Optional[float]:
+    if not recs:
+        return None
+    if metric == "clean_success_rate":
+        return sum(1 for r in recs if is_clean(r)) / len(recs)
+    if metric == "p95_latency":
+        return percentile([num(r, "latency_ms", "latency", "duration_ms") for r in recs], 0.95)
+    if metric == "mean_tokens":
+        return sum(num(r, "tokens", "total_tokens") for r in recs) / len(recs)
+    if metric == "tool_call_count":
+        return sum(num(r, "tool_call_count", "tool_calls") for r in recs) / len(recs)
+    raise KeyError(metric)
+
+
+METRICS: Tuple[str, ...] = (
+    "clean_success_rate",
+    "p95_latency",
