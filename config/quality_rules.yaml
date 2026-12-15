@@ -1,0 +1,153 @@
+# Task Outcome Rule Classes
+
+## 1. Overview
+
+Every completed task is classified into exactly one outcome class. Classification happens at task
+termination, after retries and fallbacks have been exhausted or succeeded.
+
+| Class | Meaning | Recorded in |
+|---|---|---|
+| `hard_failure` | Task did not produce a usable result | daily report — failure metrics |
+| `soft_failure` | Task returned success but quality/efficiency signals are degraded | `logs/soft_failures.jsonl` + daily report — clean success rate |
+| `clean_success` | Task returned success with no degrading signals | daily report — success metrics |
+
+---
+
+## 2. `hard_failure`
+
+A task is a hard failure when `success == false`, or when the task terminates without a
+determinable output. Hard failures are reported in the existing failure metrics and are
+unchanged by this revision.
+
+---
+
+## 3. `soft_failure` (new)
+
+A task is a **soft failure** when **both** of the following hold.
+
+### 3.1 Gate condition
+
+```
+success == true
+```
+
+A task that did not return success is never a soft failure; it is a hard failure.
+
+### 3.2 Any one of the degrading signals
+
+```
+retry_count > 0
+OR fallback_path_used == true
+OR output_bytes < 10
+OR downstream_validation_score < 0.7
+```
+
+### 3.3 Evaluation notes
+
+- `retry_count` is the number of retries attempted **before** the successful attempt.
+- `fallback_path_used` is `true` when any fallback path (alternate model, alternate tool,
+  cached/heuristic result, degraded template) produced the final output.
+- `output_bytes` is the byte length of the final persisted output artifact.
+- `downstream_validation_score` is the score assigned by the downstream validator, normalized
+  to `[0.0, 1.0]`. If no validator runs for a task type, the score is `null` and the signal is
+  treated as **not triggered** — the task type must be registered with a validator or explicitly
+  exempted in `config/validation_registry.yaml`.
+- Signals are evaluated independently; the first matching signal is recorded as `primary_reason`,
+  and **all** matching signals are recorded in `reasons[]`.
+
+### 3.4 Log record
+
+Soft failures are appended to `logs/soft_failures.jsonl`, one JSON object per line.
+
+```json
+{
+  "ts": "2024-05-14T09:31:07Z",
+  "task_id": "tsk_01HZ...",
+  "task_type": "invoice_extraction",
+  "success": true,
+  "class": "soft_failure",
+  "retry_count": 2,
+  "fallback_path_used": false,
+  "output_bytes": 4,
+  "downstream_validation_score": 0.52,
+  "primary_reason": "downstream_validation_score",
+  "reasons": ["retry_count", "output_bytes", "downstream_validation_score"],
+  "kb_candidate": true
+}
+```
+
+The file is append-only. Rotation is daily (`soft_failures.jsonl.YYYY-MM-DD`); the active path is
+always `logs/soft_failures.jsonl`.
+
+---
+
+## 4. Daily report — second success metric
+
+The daily report now carries **two** success metrics. Both are reported side by side; neither
+replaces the other.
+
+1. **Success rate** (unchanged) — `successful_tasks / total_tasks`.
+2. **Clean success rate** (new) — `clean_success_tasks / total_tasks`.
+
+Where:
+
+```
+clean_success_tasks = tasks where success == true AND no soft-failure signal triggered
+soft_failure_tasks  = tasks where success == true AND >= 1 soft-failure signal triggered
+total_tasks         = hard_failures + soft_failures + clean_successes
+```
+
+Invariant asserted at report build time:
+
+```
+success_rate == clean_success_rate + soft_failure_rate
+```
+
+The report emits, per task type: `total`, `hard_failures`, `soft_failures`, `clean_successes`,
+`success_rate`, `clean_success_rate`, `soft_failure_rate`.
+
+---
+
+## 5. KB entry / prompt review suggestion
+
+A task type is auto-suggested as a candidate for **KB entry creation** and **prompt review** when:
+
+```
+soft_failure_rate(task_type, window = 7 days) > 0.10
+```
+
+Rules:
+
+- The window is a rolling 7-day window ending at the report date.
+- The rate is computed over **all** tasks of that type in the window (denominator = total tasks of
+  that type, not only soft failures).
+- Threshold is evaluated at report build time and is configurable via
+  `config/soft_failure.yaml: kb_candidate_threshold` (default `0.10`).
+- Minimum volume guard: the suggestion is suppressed when the 7-day task count for the type is
+  below `config/soft_failure.yaml: min_volume` (default `20`) to avoid noise from low-traffic types.
+  Suppressed types are listed in the report under `below_volume_threshold`.
+- Suggestions are emitted to the `kb_candidates` section of the daily report and appended to
+  `logs/kb_candidates.jsonl` with the triggering rate, dominant reason breakdown, and the window
+  date range.
+- A type already in `kb_candidate` state is not re-suggested unless its rate was previously below
+  threshold and has crossed it again (re-entry requires a fresh crossing).
+
+Example `kb_candidates` entry:
+
+```json
+{
+  "task_type": "invoice_extraction",
+  "window": {"start": "2024-05-08", "end": "2024-05-14"},
+  "tasks": 412,
+  "soft_failures": 61,
+  "soft_failure_rate": 0.148,
+  "threshold": 0.10,
+  "reason_breakdown": {
+    "retry_count": 22,
+    "fallback_path_used": 9,
+    "output_bytes": 31,
+    "downstream_validation_score": 44
+  },
+  "suggested_actions": ["create_kb_entry", "prompt_review"]
+}
+```

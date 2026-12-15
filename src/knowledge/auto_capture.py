@@ -5,22 +5,36 @@ that records *what was tried and what worked*, so later tasks can start from a
 proven pattern instead of re-deriving one. No user action is required: the hook
 is attached to the task executor's completion path and fires on every finish.
 
-Entry shape -- ``knowledge/entries/<task_type_hash>.json``::
+Entry shape -- ``knowledge/entries/<input_signature_hash>.json``::
 
     {
-      "id":             "refl_01HZ8Y...",
-      "task_type":      "sql.generate",
-      "pattern":        "<winning approach or prompt fragment>",
-      "params":         { "<normalized inputs/params>": ... },
-      "outcome":        "success" | "partial" | "failure",
-      "confidence":     0.0,
-      "created_at":     "2024-05-01T12:00:00Z",
-      "source_task_id": "task_9f2c1e"
+      "id":                     "refl_01HZ8Y...",
+      "task_type":              "sql.generate",
+      "pattern":                "<winning approach or prompt fragment>",
+      "params":                 { "<normalized inputs/params>": ... },
+      "outcome":                "success" | "partial" | "failure",
+      "confidence":             0.0,
+      "created_at":             "2024-05-01T12:00:00Z",
+      "source_task_id":         "task_9f2c1e",
+      "source":                 "task_run",
+      "seen_count":             1,
+      "input_signature":        "<normalized signature>",
+      "input_signature_hash":   "<sha256[:16] of the normalized signature>",
+      "resolved_steps":         [ ... ],
+      "tool_sequence":          [ ... ],
+      "duration_s":             12.5,
+      "output_quality_score":   0.82
     }
 
-Deduplication is by the hash of the normalized task type: a repeated task type
-updates the existing entry (merging params, refreshing the winning pattern when
-the new run is at least as confident) instead of piling up duplicates.
+Deduplication is by the hash of the normalized *input signature*: a repeated
+signature updates the existing entry (merging params, bumping ``seen_count``
+and nudging ``confidence`` upward) instead of piling up duplicates. The
+task-type hash is retained as a secondary key so lookups by task type still
+resolve to the newest entry for that task type.
+
+On first use the store backfills the last 30 days of task logs, so a knowledge
+base that currently holds 0 entries is seeded immediately without any manual
+import step.
 """
 
 from __future__ import annotations
@@ -34,34 +48,4 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional
-
-__all__ = [
-    "ENTRY_FIELDS",
-    "KnowledgeStore",
-    "ReflectionHook",
-    "install",
-    "task_type_hash",
-    "normalize_task_type",
-    "normalize_success_signature",
-]
-
-ENTRY_FIELDS = (
-    "id",
-    "task_type",
-    "pattern",
-    "params",
-    "outcome",
-    "confidence",
-    "created_at",
-    "source_task_id",
-)
-
-DEFAULT_KNOWLEDGE_DIR = Path(os.environ.get("KNOWLEDGE_DIR", "knowledge"))
-ENTRIES_SUBDIR = "entries"
-
-MAX_PATTERN_CHARS = 4000
-MAX_PARAMS_DEPTH = 6
-MAX_CONTAINER_ITEMS = 64
-
-_SECRET_KEY
+from typing import Any, Callable, Dict,
