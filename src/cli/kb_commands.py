@@ -122,3 +122,27 @@ The argparse mirror is added in the same place::
     p_digest = kb_actions.add_parser("digest", help="windowed digest report")
     p_digest.add_argument("--since", default="7d")
     p_digest.set_defaults(func=cmd_kb_digest)
+
+Triage, promotion, and garbage collection
+-----------------------------------------
+A second group of four subcommands covers the operational half of the KB
+lifecycle — inspecting what the store actually holds, promoting a proven entry
+into the live prompt, and retiring entries that have stopped earning their
+keep::
+
+    kb list [--min-confidence N] [--sort frequency|recency|confidence]
+            [--limit N] [--format text|json]
+    kb show <id>
+    kb promote <id> --to prompts/system.md
+    kb prune --older-than 30d --below-confidence 2 [--dry-run]
+
+``kb list`` is a tabular dump of the highest-value knowledge entries.
+``--min-confidence`` drops entries whose confidence score falls below the
+threshold (default 0, i.e. no filtering), ``--sort`` orders the result by
+``frequency`` (aggregated ``seen_count``, the default), ``recency`` (last
+seen), or ``confidence``, and ``--limit`` caps the rows (default 20).
+``--format json`` emits the same rows as a JSON array so the output can be
+piped straight into ``jq`` from cron::
+
+    $ kb list --min-confidence 0.7 --sort frequency --limit 4
+    id        conf  

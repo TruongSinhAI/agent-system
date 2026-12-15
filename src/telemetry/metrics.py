@@ -59,3 +59,70 @@ write time.
 
 Timing is captured as two timestamps, ``started_at`` and ``finished_at``
 (both UTC, ISO-8601), with ``latency_ms`` derived as
+
+    latency_ms = (finished_at - started_at).total_seconds() * 1000
+
+``duration_ms`` is kept as an alias of ``latency_ms`` for readers that have
+not migrated.  The two timestamps are the source of truth: percentiles are
+computed over ``latency_ms``, never over a pre-rounded duration.
+
+Measured dimensions
+-------------------
+
+The schema is no longer a success/failure counter.  It carries four
+independent dimensions, each aggregated per ``task_type``:
+
+1. **Latency.**  ``latency_ms`` per task, rolled up to p50, p95 and p99 per
+   ``task_type`` per window.  Percentiles use the nearest-rank method over
+   the sorted sample; a window with fewer than 20 tasks of a given type
+   reports p95/p99 as ``null`` rather than a misleading low-rank estimate.
+2. **Token cost.**  ``estimated_cost_usd`` per task, with
+   ``prompt_tokens`` / ``completion_tokens`` retained for cost reconciliation.
+   Rolled up as mean cost per task and mean cost per task type.
+3. **Tool calls.**  ``tool_call_count`` per task, rolled up as mean and p95
+   per task type.
+4. **Retries.**  ``retry_count`` per task, rolled up as mean retries per task
+   and the share of tasks with ``retry_count > 0``.
+
+All four are read out of the same JSON line; no dimension requires a second
+pass over the record or a join to another store.
+
+Daily shards
+------------
+
+Each completed task is appended to ``metrics/daily/<YYYY-MM-DD>.jsonl``,
+where ``<date>`` is the UTC date of ``finished_at``.  Shards are append-only
+and newline-delimited; a shard is created on first write of the day and is
+never rewritten in place, so a crash mid-day loses at most the in-flight
+record.  ``data/metrics.jsonl`` remains the unsharded stream for readers that
+have not migrated to date-partitioned access; both files carry identical
+lines.  Retention is 90 days of shards, after which a day is compacted into
+the per-type aggregates and the shard is removed.
+
+Reporting
+---------
+
+``src/telemetry/report.py`` reads the daily shards for a window and prints a
+per-task-type table::
+
+    report --window 7d
+
+``--window`` accepts ``Nd`` / ``Nw`` (default ``7d``) and resolves to the
+last N whole UTC days ending at the most recent shard.  The current window is
+compared against the immediately preceding window of equal length; if the
+prior window has no shards, the delta columns print ``n/a``.  Output columns:
+
+* ``task_type``
+* ``count`` — tasks in the current window
+* ``success_rate`` — share with ``status == "success"``
+* ``p95_latency_ms`` — p95 of ``latency_ms``
+* ``mean_cost_usd`` — mean ``estimated_cost_usd``
+* ``Δ p95`` and ``Δ cost`` — week-over-week change in the two preceding
+  columns, as a signed percentage
+
+Example::
+
+    task_type   count  success_rate  p95_latency_ms  mean_cost_usd  Δ p95    Δ cost
+    refactor      214          0.94            4180        0.0612    +31.4%   +2.1%   *
+    search       1180          0.99             640        0.0031    -4.8%   -0.9%
+    summarize     356          0.91            2210        0.0184   
