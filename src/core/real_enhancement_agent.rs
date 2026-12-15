@@ -81,7 +81,7 @@ impl RealEnhancementAgent {
         }
 
         let prompt = format!(
-            r#"You are an AI system improvement analyst. Analyze the following system performance data and suggest specific improvements.
+            r#"You are an AI system improvement analyst. Analyze the following system performance data and suggest specific improvements OR new features.
 
 SYSTEM PERFORMANCE:
 - Total tasks today: {}
@@ -94,31 +94,13 @@ RECENT FAILURES:
 KNOWLEDGE BASE:
 - Total entries: {}
 
-Based on this data, suggest 1-5 specific improvements OR new features. For each improvement/feature:
-1. Type: One of:
-   - "prompt_tweak": Modify agent behavior prompts
-   - "rule_update": Update coding standards/rules  
-   - "knowledge_integration": Improve knowledge capture/retrieval
-   - "code_fix": Fix bugs, error handling, performance issues in existing code
-   - "new_feature": Propose and implement a NEW capability (e.g., add CLI command, new agent type, dashboard widget, API endpoint)
-2. Target file(s): 
-   - Config: "config/system_prompts.yaml", "config/coding_rules.yaml"
-   - Code: Any .rs file in src/ (existing files for fixes, NEW files for features like "src/cli/new_command.rs")
-3. Specific change needed (be concrete - what to add/modify/create)
-4. Reasoning: Why this improvement/feature is valuable
+Based on this data, suggest 1-5 specific improvements or new features. Respond ONLY with valid JSON in this exact format:
+{{"improvements": [{{"type": "prompt_tweak|rule_update|knowledge_integration|code_fix|new_feature", "target_file": "path/to/file", "change": "specific change description", "reason": "why this is valuable"}}]}}
 
-IMPORTANT GUIDELINES:
-- For CODE FIXES: Be specific about which file and what exact change (bug fix, refactor, optimization)
-- For NEW FEATURES: Propose complete implementations with clear purpose. Examples:
-  * Add a new CLI command (e.g., "agent_system analyze-logs", "agent_system export-knowledge")
-  * Create a new agent type (e.g., "test_writer_agent" that generates tests for existing code)
-  * Add dashboard features (e.g., task timeline visualization, knowledge graph view)
-  * Implement new capabilities (e.g., auto-generate documentation from code comments)
-- Prioritize changes that compound over time: better memory → smarter decisions → fewer failures → less manual intervention
-- If the system has no obvious bugs but lacks useful capabilities, suggest NEW FEATURES instead of forcing fixes.
-
-Respond in JSON format:
-{{"improvements": [{{"type": "...", "target_file": "...", "change": "...", "reason": "..."}}]}}"#,
+IMPORTANT: 
+- For new features, propose complete implementations (e.g., new CLI command, new agent type, dashboard widget)
+- Be concrete about what to add/modify/create
+- Prioritize changes that compound over time"#,
             total_tasks,
             success_rate,
             failed_tasks.len(),
@@ -127,19 +109,49 @@ Respond in JSON format:
         );
 
         let response = self.llm_client.simple_complete(
-            "You are a precise system improvement analyst.",
+            "You are a precise system improvement analyst. Always respond with valid JSON only.",
             &prompt,
             "llama3.2",
         )?;
 
-        let json_start = response.find('{');
-        let json_end = response.rfind('}');
+        // Try to extract JSON from markdown code blocks first
+        let mut json_str = None;
+        
+        if let Some(block_start) = response.find("```json") {
+            if let Some(block_end) = response[block_start+7..].find("```") {
+                json_str = Some(response[block_start+7..block_start+7+block_end].trim().to_string());
+            }
+        }
+        
+        // Fallback: find first { and matching }
+        if json_str.is_none() {
+            if let Some(start) = response.find('{') {
+                let mut depth = 0;
+                let mut end_pos = None;
+                
+                for (i, ch) in response[start..].char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end_pos = Some(start + i);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                
+                if let Some(end) = end_pos {
+                    json_str = Some(response[start..=end].to_string());
+                }
+            }
+        }
 
-        if let (Some(start), Some(end)) = (json_start, json_end) {
-            let json_str = &response[start..=end];
-            serde_json::from_str(json_str).context("Failed to parse LLM response as JSON")
-        } else {
-            Ok(serde_json::json!({"improvements": []}))
+        match json_str {
+            Some(json) => serde_json::from_str(&json).context("Failed to parse LLM response as JSON"),
+            None => Ok(serde_json::json!({"improvements": []})),
         }
     }
 
