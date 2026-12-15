@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Knowledge-base writer + backfill for the agent runtime.
 
-Eight responsibilities live in this module:
+Nine responsibilities live in this module:
 
 1. **Runtime writer** -- ``KnowledgeBase.ingest(outcome)`` is called from the
    task runner's ``finally`` block after every task.  It serializes a single
@@ -141,3 +141,16 @@ Eight responsibilities live in this module:
    03:00 local) then walks the store and applies two rules:
 
    * entries with ``hit
+
+8. **End-of-day auto-ingest pipeline** -- ``AutoIngestPipeline.run()`` fires at
+   **end-of-day** (03:00 local, alongside compaction) *or* as soon as **50**
+   completed tasks have accumulated since the last run, whichever comes first.
+   It drains the pending trace buffer and converts every **successful** task
+   trace into a knowledge entry; failed / cancelled traces are skipped and
+   left in the buffer for the next run.  For each task the pipeline extracts::
+
+       (task_signature, tool_call_sequence, args_that_succeeded,
+        latency, token_cost, outcome)
+
+   and emits one JSON entry per task into ``knowledge/entries/*.json`` using
+   the canonical

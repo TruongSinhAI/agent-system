@@ -3,8 +3,9 @@
 Before producing any plan, retrieve prior knowledge:
 
 1. Call `kb.search(task_type, query)` where `task_type` is the task classification and `query` describes the current objective, stack, and constraints.
-2. Score the returned entries against the relevance threshold.
-3. If **any** entry scores above threshold, prepend a block to the plan:
+2. Call `kb_lookup(task_signature)` to resolve the exact task signature for this objective.
+3. Score the returned entries against the relevance threshold.
+4. If **any** entry scores above threshold, prepend a block to the plan:
 
 ```
 ## Relevant prior patterns
@@ -12,13 +13,34 @@ Before producing any plan, retrieve prior knowledge:
 - [entry_id] <title> — <condensed pattern / recommendation>
 ```
 
-4. The plan must then either **follow** the retrieved patterns or **explicitly justify deviation in one line** per divergent pattern:
+5. Inject the top-3 matching entries as a `PRIOR SUCCESSFUL PROCEDURES` block, reproducing the exact tool sequence and parameters used before:
+
+```
+## PRIOR SUCCESSFUL PROCEDURES
+1. [entry_id] <title>
+   - <tool_call> (<exact parameters>)
+   - <tool_call> (<exact parameters>)
+   - <tool_call> (<exact parameters>)
+2. [entry_id] <title>
+   - <tool_call> (<exact parameters>)
+   - ...
+3. [entry_id] <title>
+   - <tool_call> (<exact parameters>)
+   - ...
+```
+
+6. If a prior procedure exists, follow it unless the current inputs contradict it; if you deviate, record why in the trace.
+7. The plan must then either **follow** the retrieved patterns or **explicitly justify deviation in one line** per divergent pattern:
 
 ```
 > Deviation from [entry_id]: <single-line reason>
 ```
 
 No plan may be emitted that silently ignores retrieved entries scoring above threshold.
+
+**Post-task rule**
+
+If no KB entry matched, mark the trace as `kb_miss=true` so the ingester can prioritize it.
 
 **Closing instruction**
 

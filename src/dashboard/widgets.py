@@ -9,7 +9,10 @@
         "knowledge.growth",
         "cost.latency",
         "unverified.successes",
-        "task.patterns"
+        "task.patterns",
+        "success.efficiency",
+        "knowledge.coverage",
+        "kb.top_reused"
       ]
     }
   ],
@@ -118,18 +121,9 @@
       },
       "empty_state": "No tasks flagged by the silent_failure rule in the last 24h."
     },
-    "task.patterns": {
-      "id": "task.patterns",
-      "title": "Recurring Task Patterns",
-      "type": "TaskPatternWidget",
+    "success.efficiency": {
+      "id": "success.efficiency",
+      "title": "Success vs. Efficiency",
+      "type": "dual-axis-sparkline",
       "row": "reliability",
-      "size": { "w": 8, "h": 4 },
-      "cluster": {
-        "source": "tasks",
-        "filter": "status == 'completed'",
-        "window": "today",
-        "keys": ["task_type", "tool_sequence"],
-        "normalize": {
-          "tool_sequence": {
-            "collapse_consecutive_duplicates": true,
-            "strip_variables":
+      "size": { "w": 6, "
