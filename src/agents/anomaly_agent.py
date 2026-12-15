@@ -1,25 +1,33 @@
-"""Scheduled anomaly-detection agent.
+"""Daily anomaly-detection agent.
 
-Runs hourly over ``metrics/quality_history.jsonl`` and ``knowledge/base.jsonl``
-and flags three conditions:
+Runs once a day over ``metrics/quality_history.jsonl`` and compares today's
+distribution of ``duration_ms``, token usage and ``tool_calls`` per
+``task_type`` against the trailing 7-day baseline. A ``task_type`` is flagged
+when either of the following holds:
 
-  1. ``duration_rise``   -- a ``task_type`` whose mean duration rises more than
-                            40% over the trailing 24h window
-  2. ``stale_knowledge`` -- a knowledge entry retrieved more than 20 times with
-                            a below-0.6 average quality score
-  3. ``zero_volume``     -- a ``task_type`` with zero volume for 3 consecutive
-                            days (silent regression or dead code path)
+  1. ``duration_p95`` -- today's p95 duration is more than 1.5x the baseline
+  2. ``token_mean``   -- today's mean token count is more than 1.5x the baseline
 
-Findings are appended to ``reports/anomalies.md`` (one Markdown section per run,
-deduplicated by ``fingerprint`` within the run) and surfaced by the
-``status --anomalies`` CLI subcommand.
+``tool_calls`` is collected for every task type as supporting context and is
+never used as a trigger on its own.
 
-The agent is installed as a cron entry (see ``install_cron``) and can be run
-manually with ``python -m anomaly_agent agent run --window 24h``.
+Findings are appended to ``alerts/anomalies.jsonl`` (one JSON object per line,
+deduplicated by ``fingerprint`` within the run) and a single one-line summary is
+appended to the daily report at ``reports/daily.md``.
+
+The agent is installed as a daily cron entry (see ``AnomalyAgent.install_cron``)
+and can be run manually with::
+
+    python -m anomaly_agent agent run --window 7d
+    python -m anomaly_agent agent run --window 7d --explain
+
+``--explain`` prints the three worst-offending task IDs for every flagged
+``task_type``.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -31,23 +39,27 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
-WINDOW_HOURS = 24
-DURATION_RISE_THRESHOLD = 0.40
-KB_MIN_RETRIEVALS = 20
-KB_QUALITY_THRESHOLD = 0.6
-ZERO_VOLUME_DAYS = 3
+BASELINE_DAYS = 7
+TODAY_WINDOW = timedelta(days=1)
+EXCEED_FACTOR = 1.5
+P95_QUANTILE = 0.95
+EXPLAIN_LIMIT = 3
 
 HISTORY_PATH = Path(os.environ.get("QUALITY_HISTORY_PATH", "metrics/quality_history.jsonl"))
-KB_PATH = Path(os.environ.get("KB_PATH", "knowledge/base.jsonl"))
-ANOMALIES_PATH = Path(os.environ.get("ANOMALIES_PATH", "reports/anomalies.md"))
+ALERTS_PATH = Path(os.environ.get("ANOMALY_ALERTS_PATH", "alerts/anomalies.jsonl"))
+DAILY_REPORT_PATH = Path(os.environ.get("DAILY_REPORT_PATH", "reports/daily.md"))
 KB_TAG = "anomaly"
-CRON_SCHEDULE = "0 * * * *"
-CRON_COMMAND = "python -m anomaly_agent agent run --window 24h"
+CRON_SCHEDULE = "0 0 * * *"
+CRON_COMMAND = "python -m anomaly_agent agent run --window 7d"
 
+METRICS = ("duration_ms", "tokens", "tool_calls")
 SEVERITY = {
-    "duration_rise": "medium",
-    "stale_knowledge": "medium",
-    "zero_volume": "high",
+    "duration_p95": "high",
+    "token_mean": "medium",
+}
+METRIC_FIELD = {
+    "duration_p95": "duration_ms",
+    "token_mean": "tokens",
 }
 
 
@@ -56,6 +68,7 @@ class Finding:
     kind: str
     fingerprint: str
     severity: str
+    task_type: str
     detail: dict[str, Any]
     detected_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
@@ -67,18 +80,17 @@ class Finding:
                 "kind": self.kind,
                 "fingerprint": self.fingerprint,
                 "severity": self.severity,
+                "task_type": self.task_type,
                 "detected_at": self.detected_at,
                 "detail": self.detail,
             },
             sort_keys=True,
         )
 
-    def to_markdown(self) -> str:
-        summary = self.detail.get("summary", "")
+    def summary_line(self) -> str:
         return (
-            f"- **{self.kind}** (`{self.severity}`) — {summary}\n"
-            f"  - fingerprint: `{self.fingerprint}`\n"
-            f"  - detail: `{json.dumps(self.detail, sort_keys=True)}`\n"
+            f"{self.kind} {self.task_type} "
+            f"today={self.detail.get('today')} baseline={self.detail.get('baseline')}"
         )
 
 
@@ -109,7 +121,7 @@ def _parse_window(value: Any) -> timedelta:
         return timedelta(hours=float(text[:-1]))
     if text.endswith("d"):
         return timedelta(days=float(text[:-1]))
-    return timedelta(hours=float(text or WINDOW_HOURS))
+    return timedelta(days=float(text or BASELINE_DAYS))
 
 
 def _iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
@@ -117,46 +129,4 @@ def _iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
         return
     with path.open("r", encoding="utf-8") as handle:
         for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(row, dict):
-                yield row
-
-
-def _mean(values: Sequence[float]) -> float:
-    return statistics.fmean(values) if values else 0.0
-
-
-def _mean_duration(rows: Iterable[Mapping[str, Any]]) -> float:
-    durations = [
-        float(row["duration_s"])
-        for row in rows
-        if row.get("duration_s") is not None
-    ]
-    return _mean(durations)
-
-
-def detect_duration_rise(
-    rows: Sequence[Mapping[str, Any]], now: datetime | None = None
-) -> list[Finding]:
-    """Flag task types whose mean duration rose > 40% over the trailing 24h."""
-    reference = now or _now()
-    current_start = reference - timedelta(hours=WINDOW_HOURS)
-    previous_start = current_start - timedelta(hours=WINDOW_HOURS)
-
-    current: dict[str, list[float]] = defaultdict(list)
-    previous: dict[str, list[float]] = defaultdict(list)
-    for row in rows:
-        ts = _parse_ts(row.get("ts") or row.get("timestamp"))
-        duration = row.get("duration_s")
-        task_type = row.get("task_type")
-        if ts is None or duration is None or not task_type:
-            continue
-        bucket = current if ts >= current_start else previous if ts >= previous_start else None
-        if bucket is not None:
-            bucket[str(task_type)].append(float
+            line =

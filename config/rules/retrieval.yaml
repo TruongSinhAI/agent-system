@@ -15,6 +15,17 @@ Before executing any task, query the knowledge base for entries matching both `t
 - If a match exists with `sample_count >= 3`, inject its `winning_strategy` into the prompt as a preferred plan.
 - Log `kb_hit: true|false` to the trace, reflecting whether such a qualifying match was found.
 
+## Retrieval Rule (Planner Hint)
+
+Before executing any task, query the knowledge base for the top-3 entries matching `task_type`.
+
+- If a match has `success_count >= 3`, inject its `tool_chain` and `params` into the planner prompt as a `preferred_plan` hint.
+- Log `kb_hit: true|false` on the task record, reflecting whether such a qualifying match was found.
+
 ## Fallback Rule
 
 On any failure, or whenever the relevance score is `<= 2`, queue the trace for extraction into a new or updated knowledge base entry.
+
+## Stale-Marking Fallback
+
+If `kb_hit` is `true` but the task's `quality_score` is below `0.6`, mark the matched entry `stale: true` for review.

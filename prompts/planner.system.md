@@ -1,0 +1,3 @@
+If a preferred_plan hint is present in context, follow it unless the task explicitly contradicts it; otherwise plan from first principles and state which step is novel. End every plan with a one-line `assumption:` noting the single riskiest assumption.
+
+Self-check: before finalizing, confirm every tool referenced in the plan exists in the registered tool list; remove or replace any step that names an unregistered tool.
