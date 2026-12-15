@@ -1,0 +1,60 @@
+```yaml
+# ---------------------------------------------------------------------------
+# knowledge/base.yaml
+#
+# Persistent knowledge base for the agent. This file is BOOTSTRAPPED EMPTY and
+# is auto-populated at runtime by the post-task hook (src/hooks/post_task.py).
+# Do not hand-edit `episodes:` or `lessons:` -- they are append/evict managed.
+# ---------------------------------------------------------------------------
+
+version: 1
+kind: knowledge_base
+updated_at: null            # stamped by the hook on every write
+
+# ---------------------------------------------------------------------------
+# Collections
+# ---------------------------------------------------------------------------
+
+# Auto-populated, deduplicated distillation of recurring episodes.
+# Promoted from `episodes` by the hook once a task_signature recurs.
+lessons: []
+
+# Raw post-task records. Appended by src/hooks/post_task.py on every
+# task completion. Hard-capped at 5,000 entries with LRU eviction.
+episodes: []
+
+# ---------------------------------------------------------------------------
+# Schemas (documentation for writers/readers; not enforced by YAML)
+# ---------------------------------------------------------------------------
+
+schemas:
+  episode:
+    task_signature:    { type: string,  required: true,  note: "normalized canonical form of the task" }
+    signature_hash:    { type: string,  required: true,  note: "sha256 of normalized task_signature" }
+    tools_used:        { type: list[string], required: true }
+    prompt_template:   { type: string,  required: true,  note: "redacted prompt skeleton, no secrets/PII" }
+    duration_ms:       { type: integer, required: true }
+    outcome:           { type: string,  required: true,  enum: [success, partial, failure, aborted] }
+    reusable_pattern:  { type: string,  required: true,  note: "one-line generalizable takeaway" }
+    created_at:        { type: string,  required: true,  format: iso8601 }
+    last_accessed_at:  { type: string,  required: true,  format: iso8601 }
+    access_count:      { type: integer, required: true,  default: 0 }
+
+  lesson:
+    id:                { type: string,  required: true }
+    task_signature:    { type: string,  required: true }
+    pattern:           { type: string,  required: true }
+    anti_pattern:      { type: string,  required: false }
+    tools:             { type: list[string], required: true }
+    confidence:        { type: float,   required: true, range: [0.0, 1.0] }
+    support:           { type: integer, required: true, note: "number of episodes backing this lesson" }
+    created_at:        { type: string,  required: true, format: iso8601 }
+    last_hit_at:       { type: string,  required: true, format: iso8601 }
+
+# ---------------------------------------------------------------------------
+# Retention / eviction
+# ---------------------------------------------------------------------------
+
+store:
+  path: knowledge/base.yaml
+  write_mode: atomic
