@@ -2,25 +2,39 @@
 # ---------------------------------------------------------------------------
 # knowledge/base.yaml
 #
-# Persistent knowledge base for the agent. This file is BOOTSTRAPPED EMPTY and
-# is auto-populated at runtime by the post-task hook (src/hooks/post_task.py).
-# Do not hand-edit `episodes:` or `lessons:` -- they are append/evict managed.
+# Persistent, versioned knowledge base for the agent. This file is
+# BOOTSTRAPPED EMPTY and is populated exclusively by automation:
+#
+#   1. src/hooks/post_task.py  -- end-of-task auto-ingest hook. On every
+#      completed task it extracts (task_type, tool_sequence, inputs_hash,
+#      duration, verification_result) and appends a candidate record to
+#      `knowledge/inbox.jsonl`. Never hand-edit the inbox.
+#   2. src/jobs/nightly_promote.py -- nightly job that promotes inbox
+#      candidates with >= 2 supporting occurrences into `entries:` below and
+#      prunes entries with hit_count == 0 older than 90 days.
+#
+# Do not hand-edit `entries:`, `episodes:` or `lessons:` -- they are
+# promote/evict managed.
 # ---------------------------------------------------------------------------
 
-version: 1
+version: 2
 kind: knowledge_base
-updated_at: null            # stamped by the hook on every write
+updated_at: null            # stamped by the ingest hook / nightly job on every write
+
+# v1 -> v2 migration notes:
+#   * `lessons` and `episodes` are superseded by `entries` + the JSONL inbox.
+#   * Legacy records are read-only; they are re-emitted as `entries` with
+#     category: task_pattern on the first nightly run after upgrade.
 
 # ---------------------------------------------------------------------------
 # Collections
 # ---------------------------------------------------------------------------
 
-# Auto-populated, deduplicated distillation of recurring episodes.
-# Promoted from `episodes` by the hook once a task_signature recurs.
-lessons: []
+# Promoted, deduplicated knowledge. Written only by the nightly promotion job.
+entries: []
 
-# Raw post-task records. Appended by src/hooks/post_task.py on every
-# task completion. Hard-capped at 5,000 entries with LRU eviction.
+# Legacy v1 collections. Retained for migration; not written after v2.
+lessons: []
 episodes: []
 
 # ---------------------------------------------------------------------------
@@ -28,6 +42,34 @@ episodes: []
 # ---------------------------------------------------------------------------
 
 schemas:
+  entry:
+    id:                { type: string,  required: true,  note: "stable kb-<sha256[:16]> of (category, trigger, content)" }
+    category:          { type: string,  required: true,  enum: [task_pattern, failure_mode, env_constraint, domain_fact] }
+    trigger:
+      kind:            { type: string,  required: true,  enum: [regex, glob] }
+      task_type:       { type: string,  required: true,  note: "regex/glob matched against the canonical task type" }
+      inputs_hash:     { type: string,  required: false, note: "regex/glob matched against inputs_hash prefix, if applicable" }
+      tool_sequence:   { type: string,  required: false, note: "regex matched against the joined tool_sequence" }
+    content:           { type: string,  required: true,  note: "redacted, generalizable statement; no secrets/PII" }
+    source_task_id:    { type: string,  required: true,  note: "task id of the first corroborating occurrence" }
+    confidence:        { type: float,   required: true,  range: [0.0, 1.0] }
+    hit_count:         { type: integer, required: true,  default: 0 }
+    last_used:         { type: string,  required: false, format: iso8601 }
+    created_at:        { type: string,  required: true,  format: iso8601 }
+    ttl_days:          { type: integer, required: true,  default: 90, note: "0 = never expire" }
+
+  inbox_candidate:
+    # Line-delimited JSON record in knowledge/inbox.jsonl
+    task_type:           { type: string,  required: true }
+    tool_sequence:       { type: list[string], required: true }
+    inputs_hash:         { type: string,  required: true,  note: "sha256 of normalized inputs" }
+    duration:            { type: integer, required: true,  unit: ms }
+    verification_result: { type: string,  required: true,  enum: [passed, failed, skipped] }
+    outcome:             { type: string,  required: true,  enum: [success, partial, failure, aborted] }
+    task_id:             { type: string,  required: true }
+    observed_at:         { type: string,  required: true,  format: iso8601 }
+
+  # Legacy v1 schemas -- read-only.
   episode:
     task_signature:    { type: string,  required: true,  note: "normalized canonical form of the task" }
     signature_hash:    { type: string,  required: true,  note: "sha256 of normalized task_signature" }
@@ -52,9 +94,18 @@ schemas:
     last_hit_at:       { type: string,  required: true, format: iso8601 }
 
 # ---------------------------------------------------------------------------
-# Retention / eviction
+# Auto-ingest hook (runs at the end of every completed task)
 # ---------------------------------------------------------------------------
 
-store:
-  path: knowledge/base.yaml
-  write_mode: atomic
+ingest:
+  hook: src/hooks/post_task.py
+  trigger: task_completed
+  extract:
+    - task_type
+    - tool_sequence
+    - inputs_hash
+    - duration
+    - verification_result
+  redact: [secrets, tokens, pii, absolute_home_paths]
+  sink: knowledge/inbox.jsonl
+  append_only: true
