@@ -4,6 +4,7 @@ use crate::core::task_store::TaskStore;
 use crate::core::knowledge_builder::KnowledgeBuilder;
 use crate::autonomous::research_loop::ResearchLoop;
 use crate::core::enhancement_agent::EnhancementAgent;
+use crate::core::orchestrator::AgentOrchestrator;
 
 pub struct ContinuousDaemon {
     llm_client: LlmClient,
@@ -63,12 +64,19 @@ impl ContinuousDaemon {
             return Ok(0);
         }
         
-        // Auto-approve high-priority tasks from research_loop
+        // Auto-approve and execute high-priority tasks from research_loop
         let mut approved_count = 0;
         for task in pending {
             if task.source == "research_loop" && task.priority == "high" {
                 task_store.approve_task(task.id, "auto_research")?;
                 approved_count += 1;
+                
+                // Execute the task immediately after approval
+                let mut orchestrator = AgentOrchestrator::new()?;
+                match orchestrator.process_next_task() {
+                    Ok(_) => println!("Executed approved task {}", task.id),
+                    Err(e) => eprintln!("Failed to execute task {}: {}", task.id, e),
+                }
             }
         }
         
