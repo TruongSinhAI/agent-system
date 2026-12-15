@@ -11,6 +11,8 @@ Commands
              [--dry-run] [--apply]
   kb kb-harvest [--min-occurrences N] [--since 7d] [--dry-run] [--promote]
                 [--quiet] [--install-cron]
+  kb kb-harvest [-n N] [--since DAYS] [--min-cluster-size K] [--dry-run]
+                [--promote] [--install-cron]
   kb approve <id> [<id> ...]
   kb reject  <id> [<id> ...]
   kb list [--status candidate|live|rejected]
@@ -62,6 +64,22 @@ them after dedup against existing entry IDs already present in `--out`, so
 re-running never duplicates a signature. Wired as a nightly cron job
 (`kb harvest --since 7d --min-occurrences 3 --out knowledge/base.jsonl --apply`)
 so the KB self-refills.
+
+`kb kb-harvest` is the self-filling trace miner. It scans the last N successful
+task traces (default N=500, or the window given by `--since`), clusters them by
+task-type signature (normalized prompt + tool-call sequence), and writes one
+knowledge base entry per cluster containing: task signature, winning tool
+sequence, average steps, average latency, and a distilled 2-sentence `playbook`
+summary:
+
+    {task_signature, winning_tool_sequence, avg_steps, avg_latency_ms,
+     playbook, occurrence_count, created_from: 'kb-harvest'}
+
+`--min-cluster-size 3` (default) sets the smallest cluster that earns an entry,
+`--dry-run` prints the entries without touching the KB, and `--promote`
+auto-sets entry confidence so the cluster goes live without a human pass. Wired
+as a daily cron job (`kb kb-harvest --install-cron`) so the empty KB fills
+itself from success data instead of waiting for failures.
 
 `kb kb-harvest` is the trace miner. It reads every successful task trace under
 `data/traces/*.jsonl` (the ~801 traces of the day, or any window given by

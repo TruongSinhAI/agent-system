@@ -164,4 +164,44 @@ background_agents:
           - golden_tasks_failed
           - latency_p95_delta_pct
           - token_delta_pct
-```
+
+  regression-sentinel:
+    description: >
+      Hourly telemetry sentinel over the trailing 1-hour window of live task
+      traffic. Groups observed runs by `task_type` and alerts when the success
+      rate drops below 99.5%, when p95 latency exceeds 2x the 7-day baseline
+      for any task_type, or when `retry_count > 0` appears on a task_type whose
+      historical retry rate is 0%. Alerts are appended to
+      `logs/sentinel.jsonl` and a summary containing the 3 offending trace IDs
+      is posted to the ops channel.
+
+    enabled: true
+    kind: background
+    concurrency: 1
+    timeout: 5m
+    retries: 2
+    retry_backoff: exponential
+    idempotency_key: "regression-sentinel:telemetry:{{ run.window_start }}"
+
+    schedule:
+      type: cron
+      cron: "0 * * * *"       # hourly, on the hour
+      timezone: UTC
+      jitter: 15s
+      catch_up: false
+      window:
+        type: trailing
+        size: 1h              # evaluate only the trailing 1-hour window
+        align_to: run.scheduled_for
+
+    runtime:
+      target: current_build
+      build_ref: "{{ run.git_sha }}"
+      data_source: telemetry/tasks
+      group_by: task_type
+      read_only: true
+
+    baselines:
+      latency_p95:
+        store: baselines/latency_p95_by_task_type.json
+       

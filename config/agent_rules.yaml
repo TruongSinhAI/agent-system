@@ -61,3 +61,25 @@ post_task_hook: knowledge.ingest(outcome)
 
 - Before each task, `knowledge.retrieve` runs and the top 3 matching entries are injected into the system prompt as a `Relevant prior knowledge` block.
 - After each task completes, the mandatory `knowledge.capture` hook extracts (1) the task's category, (2) the tool/plan sequence used, and (3) any reusable insight, then upserts that record into KnowledgeStore with confidence `0.5`.
+
+## Cold-start gap capture and weekly promotion
+
+```
+kb_cold_start:
+  if knowledge.retrieve(task, k=3) returns 0 matching entries:
+      proceed normally            # no blocking, no probe requirement
+      append kb_gap record:
+          task_signature = hash(task.category, task.intent)
+          chosen_plan    = task.tool_plan_sequence
+      tag completed trace no_prior_artifact=true
+
+weekly_job: kb_promote_drafts
+  schedule: weekly
+  group kb_gap traces by task_type
+  for each task_type with count(no_prior_artifact) >= 5:
+      emit draft KB entry (category, plan sequence, gap count)
+      route to human_review queue
+```
+
+- When retrieval returns zero matching entries, the agent does not stall: it proceeds with the task as normal, appends a `kb_gap` record carrying the task signature and the plan it actually chose, and tags the completed trace `no_prior_artifact=true`.
+- A weekly `kb_promote_drafts` job groups those traces by `task_type` and, for any `task_type` with 5 or more `no_prior_artifact` traces, emits a draft KB entry (category, plan sequence, gap count) routed to the human review queue rather than writing straight into the KnowledgeStore.
