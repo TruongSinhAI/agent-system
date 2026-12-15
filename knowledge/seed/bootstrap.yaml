@@ -1,0 +1,187 @@
+```markdown
+# knowledge/entries.yaml
+# Seeded knowledge base — first week of high-volume task types.
+# Schema documented in knowledge/README.md
+
+version: 1
+generated_from: "week 1 task telemetry"
+entries:
+
+  - id: kb-001
+    task_type: code_review
+    kind: checklist
+    priority: high
+    title: "Pre-submit review checklist"
+    body: |
+      1. Confirm the diff is scoped to the stated ticket.
+      2. Check public API surface changes for backward compatibility.
+      3. Verify every new branch has a test.
+      4. Scan for leaked secrets, absolute paths, and TODOs without owners.
+      5. Confirm error paths log context without PII.
+    tags: [review, checklist]
+    retrievals: 0
+
+  - id: kb-002
+    task_type: code_review
+    kind: failure_mode
+    priority: high
+    title: "Reviewing the diff without the calling code"
+    body: |
+      Symptom: approvals that get reverted in the next PR.
+      Cause: the change is correct in isolation but breaks an unmodified caller.
+      Fix: grep for all call sites of any changed signature before commenting.
+    tags: [review, failure-mode]
+    retrievals: 0
+
+  - id: kb-003
+    task_type: bug_fix
+    kind: tool_sequence
+    priority: high
+    title: "Reproduce before you read"
+    body: |
+      1. Run the failing test / command and capture the raw output.
+      2. Minimize to the smallest reproducer.
+      3. Read the stack trace top-down, stopping at the first frame you own.
+      4. Patch, re-run the reproducer, then run the full suite.
+    tags: [debug, tool-sequence]
+    retrievals: 0
+
+  - id: kb-004
+    task_type: bug_fix
+    kind: failure_mode
+    priority: high
+    title: "Fixing the symptom at the call site"
+    body: |
+      Symptom: the same error reappears in a sibling module.
+      Cause: guard added where the error surfaced instead of where it originated.
+      Fix: trace the value to its producer; fix at the producer, keep the guard.
+    tags: [debug, failure-mode]
+    retrievals: 0
+
+  - id: kb-005
+    task_type: refactor
+    kind: checklist
+    priority: high
+    title: "Behavior-preserving refactor gate"
+    body: |
+      1. Snapshot current test coverage for the touched files.
+      2. Refactor in commits that each still pass.
+      3. No behavior change in the same commit as a rename.
+      4. Diff the public API before/after; it must be identical.
+    tags: [refactor, checklist]
+    retrievals: 0
+
+  - id: kb-006
+    task_type: refactor
+    kind: failure_mode
+    priority: high
+    title: "Big-bang extraction"
+    body: |
+      Symptom: 900-line diff, unreviewable, blocked for a week.
+      Cause: move + edit performed in one pass.
+      Fix: commit the pure move first, then the edits as separate commits.
+    tags: [refactor, failure-mode]
+    retrievals: 0
+
+  - id: kb-007
+    task_type: test_generation
+    kind: tool_sequence
+    priority: high
+    title: "Test authoring order"
+    body: |
+      1. Read the function signature and its existing tests.
+      2. Enumerate branches from the source, not from the docstring.
+      3. Write one happy path, then one failing case per guard clause.
+      4. Add the boundary case last (empty, zero, max, unicode).
+    tags: [test, tool-sequence]
+    retrievals: 0
+
+  - id: kb-008
+    task_type: test_generation
+    kind: failure_mode
+    priority: high
+    title: "Tests that assert the implementation"
+    body: |
+      Symptom: test passes after refactor, behavior unchanged.
+      Cause: assertions on internal calls / mock invocation counts.
+      Fix: assert on observable output; mock only at the I/O boundary.
+    tags: [test, failure-mode]
+    retrievals: 0
+
+  - id: kb-009
+    task_type: doc_write
+    kind: formatting
+    priority: high
+    title: "README structure convention"
+    body: |
+      Order: one-line purpose, Install, Quickstart, Configuration,
+      Troubleshooting, Layout. Code fences always carry a language tag.
+      Commands are copy-pasteable: no `...` placeholders in Quickstart.
+    tags: [docs, formatting]
+    retrievals: 0
+
+  - id: kb-010
+    task_type: doc_write
+    kind: failure_mode
+    priority: high
+    title: "Documenting the intended API instead of the real one"
+    body: |
+      Symptom: users report the doc example throws.
+      Cause: example written from the design doc, never executed.
+      Fix: every example must be run once before the doc is merged.
+    tags: [docs, failure-mode]
+    retrievals: 0
+
+  - id: kb-011
+    task_type: api_integration
+    kind: checklist
+    priority: high
+    title: "New external dependency checklist"
+    body: |
+      1. Confirm auth mechanism, rate limit, and pagination style.
+      2. Add a timeout to every call; default 10s.
+      3. Map non-2xx to internal error codes explicitly.
+      4. Add a contract test against a recorded fixture.
+      5. Record the version and the changelog URL in the client header.
+    tags: [integration, checklist]
+    retrievals: 0
+
+  - id: kb-012
+    task_type: api_integration
+    kind: failure_mode
+    priority: high
+    title: "Retrying non-idempotent calls"
+    body: |
+      Symptom: duplicate records under load.
+      Cause: blanket retry wrapper applied to POSTs.
+      Fix: retry only idempotent verbs, or pass an idempotency key.
+    tags: [integration, failure-mode]
+    retrievals: 0
+
+  - id: kb-013
+    task_type: migration
+    kind: tool_sequence
+    priority: high
+    title: "Schema migration sequence"
+    body: |
+      1. Add the nullable column / new table.
+      2. Backfill in batches, log progress, keep it resumable.
+      3. Deploy code that reads both shapes.
+      4. Cut over writes.
+      5. Drop the old column in a later release, never the same one.
+    tags: [migration, tool-sequence]
+    retrievals: 0
+
+  - id: kb-014
+    task_type: migration
+    kind: failure_mode
+    priority: high
+    title: "Locking the table with a default on a hot table"
+    body: |
+      Symptom: deploy stalls, connection pool exhausts.
+      Cause: ALTER TABLE ... SET DEFAULT on a large table in one statement.
+      Fix: add without default, backfill, then set the default separately.
+    tags: [migration, failure-mode]
+    retrievals: 0
+
+  - id: kb-015

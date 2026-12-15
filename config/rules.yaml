@@ -58,6 +58,18 @@ task_classification:
       populated before execution.
 
 # -----------------------------------------------------------------------------
+# SUCCESS POLICY (graded)
+# Replaces the binary success/failure gate. A task is `success` only if it
+# clears the verifier bar, carries a confidence value, and completes without
+# retries or tail latency. Anything short of that is `degraded`, which is
+# reported on its own metric instead of being folded into the success count.
+# -----------------------------------------------------------------------------
+success_policy:
+  min_verifier_score: 0.7
+  require_confidence: true
+  low_confidence_threshold: 0.6
+
+# -----------------------------------------------------------------------------
 # GRADED OUTCOME SCHEMA
 # Replaces the binary success/failure gate. Every completed task is stamped
 # with exactly one outcome value; `failure` is the only non-success value.
@@ -65,12 +77,15 @@ task_classification:
 outcome_schema:
   values:
     - success                        # completed, non-empty, zero retries
+    - degraded                       # completed but verifier_score < 0.7,
+                                     #   retries > 0, or latency > p95
     - success_degraded               # completed but empty/trivially short result
     - success_with_retry             # completed only after >= 1 retry
     - success_empty_result           # completed with a legitimately empty result
     - failure                        # did not complete or failed verification
   precedence:                        # first match wins when several apply
     - failure
+    - degraded
     - success_degraded
     - success_with_retry
     - success_empty_result
@@ -82,6 +97,18 @@ outcome_schema:
     - success_empty_result
 
   rules:
+    # (0) graded degradation: anything below the verifier bar, any retry, or
+    # tail latency is degraded and tracked separately from success.
+    degraded:
+      applies_when: >
+        verifier_score < 0.7 OR retries > 0 OR latency_ms > p95_latency_ms
+      mark: degraded
+      ledger: true
+      metric: degraded_rate
+      counts_toward_success_rate: false
+      note: >
+        Degraded tasks are never silently counted as success; they are
+        reported through `degraded_rate` alongside the success rate.
     # (1) empty or trivially short result -> degraded, queued for review
     empty_result:
       applies_when: >
@@ -125,6 +152,31 @@ outcome_schema:
         zero-failure week; near misses are reported separately from failures.
 
 # -----------------------------------------------------------------------------
+# DEGRADED LEDGER RULE
+# Any task with retries > 0 or confidence < 0.6 is written to the ledger with
+# `outcome: degraded` and counted in `degraded_rate` rather than being
+# silently counted as success.
+# -----------------------------------------------------------------------------
+degraded_ledger:
+  applies_when: retries > 0 OR confidence < 0.6
+  write_to: ledger
+  outcome: degraded
+  metric: degraded_rate
+  exclude_from_success_rate: true
+  fields:
+    - task_id
+    - task_type
+    - retries
+    - confidence
+    - verifier_score
+    - latency_ms
+    - outcome
+  on_missing_confidence:
+    applies_when: require_confidence AND confidence is null
+    outcome: degraded
+    reason: missing_confidence
+
+# -----------------------------------------------------------------------------
 # SUCCESS DEFINITION
 # Makes the 100% figure auditable rather than assumed. A task is counted as
 # successful only when all three conditions below hold; any unmet condition
@@ -149,73 +201,4 @@ success_definition:
   rules:
     # A task_class with no registered validator cannot be verified, so it is
     # never stamped 'success' by default.
-    flag_ambiguous_success:
-      applies_when: task_class has no registered validator
-      mark: unverified                  # instead of 'success'
-      log_to: quality_review
-      include_in_daily_summary:
-        field: unverified_count
-        type: integer
-        default: 0
-      counts_toward_success_rate: false
-
-    # A zero-failure week at volume is evidence of instrumentation gaps, not
-    # of perfection.
-    no_failure_is_suspicious:
-      applies_when: >
-        failed_tasks == 0 for 7 consecutive days AND total_tasks > 100
-      action: emit_warning
-      warning: >
-        failure detector may be under-instrumented: 0 failures across 7 days
-        at > 100 tasks.
-      prompt: manual_review
-      review_scope: last 20 traces
-      log_to: quality_review
-
-# -----------------------------------------------------------------------------
-# SUCCESS CRITERIA (tightened)
-# Execution completing is not success. A task may only be stamped `success`
-# after all three gates below pass; a task that executes cleanly but fails a
-# gate is a `soft_failure` and is written to its own stream instead of being
-# silently folded into the success count.
-# -----------------------------------------------------------------------------
-success_criteria:
-  applies_to: all task_types
-  require_all_of:
-    # (a) output passes a schema/shape validator registered for its task_type
-    - schema_validator_pass
-    # (b) at least one non-empty verification assertion (file exists, HTTP 200,
-    #     parse succeeded, row count > 0, etc.)
-    - verification_assertion_present
-    # (c) the task did not burn its whole retry budget
-    - retry_count_lt: 3
-  gates:
-    schema_validator:
-      required: true
-      validator_by_task_type:
-        code_edit: output_shape_validator
-        code_review: review_shape_validator
-        test_generation: test_manifest_validator
-        debugging: repro_shape_validator
-        refactor: diff_shape_validator
-        documentation: doc_shape_validator
-        research: findings_shape_validator
-        data_query: result_shape_validator
-        deployment: deploy_shape_validator
-        planning: plan_shape_validator
-        unclassified: permissive_shape_validator
-      on_missing_validator: unverified       # cannot be stamped success
-      on_shape_mismatch: soft_failure
-    verification_assertions:
-      required: true
-      min_count: 1
-      allowed_assertions:
-        - file_exists
-        - http_status_200
-        - parse_succeeded
-        - schema_conforms
-        - row_count_gt_zero
-        - diff_applies_clean
-        - tests_pass
-      on_empty_assertion_set: soft_failure
-      on_failed_assertion:
+    flag

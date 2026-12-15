@@ -1,4 +1,4 @@
-"""Weekly PatternMiner agent.
+Weekly PatternMiner agent.
 
 Clusters the trailing window of successful task traces by *task type* and
 *parameter signature*, looks for tool-call orderings that repeat across at
@@ -32,18 +32,40 @@ system prompt as *soft guidance* (see :func:`render_soft_guidance`); they are
 advisory hints, never hard constraints, so the planner may still deviate when
 the trace argues for it.
 
+On top of that, a **weekly improvement job** reads the ledger and writes
+``reports/improvement_proposals_<date>.md``.  It reports:
+
+  1. task types whose ``degraded_rate`` exceeds ``DEGRADED_RATE_THRESHOLD``
+  2. ``prompt_hash`` clusters with more than ``PROMPT_CLUSTER_MIN_OCCURRENCES``
+     occurrences (candidates for templating)
+  3. the tools contributing the most retries and latency
+  4. the cost-per-task trend across the window
+  5. three ranked proposals, each with a ``type``, a ``target_file`` and an
+     ``expected impact``
+
+The same run refreshes the ``dashboard/widgets/health.py`` widget, which
+renders success_rate, degraded_rate, p95 latency and cost-per-task
+sparklines::
+
+    python -m src.agents.pattern_miner --window 7d
+    python -m src.agents.pattern_miner weekly --window 7d
+
 Side effects:
   * writes one markdown proposal per detected pattern under
     ``knowledge/proposals/``
   * writes ``kb/entries/_insights/<date>.md`` with the top
     ``INSIGHTS_TOP_N`` recurring patterns
+  * writes ``reports/improvement_proposals_<date>.md`` with the five weekly
+    sections and the three ranked proposals
+  * refreshes ``dashboard/widgets/health.py`` with the four sparkline series
   * appends a human-readable digest to ``reports/weekly_digest.md``
   * registers/refreshes the nightly (``0 6 * * 1`` weekly roll-up) cron entry
     in the existing scheduler config
 
 Only successful records participate: failures carry no trustworthy
 plan_sequence or cost signal and would bias both the modal plan and the
-median latency/token figures.
+median latency/token figures.  Degraded records are tracked separately, since
+they are the signal the weekly job is looking for.
 """
 
 from __future__ import annotations
@@ -74,6 +96,8 @@ PROPOSALS_DIR = REPO_ROOT / "knowledge" / "proposals"
 REJECTIONS_PATH = REPO_ROOT / "knowledge" / "rejections.jsonl"
 DIGEST_PATH = REPO_ROOT / "reports" / "weekly_digest.md"
 SCHEDULER_CONFIG = REPO_ROOT / "config" / "scheduler.yaml"
+REPORTS_DIR = REPO_ROOT / "reports"
+HEALTH_WIDGET_PATH = REPO_ROOT / "dashboard" / "widgets" / "health.py"
 
 MIN_SEQUENCE_COUNT = 5
 MIN_CLUSTER_COUNT = 10
@@ -84,6 +108,14 @@ INSIGHTS_TOP_N = 5
 SOFT_GUIDANCE_N = 3
 PROMPT_SIMILARITY_THRESHOLD = 0.62
 
+# Weekly improvement job.
+DEGRADED_RATE_THRESHOLD = 0.15
+PROMPT_CLUSTER_MIN_OCCURRENCES = 20
+TOP_RETRY_TOOLS = 5
+COST_TREND_BUCKETS = 4
+IMPROVEMENT_PROPOSALS_N = 3
+SPARKLINE_BUCKETS = 12
+
 WINDOW_ALIASES = {
     "1d": timedelta(days=1),
     "7d": timedelta(days=7),
@@ -92,6 +124,7 @@ WINDOW_ALIASES = {
 }
 
 DEFAULT_INSIGHT_WINDOW = "7d"
+DEFAULT_WEEKLY_WINDOW = "7d"
 
 CRON_EXPRESSION = "0 6 * * 1"
 SCHEDULE_JOB_NAME = "pattern_miner.weekly"
@@ -99,6 +132,8 @@ SCHEDULE_JOB_NAME = "pattern_miner.weekly"
 PROPOSAL_STATUS_PENDING = "pending"
 PROPOSAL_STATUS_ACCEPTED = "accepted"
 PROPOSAL_STATUS_REJECTED = "rejected"
+
+SPARK_RAMP = " .:-=+*#%@"
 
 
 # --------------------------------------------------------------------------
@@ -118,40 +153,4 @@ def parse_window(spec: str) -> timedelta:
             raise ValueError(f"unparseable window: {spec!r}") from exc
         unit = {"d": "days", "h": "hours", "w": "weeks", "m": "minutes"}[spec[-1]]
         return timedelta(**{unit: amount})
-    raise ValueError(f"unparseable window: {spec!r} (expected e.g. '7d')")
-
-
-# --------------------------------------------------------------------------
-# Records
-# --------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class TaskRecord:
-    record_id: str
-    ts: datetime
-    intent: str
-    prompt_hash: str
-    prompt_tokens: frozenset[str]
-    tool_sequence: tuple[str, ...]
-    cost: float
-    duration_s: float
-    ok: bool
-    source: str = "records"
-
-    @property
-    def sequence_signature(self) -> str:
-        return "->".join(self.tool_sequence) if self.tool_sequence else "<none>"
-
-
-def _tokenise(prompt: str) -> frozenset[str]:
-    return frozenset(tok for tok in re.split(r"\W+", prompt.lower()) if len(tok) > 2)
-
-
-def _hash_prompt(prompt: str) -> str:
-    return hashlib.sha1(prompt.encode("utf-8")).hexdigest()[:16]
-
-
-def _parse_ts(raw: str) -> datetime:
-    try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+
+    raise ValueError
