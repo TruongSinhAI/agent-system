@@ -1,3 +1,39 @@
+verification:
+  require_evidence: true
+  success_criteria:
+    - tests_pass
+    - lint_clean
+    - build_ok
+    - no_new_warnings
+  evidence_required_for_success: true
+  per_task_fields:
+    self_reported_success:
+      description: agent_self_assessment_recorded_at_task_end
+      set_at: task_end
+      externally_confirmed: false
+      sufficient_for_success: false
+    verified_success:
+      description: externally_confirmed_outcome_set_only_when_evidence_check_passes
+      set_when: evidence_check_passes
+      requires_evidence: true
+      sufficient_for_success: true
+  tracked_states:
+    - self_reported_success
+    - verified_success
+    - unverified_success
+  unverified_success:
+    definition: self_reported_success_without_passing_evidence_check
+    third_tracked_state: true
+    prevents_coercion_into_success_bucket: true
+    counted_as_success: false
+    counted_as_failure: false
+    logged_distinctly_from_verified_success: true
+    logging:
+      stream_name: unverified_success_outcomes
+      never_coalesce_with_verified_success: true
+  success_requires_verified_success: true
+  self_reported_success_without_verified_success: UNVERIFIED
+
 principles:
   think_before_coding: true
   simplicity_first: true
@@ -32,131 +68,4 @@ success_criteria:
       expected_exit_code: 0
     lint_and_type_checks:
       check: lint_clean
-      verification_command: lint_and_typecheck
-      expected_exit_code: 0
-      zero_errors_required: true
-      includes_type_checks: true
-    diff_scope:
-      check: diff_non_empty
-      min_changed_lines: 1
-      max_changed_lines: 400
-      bound_name: reviewable_size_bound
-      empty_diff_outcome: UNVERIFIED
-      bound_exceeded_outcome: UNVERIFIED
-    acceptance_criteria:
-      check: acceptance_criteria_individually_verified
-      verify_each_criterion_separately: true
-      any_unverified_criterion_outcome: UNVERIFIED
-  outcome_states:
-    - success
-    - failure
-    - unverified
-  unverified:
-    definition: task_reached_completion_without_passing_all_required_conditions
-    logged_distinctly_from_success_and_failure: true
-    counts_as_success: false
-    counts_as_failure: false
-    logging:
-      separate_stream: true
-      stream_name: unverified_outcomes
-      never_coalesce_with_success_or_failure: true
-      record_fields:
-        - task_id
-        - outcome
-        - unverified_reason
-        - failed_checks
-        - diff_size
-        - acceptance_criteria_status
-      required_reason_field: unverified_reason
-    promotion_to_success_requires:
-      - rerun_verification_command
-      - all_required_conditions_met
-
-task_acceptance:
-  declare_before_execution: true
-  required_fields:
-    - verification_command
-    - expected_exit_code
-    - required_tests
-    - allowed_outcomes
-  verification_command: <str>
-  expected_exit_code: 0
-  required_tests:
-    - <str>
-  allowed_outcomes:
-    - PASS
-    - FAIL
-    - PARTIAL
-    - BLOCKED
-    - UNVERIFIED
-  rules:
-    record_success_only_if_verification_passed: true
-    success_conditions:
-      - verification_command_exits_with_expected_exit_code
-      - named_test_suite_passes
-      - lint_and_type_checks_report_zero_errors
-      - diff_non_empty_and_within_reviewable_size_bound
-      - each_stated_acceptance_criterion_individually_verified
-    success_without_passing_verification: forbidden
-    undeclarable_verification_outcome: BLOCKED
-    blocked_is_not_success: true
-    partial_is_not_success: true
-    unverified_is_not_success: true
-    acceptance_declared_after_execution: invalid
-
-task_telemetry:
-  record:
-    - attempts
-    - retries
-    - human_corrections
-    - confidence
-    - kb_entries_used
-  count_clean_success: retries == 0
-
-failure_signal:
-  near_miss_logging:
-    triggers:
-      - retry
-      - mid_course_correction
-      - user_clarification
-      - rollback
-      - step_budget_exceeded
-      - time_budget_exceeded
-    log_even_when_outcome_succeeded: true
-    applies_when_outcome_succeeded_only_after_trigger: true
-    record_fields:
-      - trigger
-      - symptom
-      - resolution
-      - time_to_recover
-      - near_miss
-      - cause
-    near_miss_flag_required: true
-    near_miss_flag_field: near_miss
-    near_miss_flag_value: true
-    cause_required: true
-    cause_field: cause
-    cause_format: one_line
-    cause_max_chars: 120
-    near_miss_log_without_flag_or_cause: incomplete_record
-
-knowledge_capture:
-  trigger: task_completed
-  required: true
-  min_entries_per_task: 1
-  fields:
-    - task_type
-    - approach_summary
-    - verification_method
-    - verification_result
-    - gotchas
-    - reusable_snippet
-    - tags
-  dedupe:
-    semantic_similarity_threshold: 0.85
-  maintenance:
-    prune_if_unused_days: 90
-  fires_on_task_completion_not_only_failure: true
-  task_closure_gate:
-    reject_task_closure_if_no_entry_written: true
-    rejection_reason: missing_knowledge_entry
+      verification

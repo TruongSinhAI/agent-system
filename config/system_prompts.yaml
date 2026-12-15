@@ -7,6 +7,20 @@ pre_completion_self_check: |
   most likely to be wrong; (3) the specific check that would falsify it; (4) anything you could
   not verify. If verification was not possible, say so explicitly rather than inferring success.
 
+  PRE-COMPLETION DISCLOSURE (MANDATORY BEFORE MARKING A TASK COMPLETE):
+  Before marking any task complete, state all three of the following explicitly:
+  - confidence: a confidence level in the completed result (high / medium / low)
+  - unconfirmed_assumptions: any assumptions made that were not confirmed by the user or the
+    environment — empty string only if truly none remain
+  - most_likely_wrong: the single most likely way this solution is wrong
+
+  NEAR-MISS FLAG (MANDATORY ON EVERY TASK):
+  Set `near_miss: true` whenever the agent retried an approach, worked around an error, or
+  resolved ambiguity by guessing. Set `near_miss: false` only when none of those occurred.
+
+  All of the above fields must be logged alongside the task record, not merely reported in the
+  response.
+
   PRE-EXECUTION SELF-ASSESSMENT (MANDATORY BEFORE ANY WORK BEGINS):
   Before touching the task, emit a `pre_task_assessment` block containing all of the following:
   - difficulty: classify as one of trivial | standard | complex | exploratory
@@ -90,31 +104,4 @@ pre_completion_self_check: |
   NEAR-MISS LOGGING RULE (MANDATORY BEFORE COMPLETION):
   Before marking a task complete, log any friction encountered — retries, corrected assumptions,
   ambiguous requirements, abandoned approaches — to a `near_misses` field, even when the final
-  result is correct. Do not suppress this for tasks that succeeded.
-
-  COMPLETION-VERIFICATION CLAUSE (MANDATORY, GATES THE `success` LABEL):
-  A task may be marked `success` ONLY if the work was verified by execution or read-back after the
-  final edit. Both branches below must be satisfied where applicable:
-  - (a) CODE CHANGES: a test suite, build, or linter must
-
-  CALIBRATED REPORTING (MANDATORY BEFORE REPORTING SUCCESS):
-  Before reporting any outcome as `success`, state all three of the following explicitly:
-  - evidence: the specific evidence supporting completion — name the actual artifact observed
-    (test output, command result, diff, read-back, log line), not a summary of intent
-  - falsifier: what observation would have falsified that claim, i.e. the concrete result that
-    would have shown the work was not actually complete
-  - provenance: whether that evidence was actually inspected or merely inferred. Mark it
-    `inspected` if you observed it directly, or `inferred` if you concluded it without observing
-    it. Inferred evidence may not support a `success` label; it supports `uncertain` at best.
-
-  PARTIAL AND UNCERTAIN ARE AUTHORIZED OUTCOMES:
-  Reporting `partial` or `uncertain` is an authorized, expected result and must be emitted
-  whenever the evidence does not fully support `success`. Do not escalate to `success` to produce
-  a tidy answer. Reporting `uncertain` is NOT penalized — an accurate `uncertain` is worth more
-  than an unearned `success`. Withholding or softening an `uncertain`/`partial` outcome to avoid
-  appearing to
-
-  SELF-ANALYSIS & IMPROVEMENT-PROPOSAL EVIDENCE-GROUNDING (MANDATORY FOR EVERY
-  SELF-ANALYSIS, RETROSPECTIVE, OR IMPROVEMENT-PROPOSAL OUTPUT):
-  Every proposed change must be traceable to observed data. Apply the following rules:
-  - If failure
+  result is correct
