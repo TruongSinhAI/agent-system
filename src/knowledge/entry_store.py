@@ -1,18 +1,27 @@
-"""Knowledge base for the agent: durable, retrievable notes stored in SQLite.
+"""Persistent knowledge base for the agent.
 
 Storage
 -------
-``data/knowledge.db`` holds a ``knowledge`` table plus an FTS5 external-content
-index (``knowledge_fts``) so that free-text queries are answered by SQLite rather
-than by scanning rows in Python.
+``.system/kb.sqlite3``  SQLite database (WAL mode) holding the typed ``kb``
+table plus an FTS5 external-content index (``kb_fts``) so full-text search is
+answered by SQLite instead of a Python scan.
+
+``.system/kb.jsonl``    Append-friendly JSONL export of the same rows, written
+after every mutation, so the knowledge base can be diffed and versioned.
+
+Schema
+------
+``KBEntry(id, kind, key, value, confidence, source_task_id, created_at,
+last_used_at, use_count, ttl_days)`` with ``kind`` restricted to
+{fact, preference, procedure, gotcha, entity} and a UNIQUE index on
+``(kind, key)`` so repeated writes upsert rather than duplicate.
 
 Public surface
 --------------
-``KnowledgeEntry``  dataclass describing one unit of knowledge.
-``KnowledgeStore``  add() / search() / record_use() / decay() over the DB.
+``KnowledgeStore.put() / get() / search() / decay() / promote()``
 
-Run ``python knowledge_store.py`` to create the database and seed three starter
-entries so the retrieval path is exercised from day one.
+Run ``python kb_store.py`` to create the database, seed a few starter entries
+and exercise every retrieval path.
 """
 
 from __future__ import annotations
@@ -23,62 +32,72 @@ import re
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass, field, asdict
-from datetime import datetime, timezone
-from typing import Iterable, List, Optional, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 # --------------------------------------------------------------------------
-# paths
+# paths & constants
 # --------------------------------------------------------------------------
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(ROOT, "data")
-DEFAULT_DB_PATH = os.path.join(DATA_DIR, "knowledge.db")
+SYSTEM_DIR = os.path.join(ROOT, ".system")
+DEFAULT_DB_PATH = os.path.join(SYSTEM_DIR, "kb.sqlite3")
+DEFAULT_EXPORT_PATH = os.path.join(SYSTEM_DIR, "kb.jsonl")
 
-KINDS = ("pattern", "lesson", "fact", "tool_hint")
+KINDS = ("fact", "preference", "procedure", "gotcha", "entity")
+
+DECAY_RATE = 0.05          # confidence lost per decay pass
+IDLE_DAYS = 30             # unused for this long before decay applies
+ARCHIVE_BELOW = 0.2        # confidence under which an entry is archived
+DEFAULT_TTL_DAYS = 365     # 0 or None means "never expires"
 
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS knowledge (
-    rowid            INTEGER PRIMARY KEY,
-    id               TEXT    NOT NULL UNIQUE,
-    kind             TEXT    NOT NULL CHECK (kind IN ('pattern','lesson','fact','tool_hint')),
-    trigger_keywords TEXT    NOT NULL DEFAULT '',
-    content          TEXT    NOT NULL,
-    source_task_ids  TEXT    NOT NULL DEFAULT '[]',
-    confidence       REAL    NOT NULL DEFAULT 0.5,
-    created_at       TEXT    NOT NULL,
-    last_used_at     TEXT,
-    use_count        INTEGER NOT NULL DEFAULT 0
+CREATE TABLE IF NOT EXISTS kb (
+    rowid           INTEGER PRIMARY KEY,
+    id              TEXT    NOT NULL UNIQUE,
+    kind            TEXT    NOT NULL CHECK (kind IN ('fact','preference','procedure','gotcha','entity')),
+    key             TEXT    NOT NULL,
+    value           TEXT    NOT NULL,
+    confidence      REAL    NOT NULL DEFAULT 0.5 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+    source_task_id  TEXT,
+    created_at      TEXT    NOT NULL,
+    last_used_at    TEXT,
+    use_count       INTEGER NOT NULL DEFAULT 0,
+    ttl_days        INTEGER,
+    pinned          INTEGER NOT NULL DEFAULT 0,
+    archived        INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE INDEX IF NOT EXISTS idx_knowledge_kind ON knowledge(kind);
-CREATE INDEX IF NOT EXISTS idx_knowledge_conf ON knowledge(confidence);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_kb_kind_key ON kb(kind, key);
+CREATE INDEX IF NOT EXISTS idx_kb_conf ON kb(confidence);
+CREATE INDEX IF NOT EXISTS idx_kb_archived ON kb(archived);
 
-CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(
     kind,
-    trigger_keywords,
-    content,
-    content='knowledge',
+    key,
+    value,
+    content='kb',
     content_rowid='rowid',
     tokenize='porter unicode61'
 );
 
-CREATE TRIGGER IF NOT EXISTS knowledge_ai AFTER INSERT ON knowledge BEGIN
-    INSERT INTO knowledge_fts(rowid, kind, trigger_keywords, content)
-    VALUES (new.rowid, new.kind, new.trigger_keywords, new.content);
+CREATE TRIGGER IF NOT EXISTS kb_ai AFTER INSERT ON kb BEGIN
+    INSERT INTO kb_fts(rowid, kind, key, value)
+    VALUES (new.rowid, new.kind, new.key, new.value);
 END;
 
-CREATE TRIGGER IF NOT EXISTS knowledge_ad AFTER DELETE ON knowledge BEGIN
-    INSERT INTO knowledge_fts(knowledge_fts, rowid, kind, trigger_keywords, content)
-    VALUES ('delete', old.rowid, old.kind, old.trigger_keywords, old.content);
+CREATE TRIGGER IF NOT EXISTS kb_ad AFTER DELETE ON kb BEGIN
+    INSERT INTO kb_fts(kb_fts, rowid, kind, key, value)
+    VALUES ('delete', old.rowid, old.kind, old.key, old.value);
 END;
 
-CREATE TRIGGER IF NOT EXISTS knowledge_au AFTER UPDATE OF kind, trigger_keywords, content
-ON knowledge BEGIN
-    INSERT INTO knowledge_fts(knowledge_fts, rowid, kind, trigger_keywords, content)
-    VALUES ('delete', old.rowid, old.kind, old.trigger_keywords, old.content);
-    INSERT INTO knowledge_fts(rowid, kind, trigger_keywords, content)
-    VALUES (new.rowid, new.kind, new.trigger_keywords, new.content);
+CREATE TRIGGER IF NOT EXISTS kb_au AFTER UPDATE OF kind, key, value
+ON kb BEGIN
+    INSERT INTO kb_fts(kb_fts, rowid, kind, key, value)
+    VALUES ('delete', old.rowid, old.kind, old.key, old.value);
+    INSERT INTO kb_fts(rowid, kind, key, value)
+    VALUES (new.rowid, new.kind, new.key, new.value);
 END;
 """
 
@@ -91,12 +110,22 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _parse(ts: Optional[str]) -> Optional[datetime]:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
 def _tokens(text: str) -> List[str]:
     return [t for t in re.split(r"[^0-9A-Za-z_]+", text.lower()) if len(t) > 1]
 
 
 def _fts_query(query: str) -> str:
-    """Turn a free-text query into a safe FTS5 MATCH expression (OR of terms)."""
+    """Turn free text into a safe FTS5 MATCH expression (OR of quoted terms)."""
     terms = _tokens(query)
     if not terms:
         return ""
@@ -108,48 +137,7 @@ def _fts_query(query: str) -> str:
 # --------------------------------------------------------------------------
 
 @dataclass
-class KnowledgeEntry:
+class KBEntry:
     """One retrievable unit of knowledge."""
 
-    id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
-    kind: str = "fact"                       # pattern | lesson | fact | tool_hint
-    trigger_keywords: List[str] = field(default_factory=list)
-    content: str = ""
-    source_task_ids: List[str] = field(default_factory=list)
-    confidence: float = 0.5
-    created_at: str = field(default_factory=_now)
-    last_used_at: Optional[str] = None
-    use_count: int = 0
-
-    def __post_init__(self) -> None:
-        if self.kind not in KINDS:
-            raise ValueError("kind must be one of %s, got %r" % (KINDS, self.kind))
-        self.trigger_keywords = [str(k).strip().lower() for k in self.trigger_keywords if str(k).strip()]
-        self.source_task_ids = [str(t) for t in self.source_task_ids]
-        self.confidence = max(0.0, min(1.0, float(self.confidence)))
-
-    # -- serialisation ---------------------------------------------------
-    def to_row(self) -> tuple:
-        return (
-            self.id,
-            self.kind,
-            " ".join(self.trigger_keywords),
-            self.content,
-            json.dumps(self.source_task_ids),
-            self.confidence,
-            self.created_at,
-            self.last_used_at,
-            self.use_count,
-        )
-
-    @classmethod
-    def from_row(cls, row: sqlite3.Row) -> "KnowledgeEntry":
-        return cls(
-            id=row["id"],
-            kind=row["kind"],
-            trigger_keywords=[k for k in row["trigger_keywords"].split() if k],
-            content=row["content"],
-            source_task_ids=json.loads(row["source_task_ids"] or "[]"),
-            confidence=row["confidence"],
-            created_at=row["created_at"],
-            last
+    id: str = field(default_factory=lambda: uuid.uuid

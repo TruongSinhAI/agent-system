@@ -38,4 +38,66 @@ Accepted artifact classes (one or more required):
 
 | # | Artifact class | Emitted by | Example |
 |---|---|---|---|
-| EV-1 |
+
+---
+
+## 2.9 `require_verification` (mandatory post-condition checks)
+
+For the high-consequence task types listed below, a task may be marked successful **only after** at least one **post-condition check** has run and passed. The check is executed after the action, observes real system state, and is independent of the executing agent's own report.
+
+```yaml
+require_verification:
+  applies_to_task_types:
+    - deploy
+    - file_write
+    - config_change
+    - api_call
+    - data_migration
+  min_post_condition_checks: 1
+  allowed_check_kinds:
+    - exit_code_assertion        # process exit code equals expected value
+    - file_exists_or_contents    # path exists and/or contents match expected
+    - http_status_2xx            # response status in 200..299
+    - row_count_delta            # pre/post row-count delta matches expected
+  verification_timeout_s: 15
+  on_no_check_passed:
+    success: unverified          # never success=true
+  fallback: warn                 # 7-day tuning window
+  fallback_window_days: 7
+```
+
+### 2.9.1 Per-task-type minimum check
+
+| Task type | Required post-condition check |
+|---|---|
+| `deploy` | `exit_code_assertion` on the deploy command, plus a post-deploy health probe |
+| `file_write` | `file_exists_or_contents` against the written path |
+| `config_change` | `file_exists_or_contents` (or effective-config read-back) matching the intended value |
+| `api_call` | `http_status_2xx` on the observed response |
+| `data_migration` | `row_count_delta` matching the expected delta |
+
+A task type in `applies_to_task_types` that runs **zero** of the allowed check kinds cannot be marked successful, regardless of how the run appeared to go.
+
+### 2.9.2 Unverified completions
+
+If the post-condition check does not run, times out, or fails to produce a passing result, the task is recorded as:
+
+```
+success: unverified
+```
+
+**not** `success: true`. The `unverified` state is a first-class, queryable status; it is excluded from the headline success rate and counted separately in `success_unverified` (Section 2.2.1). A task is never silently promoted from `unverified` to `success` without a later passing check.
+
+### 2.9.3 `verification_timeout_s: 15`
+
+Each post-condition check is bounded by a 15-second budget. A check that exceeds the budget is recorded as `check_outcome: timeout` and drives the task to `success: unverified`. Timeouts are reported per task type so that a chronically slow check can be re-scoped rather than silently ignored.
+
+### 2.9.4 `fallback: warn` — 7-day tuning window
+
+For the first **7 days** after this rule is enabled, `fallback: warn` is in effect:
+
+- Failing or missing post-condition checks emit a **warning** and are logged with `verification_enforced: false`.
+- Reported success rates are **not** changed during the window; `unverified` is recorded but does not yet move the headline metric.
+- The window exists so the rule can be tuned — check kinds, per-type minimums, and the 15s timeout — before it starts affecting reported success rates.
+
+After day 7 the fallback expires automatically and `on_no_check_passed: success: unverified` becomes enforced. Expiry is a deliberate, logged event; extending the window requires an explicit override with a stated end date, and the override is itself recorded in the run log.

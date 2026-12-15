@@ -109,3 +109,27 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
 Wiring: `kb query` is called from the agent bootstrap, which takes the
 top-3 retrieved entries and injects them into the system prompt under a
 `## Prior successful approaches` block before task execution, and logs
+
+Key/value `kb` group: a second, narrower surface over the same store for
+callers that think in keys rather than in free text. It is additive to the
+commands above and shares the same entry files and index:
+
+    python -m src.cli kb add <kind> <key> <value> [--confidence 0.9]
+                             [--source <task_id>]
+        Write the keyed entry `<key>` of kind `<kind>` (run_pattern|rule|
+        fact) with body `<value>`. `--confidence` stamps a prior in
+        [0, 1] and defaults to 0.5; `--source <task_id>` records the task
+        the value came from. Re-adding an existing key overwrites the
+        value in place, keeps the original id and creation time, and
+        resets `last_used_at` to now, so the key namespace is stable.
+
+    python -m src.cli kb get <key>
+        Print the entry stored under `<key>` -- kind, value, confidence,
+        use count, and last-used timestamp -- or exit non-zero with
+        `no such key` when the namespace holds nothing under it.
+
+    python -m src.cli kb search <query> [--k 5]
+        Key-and-body search over the same store: `<query>` is matched
+        against keys first (exact, then prefix, then substring) and then
+        against bodies, returning at most `--k` entries, default 5. Unlike
+        `kb query
