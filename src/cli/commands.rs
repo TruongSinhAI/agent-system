@@ -57,6 +57,21 @@ pub enum Commands {
 
     /// Show knowledge base stats
     KnowledgeStats,
+
+    /// Approve a pending task
+    Approve {
+        /// Task ID to approve
+        task_id: i64,
+    },
+
+    /// Reject a task
+    Reject {
+        /// Task ID to reject
+        task_id: i64,
+
+        /// Reason for rejection
+        reason: String,
+    },
 }
 
 pub fn run_cli() -> Result<()> {
@@ -93,6 +108,18 @@ pub fn run_cli() -> Result<()> {
         }
         Some(Commands::KnowledgeStats) => {
             println!("Showing knowledge base stats...");
+            Ok(())
+        }
+        Some(Commands::Approve { task_id }) => {
+            let mut store = core::task_store::TaskStore::new()?;
+            store.approve_task(task_id, "cli")?;
+            println!("✅ Task {} approved", task_id);
+            Ok(())
+        }
+        Some(Commands::Reject { task_id, reason }) => {
+            let mut store = core::task_store::TaskStore::new()?;
+            store.reject_task(task_id, &reason)?;
+            println!("❌ Task {} rejected: {}", task_id, reason);
             Ok(())
         }
         None => {
@@ -134,6 +161,18 @@ pub fn run_cli_with_command(command: Commands) -> Result<()> {
         }
         Commands::KnowledgeStats => {
             println!("Showing knowledge base stats...");
+            Ok(())
+        }
+        Commands::Approve { task_id } => {
+            let mut store = core::task_store::TaskStore::new()?;
+            store.approve_task(task_id, "cli")?;
+            println!("✅ Task {} approved", task_id);
+            Ok(())
+        }
+        Commands::Reject { task_id, reason } => {
+            let mut store = core::task_store::TaskStore::new()?;
+            store.reject_task(task_id, &reason)?;
+            println!("❌ Task {} rejected: {}", task_id, reason);
             Ok(())
         }
     }

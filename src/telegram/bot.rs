@@ -65,7 +65,7 @@ impl TelegramBot {
         Ok(())
     }
 
-    pub fn get_updates(&self, offset: Option<i64>) -> Result<Vec<TelegramMessage>> {
+    pub fn get_updates(&self, offset: Option<i64>) -> Result<Vec<TelegramUpdate>> {
         let mut url = format!("https://api.telegram.org/bot{}/getUpdates", self.bot_token);
 
         if let Some(off) = offset {

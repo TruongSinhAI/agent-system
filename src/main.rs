@@ -74,7 +74,8 @@ fn run_telegram_bot() -> Result<()> {
                 for update in updates {
                     offset = Some(update.update_id + 1);
                     
-                    if let Some(text) = &update.text {
+                    let text = &update.text;
+                    if !text.is_empty() {
                         println!("📨 Received from {}: {}", update.from.first_name, text);
                         
                         match bot.parse_command(text) {
@@ -109,7 +110,8 @@ fn handle_telegram_command(
             let orch = orchestrator.lock().unwrap();
             let status = orch.get_status();
             let status_str = serde_json::to_string_pretty(&status)?;
-            bot.send_message(chat_id, &format!("📊 System Status:\n", status_str))?;
+            bot.send_message(chat_id, &format!("📊 System Status:
+{}", status_str))?;
         }
         
         telegram::bot::Command::AddTask { description } => {
