@@ -1,4 +1,3 @@
-```python
 #!/usr/bin/env python3
 """Knowledge-base writer + backfill for the agent runtime.
 
@@ -108,3 +107,42 @@ Seven responsibilities live in this module:
    excluded from trusted lookup, keeping noisy one-off traces from polluting
    the playbook.  Distillation failures are non-fatal -- the task result is
    preserved and the next completion hook retries.
+
+6. **Nightly success-trajectory ingestion** -- ``SuccessTrajectoryIngestor``
+   runs on a nightly schedule over the task log and auto-prompts high-value
+   successful trajectories into the knowledge base, so proven playbooks are
+   harvested in bulk rather than one task at a time.
+
+   a. **Selection** -- only tasks with ``status=success`` are considered;
+      failures, cancellations, and timeouts are skipped entirely.  For each
+      surviving trajectory the ingestor extracts::
+
+           (task_type, normalized_input_signature, tool_call_sequence,
+            final_output_shape, duration_ms, token_cost)
+
+      ``normalized_input_signature`` is the same canonical, volatile-field-
+      stripped signature used by post-task distillation, and
+      ``final_output_shape`` captures the structural shape of the result
+      (types, key names, cardinalities) rather than its literal contents.
+
+   b. **Generalization + write** -- each selected trajectory is generalized
+      into a pattern record and written to ``knowledge/patterns/`` keyed by
+      ``task_type`` + input signature::
+
+           {
+             task_type, input_signature, tool_call_sequence,
+             final_output_shape, median_duration_ms, median_token_cost,
+             seen_count, last_seen, status
+           }
+
+   c. **Deduplication** -- the input signature's embedding is compared against
+      existing patterns by cosine similarity.  A similarity above the
+      **0.92 threshold** merges into the existing pattern: ``seen_count`` is
+      incremented, ``last_seen`` is refreshed, and the median ``duration_ms``
+      / ``token_cost`` are recomputed over the accumulated observations so a
+      single slow outlier cannot skew the recorded cost.  Signatures below the
+      threshold start a new pattern.
+
+   d. **Promotion gate** -- entries with ``seen_count < 3`` are staged in
+      ``knowledge/patterns/_candidates.jsonl`` rather than promoted, so only
+      recurring,

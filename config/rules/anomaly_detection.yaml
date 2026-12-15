@@ -1,0 +1,92 @@
+```yaml
+# Anomaly detection rules
+#
+# These rules are deliberately *proactive*: they fire on distributional shift
+# in task telemetry rather than on hard failures. Failure-count alerting is
+# currently inert (task failures are rare enough that threshold alerting never
+# trips), so drift in latency, cost, throughput, and quality is the only signal
+# that reliably surfaces upstream breakage.
+
+anomaly_detection:
+  defaults:
+    cooldown: 6h
+    evaluation_interval: 1h
+    notify:
+      - channel: "#ops-anomalies"
+
+  rules:
+    - id: latency_drift
+      description: >
+        p95 task duration exceeds 1.5x the trailing 14-day p95 for 3
+        consecutive hours.
+      metric: task.duration.p95
+      condition:
+        operator: greater_than
+        baseline:
+          type: trailing_quantile
+          quantile: 0.95
+          window: 14d
+        multiplier: 1.5
+        consecutive_hours: 3
+      severity: warning
+      cooldown: 6h
+      suggested_action: >
+        Inspect the p95 latency slice for the drifting hours:
+        logs/tasks?bucket=slow&window=last_6h — compare against the
+        trailing 14-day p95 band to identify the added stage.
+
+    - id: cost_drift
+      description: >
+        Mean token cost per task rises more than 25% day-over-day.
+      metric: task.token_cost.mean
+      condition:
+        operator: greater_than
+        baseline:
+          type: previous_day_mean
+          window: 1d
+        relative_increase: 0.25
+      severity: warning
+      cooldown: 6h
+      suggested_action: >
+        Review the per-task token cost slice for the last 24h:
+        logs/tasks?fields=tokens_in,tokens_out,cost&window=last_24h —
+        look for prompt growth, retry loops, or model routing changes.
+
+    - id: throughput_drop
+      description: >
+        Task volume drops below 60% of the trailing 7-day same-hour mean.
+        Catches upstream breakage that produces no failures at all.
+      metric: task.volume.count
+      condition:
+        operator: less_than
+        baseline:
+          type: trailing_same_hour_mean
+          window: 7d
+          alignment: hour_of_day
+        threshold: 0.60
+      severity: critical
+      cooldown: 6h
+      suggested_action: >
+        Check the intake slice for the affected hour:
+        logs/tasks?window=last_1h&group=source — confirm whether the
+        scheduler/upstream producer stopped emitting rather than failing.
+
+    - id: quality_drift
+      description: >
+        Daily mean quality score drops more than 1.5 standard deviations
+        below baseline.
+      metric: task.quality_score.mean
+      condition:
+        operator: less_than
+        baseline:
+          type: rolling_mean_and_stddev
+          window: 30d
+        threshold: -1.5
+        unit: standard_deviations
+      severity: warning
+      cooldown: 6h
+      suggested_action: >
+        Sample the low-quality slice for the day:
+        logs/tasks?sort=quality_score&order=asc&window=last_24h&limit=200 —
+        cluster the lowest-scoring outputs to find the regression.
+```
