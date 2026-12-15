@@ -37,6 +37,18 @@ Those records are appended to `data/telemetry/quality.jsonl`, and a 7-day
 rolling baseline is computed per task_type. Any task whose latency or cost
 exceeds 2x its baseline is flagged `degraded` even when it succeeds.
 
+Quality dashboard signals (added): because the headline success rate is
+saturated at 100%, four non-binary signals are tracked per task and surfaced
+through the `status --quality` widget:
+  1. retry_count                   -- attempts before the task settled
+  2. output_validation_warnings    -- schema / parse / length check failures
+  3. latency_p50 / latency_p95     -- per task_type latency percentiles (ms)
+  4. tokens_and_estimated_cost     -- per task_type token burn + USD estimate
+They are appended to `data/metrics/quality.jsonl` (append-only, one JSON object
+per line) and rendered as a 7-day sparkline table plus a "regression watch"
+section that flags any task_type whose p95 latency or warning rate rose >25%
+week-over-week.
+
 Metrics are appended to `data/metrics.jsonl` (one JSON object per line,
 append-only; later amendments for the same run_id are folded in at read time).
 
@@ -45,6 +57,7 @@ CLI:
     python task_runner_metrics.py digest --last 7d [--json]
     python task_runner_metrics.py widget success-vs-clean-success [--json]
     python task_runner_metrics.py quality baseline [--days 7] [--json]
+    python task_runner_metrics.py status --quality [--days 7] [--json]
     python task_runner_metrics.py demo            # synthetic run for smoke testing
 
 Alerts (logged at WARN):
@@ -52,6 +65,7 @@ Alerts (logged at WARN):
     * soft-failure rate >5%
     * silent-failure (near-miss) rate >10% of "successful" tasks
     * task degraded vs its 7-day task_type baseline (>=2x latency or cost)
+    * task_type p95 latency or warning rate up >25% week-over-week (regression watch)
 """
 
 from __future__ import annotations
@@ -85,4 +99,12 @@ COMPARISON_WINDOW_DAYS = 7
 P95_WOW_REGRESSION_PCT = 25.0
 SOFT_FAILURE_RATE_THRESHOLD = 0.05
 SILENT_FAILURE_RATE_THRESHOLD = 0.10
-REINVOCATION_WINDOW_S = 1
+REINVOCATION_WINDOW_S = 120
+
+# --------------------------------------------------------------------------- #
+# Quality dashboard configuration (non-binary signals)
+# --------------------------------------------------------------------------- #
+
+QUALITY_PATH = Path(os.environ.get("TASK_QUALITY_PATH", "data/metrics/quality.jsonl"))
+QUALITY_WINDOW_DAYS = 7
+QUALITY_REGRESSION_PCT = 25.0

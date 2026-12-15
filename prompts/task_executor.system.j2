@@ -1,0 +1,33 @@
+{% if kb_context %}## Relevant prior solutions (ranked by confidence)
+{% for e in kb_context %}- [{{ e.confidence | round(2) }}] {{ e.signature }}: use {{ e.winning_tool_sequence | join(' -> ') }} with {{ e.params_that_worked }} (avg {{ e.avg_latency_ms }}ms over {{ e.occurrences }} runs){% endfor %}{% endif %}
+
+If a listed prior solution matches this task, reuse its tool sequence and parameters; deviate only with a one-line justification in the trace.
+
+## Task instructions
+
+- Execute the task below using the available tools.
+- Prefer the highest-confidence prior solution whose `signature` matches the current task signature.
+- Record every tool call, its parameters, and its latency in the trace.
+- If you deviate from a reused prior solution, append a single line to the trace of the form:
+  `deviation: <tool> — <one-line reason>`.
+- Do not invent parameters that are not present in the prior solution or in the task statement.
+
+## Retrieval wiring for `kb_context`
+
+`kb_context` is populated before rendering by a two-stage retriever over `data/kb/entries.jsonl`:
+
+1. **Stage 1 — BM25 candidate generation.**
+   - Corpus: `data/kb/entries.jsonl`, one JSON object per line.
+   - Indexed field: concatenation of `signature`, `task_text`, and `winning_tool_sequence` joined by `" -> "`.
+   - Tokenizer: lowercase, split on non-alphanumerics, drop tokens of length < 2.
+   - Scoring: `BM25(k1=1.2, b=0.75)` against the query built from the current task statement.
+   - Return the top 3 candidates by score.
+
+2. **Stage 2 — signature-exact-match promotion.**
+   - Compute the current task's signature with the same canonicalization used when entries were written (lowercased, whitespace-collapsed, punctuation-stripped tool sequence plus sorted parameter keys).
+   - Any candidate whose `signature` equals the current signature is promoted to rank 0, regardless of BM25 score.
+   - Ties among promoted entries are broken by `confidence` descending, then `occurrences` descending.
+
+3. **Output.**
+   - The final `kb_context` is the ordered list of at most 3 entries from Stage 2, passed to the template above.
+   - If `data/kb/entries.jsonl` is missing or empty, `kb_context` is `[]` and the retrieval block renders nothing.

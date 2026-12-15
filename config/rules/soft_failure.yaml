@@ -1,0 +1,26 @@
+# Near-Miss Classification
+
+Near-misses are tracked separately from hard failures. A task that fails outright is a hard failure; a task that completes but exhibits a quality, latency, or completeness defect is a near-miss. Near-misses are counted independently so that a signature can look healthy on failure rate while degrading on near-miss rate.
+
+## Near-Miss Classes
+
+### `retry_after_error`
+Any task that succeeded only after >=1 retry. A first attempt that returned an error, timeout, or transient failure, followed by a successful retry, qualifies. The retry count is recorded on the task result.
+
+### `degraded_output`
+Validation warnings > 0, or output truncated. Truncation is detected when the result is cut at a size or token limit, or when the producer signals an incomplete write. Either condition alone is sufficient.
+
+### `slow_path`
+Latency > 3x p95 for that `task_type`. The p95 baseline is computed per `task_type` over a rolling window and is refreshed as new samples arrive. A task is flagged when its own latency exceeds three times the current baseline.
+
+### `empty_result`
+Task returned success with zero items. Success status with an empty payload counts; an explicit "no matches" outcome counts the same as an unexpected empty result unless the task declares emptiness as a valid terminal state.
+
+## Rule
+
+If a signature's near-miss rate exceeds 15% over 7 days, auto-create a knowledge entry of type `caution` and surface it in the daily digest.
+
+- Near-miss rate = (near-miss tasks / total tasks) for that signature, over the trailing 7 days.
+- A task may belong to more than one class; it counts once toward the rate.
+- The knowledge entry records the signature, the dominant near-miss class, the measured rate, and the window.
+- The daily digest lists active `caution` entries with their rates and classes.
