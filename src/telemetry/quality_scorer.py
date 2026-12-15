@@ -71,15 +71,28 @@ Alert rule
 it and warns when p95 latency rises by more than 25% or when the mean
 retry_count rises by more than 0.5, even while the success rate stays at
 100%.
+
+Score command
+-------------
+`sys score --window 7d` computes the five metrics the dashboard does not
+track: (1) retry_count per task, (2) tokens and cost per task type,
+(3) p50/p95 latency per task type, (4) the human-override rate and (5) the
+duplicate-task rate (the same `prompt_hash` executed more than once inside
+the window). It writes a Markdown report to `reports/quality_<date>.md`,
+appends one row to `metrics/history.csv` and is called by the daily summary
+so the task count is always accompanied by the cost and latency
+distributions instead of a bare count.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 import os
 import sys
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -93,74 +106,11 @@ QUALITY_LOG_PATH = Path(
 TELEMETRY_EVENTS_PATH = Path(
     os.environ.get("TELEMETRY_EVENTS", "telemetry/events.jsonl")
 )
+HISTORY_CSV_PATH = Path(os.environ.get("QUALITY_HISTORY", "metrics/history.csv"))
+REPORTS_DIR = Path(os.environ.get("QUALITY_REPORTS", "reports"))
 
 # Per-task-type budgets used by the tool-call and token-cost signals.
 TOOL_BUDGET: dict[str, int] = {
     "default": 12,
     "research": 24,
     "coding": 30,
-    "chat": 4,
-}
-
-TOKEN_BUDGET: dict[str, int] = {
-    "default": 40_000,
-    "research": 120_000,
-    "coding": 90_000,
-    "chat": 8_000,
-}
-
-# Latency signal: 1.0 at or under the p95 baseline, 0.0 at 2.5x the baseline.
-LATENCY_DECAY = 2.5
-
-RETRY_BUDGET = 3
-BUDGET_DECAY = 2.0
-
-WEIGHTS: dict[str, float] = {
-    "latency": 0.30,
-    "retry": 0.20,
-    "tool_calls": 0.10,
-    "token_cost": 0.10,
-    "verification": 0.20,
-    "correction": 0.10,
-}
-
-# Alert rule thresholds.
-LATENCY_RISE = 0.25
-RETRY_RISE = 0.5
-
-WIDGET_WINDOW = timedelta(days=7)
-SPARKLINE = "▁▂▃▄▅▆▇█"
-
-# Post-task scorer: 1-5 grade from four weighted signals.
-POST_TASK_WEIGHTS: dict[str, float] = {
-    "verifier": 0.40,
-    "retry": 0.20,
-    "latency": 0.25,
-    "cost": 0.15,
-}
-POST_TASK_MIN = 1.0
-POST_TASK_MAX = 5.0
-RETRY_DECAY = 3
-LOW_QUALITY_THRESHOLD = 3.5
-COST_RATIO_LIMIT = 2.0
-DEFAULT_WINDOW = timedelta(days=7)
-
-
-# --- records ---------------------------------------------------------------
-
-
-@dataclass
-class TaskRun:
-    """Raw per-task observations feeding the composite score."""
-
-    task_id: str
-    task_type: str
-    status: str
-    latency_ms: float
-    retry_count: int
-    tool_call_count: int
-    token_cost: int
-    verification_passed: bool
-    user_correction_detected: bool
-    started_at: datetime = field(
-        default_factory=lambda:

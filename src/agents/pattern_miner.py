@@ -50,6 +50,33 @@ sparklines::
     python -m src.agents.pattern_miner --window 7d
     python -m src.agents.pattern_miner weekly --window 7d
 
+Finally, a second **offline rule-mining agent** is invoked as::
+
+    sys mine --since 30d
+
+It reads ``knowledge/base.jsonl`` and ``metrics/history.csv`` and emits
+candidate rules to ``proposals/pending.jsonl``.  Each candidate is a JSON
+object of the shape::
+
+    {
+      "rule_text": "...",
+      "supporting_entries": ["ent-...", "ent-..."],
+      "lift": 2.41,
+      "proposed_target": "rules/approved.jsonl",
+      "status": "pending"
+    }
+
+A rule is proposed when a *tag* or *task_type* combination appears in more than
+``RULE_MIN_SUPPORT`` entries with a consistent ``action_taken`` and no recorded
+correction.  Nothing is promoted automatically: a human approves a candidate
+with::
+
+    sys proposals approve <id>
+
+which appends the rule to ``rules/approved.jsonl`` and writes the source entry
+ids back into the rule so every approved rule stays traceable to the entries
+that justified it.
+
 Side effects:
   * writes one markdown proposal per detected pattern under
     ``knowledge/proposals/``
@@ -61,6 +88,8 @@ Side effects:
   * appends a human-readable digest to ``reports/weekly_digest.md``
   * registers/refreshes the nightly (``0 6 * * 1`` weekly roll-up) cron entry
     in the existing scheduler config
+  * appends candidate rules to ``proposals/pending.jsonl`` and, on approval,
+    to ``rules/approved.jsonl``
 
 Only successful records participate: failures carry no trustworthy
 plan_sequence or cost signal and would bias both the modal plan and the
@@ -71,11 +100,13 @@ they are the signal the weekly job is looking for.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import re
 import statistics
 import sys
+import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -99,58 +130,10 @@ SCHEDULER_CONFIG = REPO_ROOT / "config" / "scheduler.yaml"
 REPORTS_DIR = REPO_ROOT / "reports"
 HEALTH_WIDGET_PATH = REPO_ROOT / "dashboard" / "widgets" / "health.py"
 
-MIN_SEQUENCE_COUNT = 5
-MIN_CLUSTER_COUNT = 10
-TOP_INTENTS_IN_DIGEST = 5
+# Rule-mining agent.
+BASE_KNOWLEDGE_PATH = REPO_ROOT / "knowledge" / "base.jsonl"
+METRIC_HISTORY_PATH = REPO_ROOT / "metrics" / "history.csv"
+PENDING_PROPOSALS_PATH = REPO_ROOT / "proposals" / "pending.jsonl"
+APPROVED_RULES_PATH = REPO_ROOT / "rules" / "approved.jsonl"
 
-# Nightly insight roll-up.
-INSIGHTS_TOP_N = 5
-SOFT_GUIDANCE_N = 3
-PROMPT_SIMILARITY_THRESHOLD = 0.62
-
-# Weekly improvement job.
-DEGRADED_RATE_THRESHOLD = 0.15
-PROMPT_CLUSTER_MIN_OCCURRENCES = 20
-TOP_RETRY_TOOLS = 5
-COST_TREND_BUCKETS = 4
-IMPROVEMENT_PROPOSALS_N = 3
-SPARKLINE_BUCKETS = 12
-
-WINDOW_ALIASES = {
-    "1d": timedelta(days=1),
-    "7d": timedelta(days=7),
-    "14d": timedelta(days=14),
-    "30d": timedelta(days=30),
-}
-
-DEFAULT_INSIGHT_WINDOW = "7d"
-DEFAULT_WEEKLY_WINDOW = "7d"
-
-CRON_EXPRESSION = "0 6 * * 1"
-SCHEDULE_JOB_NAME = "pattern_miner.weekly"
-
-PROPOSAL_STATUS_PENDING = "pending"
-PROPOSAL_STATUS_ACCEPTED = "accepted"
-PROPOSAL_STATUS_REJECTED = "rejected"
-
-SPARK_RAMP = " .:-=+*#%@"
-
-
-# --------------------------------------------------------------------------
-# Window parsing
-# --------------------------------------------------------------------------
-
-
-def parse_window(spec: str) -> timedelta:
-    """Parse a window spec such as ``7d`` / ``12h`` into a timedelta."""
-    spec = (spec or "").strip().lower()
-    if spec in WINDOW_ALIASES:
-        return WINDOW_ALIASES[spec]
-    if len(spec) >= 2 and spec[-1] in "dhmw":
-        try:
-            amount = int(spec[:-1])
-        except ValueError as exc:  # pragma: no cover - defensive
-            raise ValueError(f"unparseable window: {spec!r}") from exc
-        unit = {"d": "days", "h": "hours", "w": "weeks", "m": "minutes"}[spec[-1]]
-        return timedelta(**{unit: amount})
-    raise ValueError
+MIN_SEQUENCE_COUNT = 

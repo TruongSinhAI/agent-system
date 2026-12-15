@@ -1,18 +1,24 @@
-```tsx
 /**
  * Health Matrix — dashboard widget.
  *
  * Rows    : task_type
- * Columns : volume | success rate | soft-failure rate | p95 latency |
- *           median token cost | KB coverage
+ * Columns : count | p95 latency | median token cost | retry rate |
+ *           kb_hit rate | kb_miss rate
  *
- * Every cell is color-banded against that metric's 7-day rolling median for
+ * Every cell is color-banded against that metric's 14-day rolling baseline for
  * that task_type, so a cell reads as "is this type behaving normally today?"
  * rather than as an absolute number. Clicking a cell drills into the last 20
  * raw tasks for that task_type.
  *
- * Default sort: volume descending, so the highest-throughput task types sit at
+ * Two sparklines sit under the grid: knowledge_base_entries over time and
+ * cumulative_proposals_pending.
+ *
+ * Default sort: count descending, so the highest-throughput task types sit at
  * the top-left of the grid.
+ *
+ * `--alert` makes the widget exit non-zero and print a line per firing rule:
+ *   - any cell exceeds 2x its 14-day baseline
+ *   - knowledge_base_entries grows <5% week-over-week
  */
 
 import React, {
@@ -32,6 +38,7 @@ export interface RawTask {
   task_type: TaskType;
   started_at: string; // ISO-8601
   outcome: "success" | "soft_failure" | "hard_failure";
+  retries: number;
   latency_ms: number;
   token_cost: number;
   /** Knowledge entry the task was matched against, if any. */
@@ -45,13 +52,19 @@ export interface KnowledgeEntry {
   keys: string[];
 }
 
+/** Daily series point used by the two sparklines. */
+export interface SeriesPoint {
+  day: string; // YYYY-MM-DD
+  value: number;
+}
+
 export type MetricKey =
-  | "volume"
-  | "successRate"
-  | "softFailureRate"
+  | "count"
   | "p95Latency"
   | "medianTokenCost"
-  | "kbCoverage";
+  | "retryRate"
+  | "kbHitRate"
+  | "kbMissRate";
 
 /** true = bigger is worse, false = bigger is better. */
 type Direction = "up-is-bad" | "up-is-good";
@@ -66,9 +79,11 @@ interface MetricDef {
 
 interface CellValue {
   value: number;
-  median: number;
+  baseline: number;
   ratio: number;
   band: Band;
+  /** True when ratio > ALERT_RATIO_MULTIPLIER. */
+  alert: boolean;
 }
 
 type Band = "neutral" | "good" | "watch" | "warn" | "bad";
@@ -84,31 +99,33 @@ export interface Drilldown {
   tasks: RawTask[];
 }
 
+export interface Alert {
+  rule: "cell-baseline" | "kb-entries-growth";
+  message: string;
+}
+
+export interface HealthMatrixProps {
+  tasks: RawTask[];
+  kbEntries: KnowledgeEntry[];
+  /** knowledge_base_entries per day, oldest first. */
+  kbEntriesSeries: SeriesPoint[];
+  /** cumulative_proposals_pending per day, oldest first. */
+  proposalsSeries: SeriesPoint[];
+  /** `--alert`: report firing rules instead of rendering silently. */
+  alert?: boolean;
+}
+
 /* ------------------------------------------------------------------ */
 /* Metric definitions                                                  */
 /* ------------------------------------------------------------------ */
 
 const METRICS: MetricDef[] = [
   {
-    key: "volume",
-    label: "Volume",
-    short: "Vol",
+    key: "count",
+    label: "Count",
+    short: "Cnt",
     direction: "up-is-bad",
     format: (v) => Math.round(v).toLocaleString(),
-  },
-  {
-    key: "successRate",
-    label: "Success rate",
-    short: "Succ",
-    direction: "up-is-good",
-    format: (v) => `${(v * 100).toFixed(1)}%`,
-  },
-  {
-    key: "softFailureRate",
-    label: "Soft-failure rate",
-    short: "Soft",
-    direction: "up-is-bad",
-    format: (v) => `${(v * 100).toFixed(1)}%`,
   },
   {
     key: "p95Latency",
@@ -125,10 +142,24 @@ const METRICS: MetricDef[] = [
     format: (v) => Math.round(v).toLocaleString(),
   },
   {
-    key: "kbCoverage",
-    label: "KB coverage",
-    short: "KB",
+    key: "retryRate",
+    label: "Retry rate",
+    short: "Rty",
+    direction: "up-is-bad",
+    format: (v) => `${(v * 100).toFixed(1)}%`,
+  },
+  {
+    key: "kbHitRate",
+    label: "kb_hit rate",
+    short: "hit",
     direction: "up-is-good",
+    format: (v) => `${(v * 100).toFixed(0)}%`,
+  },
+  {
+    key: "kbMissRate",
+    label: "kb_miss rate",
+    short: "miss",
+    direction: "up-is-bad",
     format: (v) => `${(v * 100).toFixed(0)}%`,
   },
 ];
@@ -141,8 +172,10 @@ const METRIC_BY_KEY: Record<MetricKey, MetricDef> = METRICS.reduce(
   {} as Record<MetricKey, MetricDef>,
 );
 
-const ROLLING_DAYS = 7;
+const BASELINE_DAYS = 14;
 const DRILLDOWN_LIMIT = 20;
+const ALERT_RATIO_MULTIPLIER = 2;
+const KB_GROWTH_FLOOR = 0.05;
 
 /* ------------------------------------------------------------------ */
 /* Small numeric helpers                                               */
@@ -164,27 +197,4 @@ export function percentile(values: number[], p: number): number {
   const lo = Math.floor(rank);
   const hi = Math.ceil(rank);
   if (lo === hi) return sorted[lo];
-  return sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo);
-}
-
-function dayKey(iso: string): string {
-  return iso.slice(0, 10);
-}
-
-/* ------------------------------------------------------------------ */
-/* Banding                                                             */
-/* ------------------------------------------------------------------ */
-
-/**
- * Band a metric against its 7-day rolling median.
- *
- * Ratios are expressed "in the bad direction": for up-is-bad metrics the ratio
- * is value/median, for up-is-good metrics it is median/value, so a ratio above
- * 1 always means "worse than the rolling median".
- */
-export function bandFor(value: number, medianValue: number, direction: Direction): Band {
-  if (!Number.isFinite(value) || !Number.isFinite(medianValue) || medianValue === 0) {
-    return "neutral";
-  }
-  const ratio =
-    direction === "up-is-b
+  return

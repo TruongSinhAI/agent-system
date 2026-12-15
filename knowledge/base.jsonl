@@ -34,6 +34,13 @@ The empty base is now bootstrapped by an auto-capture pipeline: after every comp
 `input_signature` hash and caps the store at 50k entries with LRU eviction, and the first 20 entries are seeded from
 today's 1089 tasks by replaying the task log.
 
+The base is now bootstrapped as an append-only store with a strict entry schema
+`{id, timestamp, task_type, prompt_hash, inputs_summary, action_taken, outcome, confidence, tags[], superseded_by}`,
+written by a `kb_ingest` post-task hook that runs after every successful task and emits one entry only when
+(a) the `task_type` is new, (b) the task took >2x the moving-average duration for its type, or (c) the task required
+>3 tool calls — and seeded with the first 20 entries from today's 1101 tasks by clustering on `task_type`, so the base
+starts non-empty rather than at 0.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
@@ -59,3 +66,6 @@ today's 1089 tasks by replaying the task log.
 - Store writer: `KnowledgeStore.append()` in `core/knowledge_store.py` — dedupes on the `input_signature` hash and caps
   the store at 50k entries with LRU eviction
 - Seed run: first 20 entries seeded from today's 1089 tasks by replaying the task log
+- Post-task ingest hook: `kb_ingest` — runs after every successful task and writes one entry in the strict schema
+  `{id, timestamp, task_type, prompt_hash, inputs_summary, action_taken, outcome, confidence, tags[], superseded_by}`
+  when the `task_type` is new, the duration exceeds 2x the moving average for that
