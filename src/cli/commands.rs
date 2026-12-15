@@ -152,7 +152,14 @@ pub fn run_cli() -> Result<()> {
             Ok(())
         }
         Some(Commands::Enhance { date }) => {
-            println!("Running enhancement analysis for: {:?}", date);
+            let target_date = date.unwrap_or_else(|| {
+                (chrono::Utc::now() - chrono::Duration::days(1)).format("%Y-%m-%d").to_string()
+            });
+            println!("Running enhancement analysis for: {}", target_date);
+            
+            let mut agent = crate::core::enhancement_agent::EnhancementAgent::new(".")?;
+            let summary = agent.run_daily_enhancement(&target_date)?;
+            println!("Enhancement complete!");
             Ok(())
         }
         Some(Commands::KnowledgeStats) => {
