@@ -24,8 +24,7 @@ interestingness gate.  :class:`PostTaskCollector` is the unconditional hook
 that fixes this.  It runs after **every** task completion and appends a
 structured record to ``knowledge/entries.jsonl`` carrying:
 
-* ``task_signature`` - normalised hash of the task type plus the first 200
-  characters of the input,
+* ``task_signature``,
 * ``input_summary``,
 * ``tool_call_sequence``,
 * ``duration_ms``,
@@ -92,6 +91,49 @@ by :class:`NightlyDeduper`) merges near-duplicate signatures whose normalised
 token similarity reaches :data:`DEDUPE_SIMILARITY_THRESHOLD`, folding the
 loser's counters into the winner and rewriting the playbook file.
 
+Post-task extraction hook
+-------------------------
+:class:`PostTaskExtractor` is the cheap extraction pass that runs after every
+**successful** task.  It writes one :class:`KnowledgeEntry` per task carrying
+``task_signature``, ``intent``, ``tool_sequence``, ``params_that_worked``,
+``duration_ms``, ``token_cost`` and ``tags[]`` into the SQLite knowledge base
+at ``data/kb.sqlite``, table ``knowledge_entries``.  The pass is deliberately
+cheap - it reads only the fields already present on the task result and
+performs a single parameterised ``INSERT``, so it adds no measurable latency
+to the completion path.
+
+It is triggered from the existing task-completion callback
+(:func:`on_task_complete`, via :func:`install_post_task_extractor`), so all
+789 daily tasks begin accumulating entries with no manual curation and no
+additional wiring::
+
+    from src.core.knowledge import install_post_task_extractor
+
+    install_post_task_extractor(task_runner)
+
+Two controls govern what is written and what is promoted:
+
+* ``dry_run`` - when :py:meth:`PostTaskExtractor.record` is called with
+  ``dry_run=True`` the entry is scored and logged but **not** persisted; the
+  SQLite file is untouched.  This is the default for
+  :func:`install_post_task_extractor` until the allowlist is tuned.
+* ``allowlist`` - a per-task-type allowlist
+  (:data:`EXTRACTION_ALLOWLIST`) naming the task types eligible for capture.
+  Only tasks whose ``task_type`` appears in the allowlist are recorded; an
+  empty allowlist means "capture everything".
+
+Promotion to ``verified``
+-------------------------
+An entry is written with ``status='candidate'``.  :func:`promote_verified`
+then scans the last :data:`VERIFICATION_WINDOW_DAYS` (30) days of
+``knowledge_entries`` and promotes a candidate to ``status='verified'`` once
+:data:`VERIFICATION_MIN_SIMILAR_SIGNATURES` (2) or more *similar* signatures
+have been observed for the same task type - similarity being the normalised
+token overlap between ``task_signature`` values, thresholded at
+:data:`SIGNATURE_SIMILARITY_THRESHOLD`.  Promotion is idempotent and never
+demotes an existing ``verified`` row; it is scheduled nightly alongside the
+compaction and dedupe jobs.
+
 Wiring
 ------
 Register the hook once, at executor construction time::
@@ -122,20 +164,13 @@ executor's success branch and schedules the nightly ``kb dedupe`` job::
 
     install_auto_capture(executor)
 
-Public API
-----------
-``Collector.record(task)``            -> append one capture record (gated)
-``Collector.top(intent_class, k=3)``  -> most recent / cheapest entries
-``Collector.search(query, k=20)``     -> FTS5 lookup over the nightly index
-``Collector.rebuild_index()``         -> rebuild ``index.sqlite``
-``interestingness(candidate, stats)`` -> heuristic gate score
-``compact(entries, out_path)``        -> promote clusters to ``entries.yaml``
-``NightlyCompactor.run()``            -> nightly compaction entry point
-``on_task_complete(task)``            -> lifecycle hook (thin wrapper)
-``install(target)``                   -> wire the hook + compactor into an executor
-``task_signature(task)``              -> normalised hash of type + input prefix
-``PostTaskCollector.record(task, outcome)`` -> append/merge one post-task record
-``PostTaskCollector.promote()``       -> promote seen_count >= 3 signatures to ``*.md``
-``install_post_task_collector(target)`` -> wire the collector into a runner's finally block
-``recipe_hash(signature, tools, params, duration_ms)`` -> tuple hash for auto-capture
-``KnowledgeCollector.record(task_result)`` -> accumulate an observation
+:func:`install_post_task_extractor` wires :meth:`PostTaskExtractor.record`
+into the same completion callback (success branch only), honours the
+``dry_run`` flag and the task-type allowlist, and schedules the nightly
+:func:`promote_verified` job::
+
+    from src.core.knowledge import install_post_task_extractor
+
+    install_post_task_extractor(
+        task_runner,
+        dry_run=False,
