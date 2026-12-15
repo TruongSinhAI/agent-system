@@ -60,6 +60,9 @@ pub enum Commands {
     /// Show knowledge base stats
     KnowledgeStats,
 
+    /// Run continuous research loop (infinite)
+    ResearchLoop,
+
     /// Approve a pending task
     Approve {
         /// Task ID to approve
@@ -166,6 +169,15 @@ pub fn run_cli() -> Result<()> {
             println!("Showing knowledge base stats...");
             Ok(())
         }
+        Some(Commands::ResearchLoop) => {
+            println!("Starting continuous research loop...");
+            let llm_client = crate::llm::providers::get_default_provider()
+                .unwrap_or_else(|| crate::llm::client::LlmClient::new_ollama("http://localhost:11434"));
+            
+            let mut research_loop = crate::autonomous::research_loop::ResearchLoop::new(llm_client)?;
+            research_loop.run_continuous_research()?;
+            Ok(())
+        }
         Some(Commands::Approve { task_id }) => {
             let mut store = core::task_store::TaskStore::new("logs/tasks.db")?;
             store.approve_task(task_id, "cli")?;
@@ -229,6 +241,15 @@ pub fn run_cli_with_command(command: Commands) -> Result<()> {
             let mut store = core::task_store::TaskStore::new("logs/tasks.db")?;
             store.reject_task(task_id, &reason)?;
             println!("❌ Task {} rejected: {}", task_id, reason);
+            Ok(())
+        }
+        Commands::ResearchLoop => {
+            println!("Starting continuous research loop...");
+            let llm_client = crate::llm::providers::get_default_provider()
+                .unwrap_or_else(|| crate::llm::client::LlmClient::new_ollama("http://localhost:11434"));
+            
+            let mut research_loop = crate::autonomous::research_loop::ResearchLoop::new(llm_client)?;
+            research_loop.run_continuous_research()?;
             Ok(())
         }
     }
