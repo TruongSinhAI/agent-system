@@ -10,6 +10,30 @@ enforcement:
   require_tests: true
   yagni_strict: true
 
+failure_signal:
+  near_miss_logging:
+    triggers:
+      - retry
+      - mid_course_correction
+      - user_clarification
+      - rollback
+    log_even_when_outcome_succeeded: true
+    record_fields:
+      - trigger
+      - symptom
+      - resolution
+      - time_to_recover
+  negative_path_coverage:
+    applies_to:
+      - shared_code
+      - production_code
+    minimum_failure_branch_tests: 1
+    acceptable_failure_branches:
+      - invalid_input
+      - error_path
+      - timeout
+    happy_path_only: false
+
 validation:
   check_for_comments: true
   strip_comments_ast: true
