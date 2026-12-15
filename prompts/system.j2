@@ -1,0 +1,3 @@
+{% if kb_hits %}### Relevant prior knowledge (score >= 0.35)
+{% for e in kb_hits %}- [{{ e.task_type }}] {{ e.output_summary }}
+{% endfor %}{% else %}### Relevant prior knowledge: none found; proceed from first principles and emit a `kb_gap: true` flag in the result record.{% endif %}

@@ -1,73 +1,73 @@
 #!/usr/bin/env python3
 """kb -- knowledge-base CLI.
 
-A small, dependency-free knowledge base over the Markdown pattern files in
-`knowledge/`, fed by the extraction pipeline in `seed_extractor.py` and read
-by the task executor before every run. Every subcommand reads and writes that
-same tree and prints its result as a compact table.
+A small, dependency-free knowledge base over `knowledge/base.jsonl`, fed by the
+extraction pipeline in `seed_extractor.py` and read by the task executor before
+every run. Every subcommand reads and writes that same tree and prints its
+result as a compact table.
 
 Command groups
 --------------
-kb add <text> [--tags] [--source]
-    Append a new entry to the store. `<text>` is the pattern body; `--tags`
-    takes a comma-separated tag list used by retrieval and by `kb stats`, and
-    `--source` records where the entry came from (a task id, a URL, a commit)
-    so provenance survives later edits. Entries are written as one Markdown
-    file per slug under `knowledge/`, seeded with `reuse_count = 0`.
+kb query "<text>" -k 5
+    Retrieval over `knowledge/base.jsonl`. The query string is scored against
+    every entry with TF-IDF cosine similarity when no embedding backend is
+    configured, and with embedding cosine similarity when one is, so the same
+    invocation works offline and online. `-k` caps the result table at the top
+    `k` entries (default 5); each row carries the entry id, its score, and a
+    snippet around the best matching span.
 
-    kb add "retry a failed migration before opening a new one" \\
-        --tags migration,retry --source task-4181
-
-kb search <query> [--top-k 5]
-    Lexical retrieval over `knowledge/*.md` using BM25. Each row of the result
-    table carries the entry slug, its score, and a snippet around the best
-    matching span; `--top-k` caps the table (default 5). Archived entries under
-    `knowledge/archive/` are excluded so pruned patterns stop competing.
-
-    kb search "how do we handle a failed migration" --top-k 5
-
-kb prune --older-than 90d --min-reuse 1
-    Archive entries that have not matched a task in the given window (default
-    `90d`, accepting `Nd`/`Nw`/`Nm`) *and* that were reused fewer than
-    `--min-reuse` times (default 1). Pruning is a move, not a delete: the file
-    is relocated to `knowledge/archive/`, so it leaves the retrieval index and
-    stops appearing in `kb search`, but it keeps its slug and can be moved back
-    by hand or by a later `kb add`. The command prints how many entries were
-    archived and how many stay live.
-
-    kb prune --older-than 90d --min-reuse 1
+    kb query "how do we handle a failed migration" -k 5
 
 kb stats
     Print a compact summary of the store:
 
-      * entry count, both live and archived,
-      * the top 10 most reused entries ranked by `reuse_count`, i.e. by how
-        often the entry was actually retrieved and cited in finished tasks,
-      * the stale entries, i.e. those with `reuse_count` at or below the
-        `--min-reuse` threshold and no match inside the `--older-than` window.
+      * entry count,
+      * growth rate, i.e. entries added per day over the observed window,
+      * the top 10 recurring `task_type` values, ranked by how often the
+        entry's `task_type` field appears across the store,
+      * the stale-entry count, i.e. entries whose last access is more than 30
+        days ago.
 
-    The counts come from the same reuse records that retrieval scores against,
-    so the table describes what the executor actually cited rather than what
-    merely exists on disk.
+    The counts come from the same access records that retrieval scores
+    against, so the table describes what the executor actually cited rather
+    than what merely exists on disk.
 
     kb stats
 
+kb promote <entry_id> --rule
+    Lift a single entry into `rules/learned_rules.md` so that it is injected
+    into every task's system prompt as an always-on rule rather than being
+    retrieved on demand. `--rule` names the rule block the entry is appended
+    under; promoting is idempotent, so re-running it on the same `entry_id`
+    refreshes the block instead of duplicating it. The entry stays in
+    `knowledge/base.jsonl` and remains retrievable by `kb query`.
+
+    kb promote kb-0142 --rule migration-safety
+
+kb export --format md > KNOWLEDGE.md
+    Render the whole store as one document. `--format md` (the only format
+    today) emits a Markdown file with one section per entry, headed by the
+    entry id and its `task_type`, so the file can be checked in and read
+    without the CLI. Redirect the stdout to write it.
+
+    kb export --format md > KNOWLEDGE.md
+
 Executor integration
 --------------------
-`kb search` is wired into the task executor's system-prompt builder: before
-each task executes, the task statement is queried with `--top-k 5` and the
-matching entries are injected into the system prompt as a `RELEVANT PRIOR ART`
-block placed ahead of the task body. The entry IDs that were actually
-retrieved are logged to the task's outcome record as they are injected, so
-`reuse_count` is measured rather than guessed: those records are what `kb
-stats` ranks its top-10 most reused entries on, what it lists as stale, and
-what `kb prune` measures `--min-reuse` against.
+`kb query` is wired into the task executor's system-prompt builder: before
+each task executes, the task statement is queried with `-k 5` and the matching
+entries are injected into the system prompt as a `RELEVANT PRIOR ART` block
+placed ahead of the task body, followed by the always-on rules promoted with
+`kb promote --rule`. The entry IDs that were actually retrieved are logged to
+the task's outcome record as they are injected, so access recency is measured
+rather than guessed: those records are what `kb stats` counts as stale past
+the 30-day window and what its growth rate is computed over.
 
 Registration
 ------------
 The `kb` group is registered in the main argparse/click tree alongside the
-existing command groups, so it is reachable as `kb <subcommand>` from the same
-top-level parser, with `add`, `search`, `prune`, and `stats` as its verbs.
-The default output is a human-readable compact table; `--json` is accepted on
-every subcommand for scripting.
+existing command groups, as `main.kb`, so it is reachable as `kb <subcommand>`
+from the same top-level parser, with `query`, `stats`, `promote`, and `export`
+as its verbs. The default output is a human-readable compact table; `--json`
+is accepted on every subcommand for scripting.
 """
