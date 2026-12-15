@@ -6,10 +6,13 @@ returns the ranked ``KnowledgeEntry`` matches together with their scores.
 
 Retrieval is hybrid in three stages:
 
-1. **Keyword stage** -- a BM25 index is built over each entry's *trigger
-   strings* (plus title/body) and scored against the query terms.
+1. **Keyword stage** -- a BM25 index is built over each entry's *signature*
+   and *payload* (plus title/trigger strings) and scored against the query
+   terms.
 2. **Semantic stage** -- the query is embedded and ranked against the stored
-   entry embeddings with cosine similarity.
+   entry embeddings with cosine similarity.  When the keyword stage yields no
+   lexical overlap at all, the semantic ranking is used as a *fallback* so that
+   a paraphrased query still recalls something.
 3. **Rerank stage** -- the two signals are fused and then re-ranked as
    ``0.6 * semantic + 0.4 * historical_success_rate`` (the BM25 signal is used
    as a recall booster and as a tie-breaker, so that entries which match the
@@ -31,9 +34,4 @@ best-first until the budget is exhausted, the last entry that fits is trimmed
 mid-entry rather than overflowing, and every injected entry is truncated to
 ``MAX_ENTRY_TOKENS`` so a single verbose lesson cannot starve the rest.
 
-Retrieval results are cached by the hash of the *normalized task class* (the
-query with punctuation, digits, variable identifiers and stop-words stripped,
-collapsed and hashed), so repeated plans of
-
-    "deploy the api service to staging"
-    "deploy the api
+Retrieval results are cached by the hash of the *normalized task

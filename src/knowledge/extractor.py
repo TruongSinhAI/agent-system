@@ -54,6 +54,51 @@ promotes the accepted ones into the main store.
 The store is capped at **5000 entries**; when the cap is hit, promotion evicts
 LRU by ``last_accessed`` so cold patterns drop out before hot ones.
 
+Automatic post-task knowledge extractor
+---------------------------------------
+
+Alongside the candidate pass above, every completed task also runs a second
+extractor that writes directly to the entry store::
+
+    kb.ingest(task_record)
+
+It is called from the task runner's **finally block**, so it fires after every
+completed task — successful or not — and a throw inside it is swallowed so it
+can never change the task's exit status.  From the finished record it pulls
+four things:
+
+* the task's **intent signature** (classifier label plus normalized prompt
+  stem),
+* the **tool/API sequence** actually used, in order,
+* any **parameters that succeeded on first try** (retries and corrected args
+  are dropped), and
+* any **error text encountered mid-task**, even when the task ultimately
+  succeeded — a transient failure that was retried away is still worth
+  recording as an error pattern.
+
+Each finding is written as one JSON entry into
+``data/knowledge/entries.jsonl``::
+
+    {
+      "id": "ent_7c2f19",
+      "kind": "procedure",
+      "signature": "db.migrate|fs.read>sql.exec>fs.write|dry_run=false",
+      "payload": {"steps": ["fs.read", "sql.exec", "fs.write"], "params": {"dry_run": false}},
+      "source_task_id": "task_20240601_0031",
+      "created_at": "2024-06-01T09:14:22Z",
+      "hit_count": 1
+    }
+
+``kind`` is one of ``'procedure'``, ``'fact'`` or ``'error_pattern'``: the
+tool sequence and first-try parameters become a ``procedure``, a bare
+assertion about the environment becomes a ``fact``, and mid-task error text
+becomes an ``error_pattern`` whose ``payload`` carries the raw message plus the
+recovery step that cleared it.
+
+Deduplication is by **signature hash**: an entry whose signature hash already
+exists is not appended again, its ``hit_count`` is incremented instead.  The
+append is fire-and-forget and non-blocking, matching the raw-log write above.
+
 Consolidation runs nightly::
 
     python -m src.knowledge.extractor --consolidate
@@ -103,32 +148,3 @@ written as a knowledge entry::
       "canonical_steps": ["fs.read", "sql.exec", "fs.write"],
       "avg_latency_ms": 12940,
       "occurrence_count": 17,
-      "first_seen": "2024-06-01T09:14:22Z",
-      "last_seen": "2024-06-09T17:41:03Z",
-      "confidence": 1.0
-    }
-
-Deduplication is by **hash of ``canonical_steps``**, not by task id or by
-volume: a pattern seen a hundred times produces one entry whose
-``occurrence_count`` climbs, so the KB grows with **distinct patterns, not raw
-volume**.  Re-running the extractor over the same traces is therefore
-idempotent.
-
-The public surface is::
-
-    extract(traces) -> list[KnowledgeEntry]
-
-and it is wired into the task-completion hook in ``src/core/executor.py``,
-which feeds the finished trace to the extractor and flushes on the 50-task
-counter or at end-of-day.
-
-CLI::
-
-    kb add <key> <pattern>        # write an entry by hand
-    kb list --min-hits 3          # entries with hit_count >= 3
-    kb prune --stale-days 90      # drop entries with no hits for 90 days
-    kb promote                    # promote pending.jsonl into the store
-
-``kb prune`` is the manual counterpart to the sweeper described above: it
-removes stale lines from ``entries.json`` while leaving the raw
-``raw_tasks.jsonl`` log intact for re-consolidation.
