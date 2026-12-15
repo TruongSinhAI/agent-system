@@ -2,13 +2,16 @@
 import React, { useMemo, useState } from "react";
 
 /**
- * Knowledge & Coverage dashboard widget.
+ * KB Growth & Reuse dashboard widget.
  *
  * Panels:
- *  1. 30-day sparkline of KB entry count and daily new entries.
- *  2. Coverage gauge: % of today's tasks that matched an existing playbook.
- *  3. Knowledge gaps: top 5 task intents with occurrences >= 3 and no matching
- *     playbook, each with a one-click "promote to playbook" action.
+ *  1. 30-day sparkline of knowledge entries per day (total + daily new).
+ *  2. Top 10 knowledge entries by reuse count, each with a last-used timestamp.
+ *  3. Coverage gaps: task_types with high volume and zero matching knowledge
+ *     entries, each with a one-click "promote to playbook" action.
+ *
+ * Routing: mounted at /dashboard#kb (see DASHBOARD_KB_ANCHOR).
+ * Digest:  rendered into the daily digest email via buildKbDigestSection().
  */
 
 export interface KnowledgeSeriesPoint {
@@ -20,34 +23,54 @@ export interface KnowledgeSeriesPoint {
   newEntries: number;
 }
 
-export interface KnowledgeGap {
-  intent: string;
-  occurrences: number;
-  /** Optional sample task ids backing the intent, for the promote payload */
+export interface KnowledgeEntryReuse {
+  /** Stable knowledge entry id */
+  id: string;
+  /** Entry title */
+  title: string;
+  /** Number of times the entry was applied to a task */
+  reuseCount: number;
+  /** ISO timestamp of the most recent reuse */
+  lastUsedAt: string;
+}
+
+export interface CoverageGap {
+  /** Task type with no matching knowledge entries */
+  taskType: string;
+  /** Volume of tasks of this type in the window */
+  volume: number;
+  /** Optional sample task ids backing the gap, for the promote payload */
   sampleTaskIds?: string[];
-  /** Suggested playbook title; falls back to the intent string */
+  /** Suggested playbook title; falls back to the task type string */
   suggestedTitle?: string;
 }
 
 export interface KnowledgeCoverage {
   /** Tasks executed today */
   tasksToday: number;
-  /** Tasks today that matched an existing playbook */
+  /** Tasks today that matched an existing knowledge entry */
   matchedToday: number;
 }
 
 export interface KnowledgeCoverageWidgetProps {
   series: KnowledgeSeriesPoint[];
   coverage: KnowledgeCoverage;
-  gaps: KnowledgeGap[];
-  onPromote?: (gap: KnowledgeGap) => void | Promise<void>;
-  onOpenEntry?: (date: string) => void;
+  /** Top knowledge entries by reuse; sliced to REUSE_LIMIT internally */
+  topReused: KnowledgeEntryReuse[];
+  gaps: CoverageGap[];
+  onPromote?: (gap: CoverageGap) => void | Promise<void>;
+  onOpenEntry?: (id: string) => void;
+  onOpenDate?: (date: string) => void;
   className?: string;
 }
 
-const GAP_MIN_OCCURRENCES = 3;
-const GAP_LIMIT = 5;
+const GAP_MIN_VOLUME = 5;
+const GAP_LIMIT = 8;
+const REUSE_LIMIT = 10;
 const SPARKLINE_DAYS = 30;
+
+/** Anchor for /dashboard#kb */
+export const DASHBOARD_KB_ANCHOR = "kb";
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -89,16 +112,29 @@ function buildSparklinePaths(
   return { line, area };
 }
 
+function formatLastUsed(iso: string, now: Date = new Date()): string {
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) return "—";
+  const mins = Math.round((now.getTime() - then.getTime()) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  return then.toISOString().slice(0, 10);
+}
+
 /* ------------------------------------------------------------------ */
 /* panel 1: sparkline                                                  */
 /* ------------------------------------------------------------------ */
 
 function SparklinePanel({
   series,
-  onOpenEntry,
+  onOpenDate,
 }: {
   series: KnowledgeSeriesPoint[];
-  onOpenEntry?: (date: string) => void;
+  onOpenDate?: (date: string) => void;
 }) {
   const window = useMemo(() => series.slice(-SPARKLINE_DAYS), [series]);
 
@@ -124,7 +160,7 @@ function SparklinePanel({
   return (
     <section className="kc-panel kc-panel--sparkline" aria-label="KB growth, last 30 days">
       <header className="kc-panel__head">
-        <h3 className="kc-panel__title">KB growth</h3>
+        <h3 className="kc-panel__title">Entries per day</h3>
         <span className="kc-panel__sub">last 30 days</span>
       </header>
 
@@ -137,89 +173,4 @@ function SparklinePanel({
         aria-label={`Total KB entries ${latest?.entryCount ?? 0}, ${created30d} new in 30 days`}
       >
         <defs>
-          <linearGradient id="kc-spark-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#4f8cff" stopOpacity="0.35" />
-            <stop offset="100%" stopColor="#4f8cff" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        <path d={totalPath.area} fill="url(#kc-spark-fill)" />
-        <path
-          d={totalPath.line}
-          fill="none"
-          stroke="#4f8cff"
-          strokeWidth="2"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
-        <path
-          d={newPath.line}
-          fill="none"
-          stroke="#22c08a"
-          strokeWidth="1.5"
-          strokeDasharray="3 3"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
-      </svg>
-
-      <dl className="kc-stats">
-        <div className="kc-stat">
-          <dt>Total entries</dt>
-          <dd>{latest?.entryCount ?? 0}</dd>
-        </div>
-        <div className="kc-stat">
-          <dt>New (30d)</dt>
-          <dd>{created30d}</dd>
-        </div>
-        <div className="kc-stat">
-          <dt>Net growth</dt>
-          <dd>
-            {netGrowth >= 0 ? "+" : ""}
-            {netGrowth}
-          </dd>
-        </div>
-      </dl>
-
-      <ul className="kc-legend">
-        <li>
-          <span className="kc-swatch kc-swatch--total" aria-hidden="true" />
-          entry count
-        </li>
-        <li>
-          <span className="kc-swatch kc-swatch--new" aria-hidden="true" />
-          daily new
-        </li>
-      </ul>
-
-      {latest && onOpenEntry && (
-        <button
-          type="button"
-          className="kc-link"
-          onClick={() => onOpenEntry(latest.date)}
-        >
-          Open latest day
-        </button>
-      )}
-    </section>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* panel 2: coverage gauge                                             */
-/* ------------------------------------------------------------------ */
-
-function CoverageGauge({ coverage }: { coverage: KnowledgeCoverage }) {
-  const value = pct(coverage.matchedToday, coverage.tasksToday);
-  const R = 52;
-  const CIRC = Math.PI * R; // half circle
-  const dash = (value / 100) * CIRC;
-
-  const tone = value >= 70 ? "good" : value >= 40 ? "warn" : "bad";
-
-  return (
-    <section
-      className={`kc-panel kc-panel--gauge kc-panel--${tone}`}
-      aria-label="Playbook coverage for today"
-    >
-      <header className="kc-panel__head">
-        <h3 className
+          <linearGradient id="kc-spark-fill" x1

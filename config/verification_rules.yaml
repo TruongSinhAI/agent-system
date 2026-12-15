@@ -16,6 +16,8 @@ No task may be reported as `success` on the basis of an intention, an emitted to
 
 **Rationale (evidence gap):** A `success` status with nothing behind it is unfalsifiable. This specification therefore mandates (h) `success_evidence_required` (Section 2.2.1): no task may be recorded `success` without at least one retrievable, machine-checkable verification artifact, and completions lacking such an artifact are quarantined into a separate `success_unverified` counter that is excluded from the headline success rate and monitored by a weekly alert.
 
+**Rationale (evidence-coverage gap):** Even when evidence is required, a task type can satisfy the requirement formally while its evidence is thin, uniform, or self-referential. This specification therefore mandates (i) a mandatory `outcome_evidence` field emitted by every task before it may be marked `success` (Section 3.4), and (j) a **weekly evidence-coverage audit** that flags any task type dominating volume with a perfect success record but weak evidence coverage (Section 3.5).
+
 **Rationale (perfect-score gap):** A 100% success rate is a **warning signal, not a clean bill of health**. This specification treats a sustained zero-failure record as evidence about the *detector*, not about the *work*.
 
 ---
@@ -81,6 +83,4 @@ Routing table:
 | OV-1 assertion unmet or unevaluable | `needs_review` (reason `OV1_*`) |
 | OV-2 flag raised | `needs_review` (reason `OV2_*`) |
 | OV-1 passed, no OV-2 flag, evidence present (Section 2.2.1) | `success` |
-| OV-1 passed, no OV-2 flag, evidence absent | `success_unverified` (excluded from headline rate) |
-
-`needs_review` is a **terminal state for the run** and a **non-terminal state
+| OV-1 passed, no OV-2 flag, evidence absent | `success_unverified` (excluded
