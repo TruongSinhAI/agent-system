@@ -1,0 +1,10 @@
+```yaml
+retry_budget: {max: 2, backoff: exponential, base_ms: 500}
+# Feeds retry_count and retry_rate metrics: bounds and counts retries instead of letting them happen implicitly.
+
+cache: {enable: true, key: prompt_hash+tools, ttl_hours: 24}
+# Feeds cache_hit_rate and skipped_execution_count metrics: skips re-execution of repeated task shapes.
+
+slow_task_threshold_ms: 30000
+# Feeds slow_task event count and p95 latency metrics: logs a slow_task event rather than only recording success.
+```

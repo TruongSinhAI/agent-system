@@ -193,3 +193,9 @@ For each completed task the pipeline extracts exactly six things:
 Deduplication and exemplar selection
 ------------------------------------
 Entries are keyed by a `task_type` hash -- sha256[:16]
+
+Success ingestion hook
+----------------------
+An eighth ingestion path, `ingest_success(task_result)`, is registered on the
+task executor's completion path and fires only when `task_result.status ==
+"success"`. It appends
