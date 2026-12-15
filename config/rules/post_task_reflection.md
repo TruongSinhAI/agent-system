@@ -1,1 +1,5 @@
 After every completed task, emit a reflection record containing: task_signature, tools_invoked in order, whether any retry or fallback occurred, wall-clock duration, and one line describing what made this task easy or hard. If the approach succeeded in under 2 tool calls, flag it as a candidate canonical pattern. Do not treat reflection failure as a task failure — log it separately to a reflection_errors counter.
+
+Mandatory post-task rule: before marking a task complete, the agent must emit a 3-field reflection block — {pattern_used, deviation_from_pattern (yes/no + one line), reusable_insight (one line or 'none')}. If reusable_insight is not 'none', the rule requires it be written to knowledge/entries.jsonl with tag 'insight'.
+
+Validation step: completion is rejected if the 3-field reflection block is missing; the task remains open and the agent must emit the block before the completion is accepted.

@@ -1,4 +1,3 @@
-```tsx
 /**
  * Throughput & Latency Breakdown dashboard widget.
  *
@@ -14,6 +13,10 @@
  * Telemetry: per-task duration and task_type are now persisted on every
  * task transition. The store is append-friendly and degrades to in-memory
  * when localStorage / IndexedDB is unavailable.
+ *
+ * Exposed on the CLI as:
+ *   dashboard --widget throughput_breakdown
+ * and embedded as a static PNG in the weekly digest email.
  */
 
 import * as React from "react";
@@ -181,57 +184,3 @@ export interface TypeBreakdown {
   max: number;
 }
 
-export function breakdownByType(records: TaskRecord[]): TypeBreakdown[] {
-  const buckets = new Map<string, number[]>();
-  for (const r of records) {
-    const arr = buckets.get(r.task_type);
-    if (arr) arr.push(r.duration_ms);
-    else buckets.set(r.task_type, [r.duration_ms]);
-  }
-  return [...buckets.entries()]
-    .map(([task_type, durations]) => {
-      const p = percentilesOf(durations);
-      return {
-        task_type,
-        count: durations.length,
-        ...p,
-        max: durations.length ? Math.max(...durations) : 0,
-      };
-    })
-    .sort((a, b) => b.p95 - a.p95);
-}
-
-export interface DailyVolume {
-  dayStart: number;
-  count: number;
-}
-
-export function dailyVolume(records: TaskRecord[], days = 7): DailyVolume[] {
-  const now = new Date();
-  now.setHours(23, 59, 59, 999);
-  const out: DailyVolume[] = [];
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(now.getDate() - i);
-    d.setHours(0, 0, 0, 0);
-    const start = d.getTime();
-    const end = start + 86_400_000;
-    out.push({
-      dayStart: start,
-      count: records.filter((r) => r.ts >= start && r.ts < end).length,
-    });
-  }
-  return out;
-}
-
-export interface OutcomeCounts {
-  success: number;
-  unverified: number;
-  failed: number;
-}
-
-export function outcomeCounts(records: TaskRecord[]): OutcomeCounts {
-  const c: OutcomeCounts = { success: 0, unverified: 0, failed: 0 };
-  for (const r of records) c[r.outcome] += 1;
-  return c;
-}
