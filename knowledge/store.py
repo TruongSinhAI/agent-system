@@ -1,52 +1,43 @@
 ```python
-"""Persistent store of reusable task patterns (successes and failures).
+"""Persistent store of reusable task patterns (SQLite + vector index).
 
-The module exposes :class:`KnowledgeStore`, which persists learned execution
-patterns to ``knowledge/entries.jsonl`` and keeps an in-memory inverted index
-over the tokens of each entry's ``task_signature`` so retrieval never needs a
-full scan of the log.
+The module exposes :class:`KnowledgeStore`, a small knowledge base that keeps
+learned execution patterns -- procedures, facts, pitfalls and tool usages --
+in a single SQLite database plus a nearest-neighbour vector index.
 
-Importing this module deliberately bootstraps the store: the ``knowledge/``
-directory and an empty ``entries.jsonl`` are created if they do not exist, and
-the in-memory index starts empty.  The zero-entry state is therefore a valid
-cold start rather than a missing dependency -- ``KnowledgeStore()`` always
-succeeds and ``retrieve()`` simply returns ``[]`` when nothing has been learned
-yet.
+Storage layout
+--------------
 
-Entry schema (one JSON object per line of ``entries.jsonl``)::
+``knowledge/knowledge.db``
+    SQLite database holding one row per entry (the authoritative record) and,
+    when neither ``sqlite-vec`` nor ``FAISS`` is importable, a BLOB column
+    used by the pure-python linear-scan fallback index.
+
+``knowledge/index.faiss``
+    Optional FAISS ``IndexFlatIP`` mirror, used only when FAISS is available.
+
+Vector backend selection is automatic: ``sqlite-vec`` > ``FAISS`` > pure
+python.  All three expose the same tiny interface (``upsert`` / ``delete`` /
+``search`` / ``count``), so the store behaves identically whichever one is
+active; :attr:`KnowledgeStore.backend` reports what was chosen.
+
+Entry schema::
 
     {
-      "id":                str,   # uuid4 hex, unique
-      "task_signature":    str,   # free text, tokenised for the index
-      "pattern_type":      str,   # "success" | "failure"
-      "trigger_conditions": [str],
-      "steps":             [str],
-      "tools_used":        [str],
-      "outcome":           str,
-      "confidence":        float, # Beta(1,1) posterior mean
-      "hit_count":         int,
-      "created_at":        str,   # ISO-8601 UTC
-      "last_validated_at": str,   # ISO-8601 UTC
-      "alpha":             int,   # Beta posterior alpha (persisted)
-      "beta":              int,   # Beta posterior beta (persisted)
+      "id":             str,   # uuid4 hex, unique
+      "kind":           str,   # "procedure" | "fact" | "pitfall" | "tool_usage"
+      "task_type":      str,   # coarse task bucket, e.g. "file_edit"
+      "text":           str,   # the reusable knowledge, embedded verbatim
+      "source_task_id": str,   # task that produced this entry ("" if unknown)
+      "embedding":      [float],  # L2-normalised, length EMBEDDING_DIM
+      "created_at":     str,   # ISO-8601 UTC
+      "last_used_at":   str,   # ISO-8601 UTC
+      "use_count":      int,
+      "success_count":  int,
+      "fail_count":     int,
+      "confidence":     float, # Beta(1,1) posterior mean in (0, 1)
     }
 
-``alpha``/``beta`` are the running Beta(1,1) posterior counters behind
-``confidence``; they are persisted so the posterior survives a restart.
-"""
-
-from __future__ import annotations
-
-import json
-import math
-import os
-import re
-import threading
-import uuid
-from collections import Counter
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
-
-__all__ = ["KnowledgeStore", "Entry", "KNOWLEDGE_DIR", "ENT
+``embedding`` is optional on input: when omitted it is derived from ``text``
+with a deterministic hashing embedder, so the store never needs a network or a
+model download to work.  Supply your own vector to override that

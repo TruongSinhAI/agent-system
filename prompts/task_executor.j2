@@ -1,4 +1,5 @@
-"""Conditional retrieval of prior successful cases.
+```
+Conditional retrieval of prior successful cases.
 
 This module implements the retrieval gate that decides whether a
 ``<prior_successful_cases>`` block is injected into a run.
@@ -15,6 +16,26 @@ Rules
   metadata so downstream analytics can separate cold-start from warm
   performance.
 
+Retrieved context (KB)
+----------------------
+The task prompt carries a ``{{ retrieved_context }}`` placeholder that is
+resolved **before** the task instructions. It is populated from
+``KnowledgeStore.retrieve(task.goal, k=3)`` and each hit is rendered as::
+
+    [KB-{entry.id}] ({entry.kind}, used {entry.use_count}x, {entry.success_count}/{entry.use_count} successful) {entry.text}
+
+The rendered block is always followed by the explicit deviation
+instruction:
+
+    If a KB entry applies, follow it unless it conflicts with the current
+    task requirements; if you deviate from a KB procedure, state why in
+    your final output under a `KB_DEVIATION` line.
+
+``{{ learning.disabled }}`` is a fail-open switch: when it is truthy, or
+when the knowledge store is missing or raises, the ``retrieved_context``
+block renders as an **empty string** so that a retrieval failure never
+blocks task execution.
+
 Example
 -------
 >>> store = ListCaseStore([
@@ -26,88 +47,4 @@ Example
 False
 >>> print(result.block)
 <prior_successful_cases>
-  <case rank="1" plan_id="p1" similarity="0.910">
-    <plan>Triage -&gt; isolate -&gt; patch</plan>
-    <outcome>resolved</outcome>
-    <near_miss_score>0.080</near_miss_score>
-  </case>
-  <instruction>Reuse this plan unless the current input differs materially; if it differs, state which step you changed and why.</instruction>
-</prior_successful_cases>
-"""
-
-from __future__ import annotations
-
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Protocol, Sequence
-
-__all__ = [
-    "CaseStore",
-    "ListCaseStore",
-    "Match",
-    "RetrievalResult",
-    "retrieve",
-    "render_prior_successful_cases",
-    "build_run_metadata",
-]
-
-# ---------------------------------------------------------------------------
-# Tunables
-# ---------------------------------------------------------------------------
-
-MIN_MATCHES: int = 1
-"""Minimum number of qualifying matches required to render the block."""
-
-SIMILARITY_THRESHOLD: float = 0.80
-"""Minimum cosine similarity a match must reach to count as a prior success."""
-
-TOP_K: int = 3
-"""Maximum number of plans injected into the block."""
-
-PRIOR_CASES_INSTRUCTION: str = (
-    "Reuse this plan unless the current input differs materially; "
-    "if it differs, state which step you changed and why."
-)
-
-BLOCK_ABSENT: str = "absent"
-BLOCK_PRESENT: str = "present"
-
-# ---------------------------------------------------------------------------
-# Data
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Match:
-    """A single case returned by the ``CaseStore``."""
-
-    plan_id: str
-    plan: str
-    outcome: str
-    near_miss_score: float
-    similarity: float
-
-    def qualifies(self, threshold: float = SIMILARITY_THRESHOLD) -> bool:
-        return self.similarity >= threshold
-
-
-class CaseStore(Protocol):
-    """Anything that can answer a similarity query over prior cases."""
-
-    def query(self, text: str, *, limit: int = TOP_K) -> Sequence[Match]:
-        ...
-
-
-@dataclass(frozen=True)
-class ListCaseStore:
-    """Trivial in-memory ``CaseStore`` (useful in tests and local runs)."""
-
-    cases: Sequence[Match] = field(default_factory=list)
-
-    def query(self, text: str, *, limit: int = TOP_K) -> Sequence[Match]:
-        ranked = sorted(self.cases, key=lambda m: m.similarity, reverse=True)
-        return ranked[:limit]
-
-
-@dataclass(frozen=True)
-class RetrievalResult:
-    """
+  <case rank="1" plan_id="p1" similarity="

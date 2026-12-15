@@ -1,0 +1,152 @@
+```yaml
+# signal_health
+# Purpose: detect when a deceptively healthy success_rate metric is masking
+# degradation, and keep failure-handling code paths continuously exercised.
+
+signal_health:
+
+  # ---------------------------------------------------------------------------
+  # Rule 1: near_miss_detection
+  # A task that "succeeded" is not necessarily a healthy task. Flag successes
+  # that required rescue, unusual duration, or fell short on quality.
+  # ---------------------------------------------------------------------------
+  near_miss_detection:
+    enabled: true
+    label: "near_miss"
+    # Any single condition below promotes a successful task to 'near_miss'.
+    conditions:
+      - id: retries_required
+        description: "Task succeeded, but only after at least one retry."
+        expression: "retries > 0"
+      - id: duration_outlier
+        description: "Task duration exceeded 2x the p95 duration for its task_type."
+        expression: "duration_ms > 2 * percentile(duration_ms, 0.95, partition_by=task_type, window=rolling_7d)"
+      - id: low_quality_score
+        description: "Quality score below threshold despite success status."
+        expression: "quality_score < 0.8"
+    near_miss_logic: "OR"          # any condition match => near_miss
+    quality_score_threshold: 0.8
+    duration_multiplier: 2.0
+    p95_window: "rolling_7d"
+    p95_partition_by: ["task_type"]
+    reporting:
+      emit_alongside: ["success_rate"]
+      metrics:
+        - name: near_miss_rate
+          definition: "count(task.status == 'success' AND is_near_miss) / count(task.status == 'success')"
+          window: "rolling_24h"
+          partition_by: ["task_type", "tier"]
+        - name: success_rate
+          definition: "count(task.status == 'success') / count(task.terminal_status)"
+          window: "rolling_24h"
+          partition_by: ["task_type", "tier"]
+      display_note: "Report near_miss_rate next to success_rate; never surface success_rate alone."
+    alerts:
+      - condition: "near_miss_rate > 0.25"
+        severity: warning
+        message: "More than 25% of 'successful' tasks in the last 24h were near misses."
+      - condition: "near_miss_rate > 0.40"
+        severity: critical
+        message: "Near-miss rate above 40%; success_rate is likely masking a failure mode."
+
+  # ---------------------------------------------------------------------------
+  # Rule 2: complexity_mix
+  # A 100% success rate over an all-easy workload means nothing. Enforce a
+  # minimum share of hard-tier work in the daily mix.
+  # ---------------------------------------------------------------------------
+  complexity_mix:
+    enabled: true
+    tiers: ["easy", "medium", "hard"]
+    min_hard_share: 0.15           # at least 15% of daily tasks must be 'hard'
+    easy_share_warning_threshold: 0.90
+    measurement:
+      window: "rolling_24h"
+      denominator: "all terminal tasks in window"
+      numerator_by_tier: "count(task.tier == <tier>)"
+    checks:
+      - id: hard_floor
+        condition: "hard_share < min_hard_share"
+        severity: warning
+        message: >
+          Daily complexity mix is below the 15% 'hard' tier floor
+          (observed: {hard_share}). Success rate is being measured against an
+          unrepresentative workload.
+      - id: easy_dominance
+        condition: "easy_share > easy_share_warning_threshold"
+        severity: warning
+        emit: true
+        message: >
+          WARNING: {easy_share} of today's tasks were 'easy' tier. The reported
+          100% success rate is not representative of real-world performance and
+          should not be used as evidence of system health.
+    remediation:
+      - action: "inject_hard_tier_tasks"
+        description: "Schedule or promote hard-tier tasks to restore the mix floor."
+      - action: "annotate_dashboard"
+        description: "Attach the complexity mix breakdown to any success_rate report."
+
+  # ---------------------------------------------------------------------------
+  # Rule 3: canary_tasks
+  # Guarantee the failure-handling path is executed regularly, so it can never
+  # rot into dead code for 7+ days.
+  # ---------------------------------------------------------------------------
+  canary_tasks:
+    enabled: true
+    schedule: "every 6 hours"
+    cron: "0 */6 * * *"
+    isolation: "synthetic namespace; results excluded from production success_rate"
+    expected_behavior: "must exercise failure branches; a clean pass is a signal of regression"
+    max_stale_days: 7              # failure path must be exercised at least every 7 days
+    tasks:
+      - id: canary_malformed_input
+        name: "Malformed input rejection"
+        edge_case: "malformed_input"
+        input:
+          payload: "{{ invalid_schema_payload }}"
+          schema_version: "unsupported"
+        expected_branch: "input_validation_error"
+        expected_outcome: "rejected_with_typed_error_no_retry"
+      - id: canary_empty_result_set
+        name: "Empty result set handling"
+        edge_case: "empty_result_set"
+        input:
+          query: "{{ query_matching_zero_rows }}"
+          valid_schema: true
+        expected_branch: "empty_result_path"
+        expected_outcome: "graceful_empty_response_no_null_deref"
+      - id: canary_timeout_path
+        name: "Timeout and retry exhaustion"
+        edge_case: "timeout_path"
+        input:
+          target: "{{ slow_endpoint_hanging }}"
+          timeout_ms: 250
+          max_retries: 2
+        expected_branch: "timeout_then_retry_exhaustion"
+        expected_outcome: "timed_out_error_emitted_and_circuit_breaker_engaged"
+      - id: canary_partial_failure
+        name: "Partial failure mid-batch"
+        edge_case: "partial_failure"
+        input:
+          batch_size: 10
+          fail_at_index: 5
+        expected_branch: "partial_commit_rollback"
+        expected_outcome: "rolled_back_with_per_item_error_report"
+      - id: canary_dependency_unavailable
+        name: "Upstream dependency unavailable"
+        edge_case: "dependency_down"
+        input:
+          dependency: "{{ mocked_dependency_503 }}"
+        expected_branch: "dependency_failure_fallback"
+        expected_outcome: "fallback_used_and_alert_raised"
+    verification:
+      - check: "expected_branch_reached"
+        on_fail: "critical"
+        message: "Canary {task_id} did not reach {expected_branch}; failure-handling path may be dead."
+      - check: "no_unexpected_success"
+        on_fail: "critical"
+        message: "Canary {task_id} succeeded unexpectedly; error path is no longer reachable."
+      - check: "last_exercised_within"
+        value: "max_stale_days"
+        on_fail: "critical"
+        message: "Failure-handling code path has not been exercised in over 7 days."
+```
