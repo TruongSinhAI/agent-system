@@ -25,28 +25,16 @@ Every mining run prints a table of
 persists a ``distilled_at`` watermark so later runs only look at new traces.
 ``kb distill --prune`` separately flags live KB entries that recorded zero
 retrieval hits over the last 30 days.
-"""
 
-from __future__ import annotations
+``kb-distill`` — playbook emitter
+---------------------------------
 
-import argparse
-import hashlib
-import json
-import math
-import os
-import re
-import sys
-from collections import Counter, defaultdict
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Iterable, Iterator, Sequence
+``kb-distill`` is the batch/automation entry point.  It loads task records,
+clusters them by *prompt-hash similarity* and task class using TF-IDF over the
+normalised prompts, and — for every cluster whose support is at least
+``--min-support`` and whose success rate is at least ``--min-success`` — emits a
+Markdown playbook into ``--out`` (default ``knowledge/base/playbooks/``).
 
-# --------------------------------------------------------------------------- #
-# Layout / defaults
-# --------------------------------------------------------------------------- #
-
-KB_HOME = Path(os.environ.get("KB_HOME", Path.cwd())).resolve()
-
-TRACE_LOG = KB_HOME / "kb" / "state" / "traces" / "traces.jsonl"
-RETRIEVAL_LOG = KB_HOME / "kb" / "state" / "re
+Each playbook carries YAML front-matter (``support``, ``success_rate``,
+``last_validated``, ``source_task_ids``) followed by the canonical prompt
+template, the observed best-performing parameter set, the

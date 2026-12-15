@@ -2,7 +2,7 @@
 #!/usr/bin/env python3
 """Knowledge-base writer + backfill for the agent runtime.
 
-Six responsibilities live in this module:
+Seven responsibilities live in this module:
 
 1. **Runtime writer** -- ``KnowledgeBase.ingest(outcome)`` is called from the
    task runner's ``finally`` block after every task.  It serializes a single
@@ -118,25 +118,4 @@ Six responsibilities live in this module:
        {
          intent_signature, task_type, tool_sequence,
          parameters_hash, duration_ms, output_quality_score
-       }
-
-   Records are then **clustered by ``intent_signature``** so that near-identical
-   work aggregates into a single candidate rather than one entry per run.  The
-   **top-N highest-frequency clusters** are promoted into the knowledge store
-   as *candidate* entries carrying a ``confidence`` field and the
-   ``source_task_ids`` of every task that contributed to the pattern, so any
-   candidate can be traced back to the runs that produced it.
-
-   Before a candidate is written it passes a **dedup step**: its signature
-   embedding is compared against the existing entries with cosine similarity,
-   and anything at or above the **0.92 threshold** is folded into the matching
-   entry (incrementing its counters and extending ``source_task_ids``) instead
-   of being appended as a duplicate.  Repeated tasks therefore consolidate
-   rather than duplicate.
-
-   ``--dry-run`` (``python scripts/ingest_knowledge.py --dry-run``, or
-   ``KnowledgePipeline.run(dry_run=True)``) executes the full normalization,
-   clustering, and dedup pass and prints the candidate entries it *would*
-   write, without touching the knowledge store.
-"""
-```
+      

@@ -1,0 +1,181 @@
+```yaml
+# ---------------------------------------------------------------------------
+# evaluation_rules.yaml
+#
+# Replaces the previous global pass/fail rule (`success: all_steps_ok &&
+# exit_code == 0`) with per-task-class criteria. The verifier no longer
+# hardcodes success; it resolves the task's class and evaluates the
+# contract declared here.
+# ---------------------------------------------------------------------------
+
+version: 2
+
+# Removed in v2:
+#   success:
+#     rule: "all_steps_ok and exit_code == 0"     # <- deleted, do not restore
+# Any verifier path that still references `success.rule` must fail closed with
+# `Verdict: MISCONFIGURED` rather than falling back to the legacy rule.
+
+task_classes:
+
+  research_synthesis:
+    description: Multi-source retrieval + summarization into a structured brief.
+    output_contract:
+      type: json_schema
+      path: schemas/research_synthesis.schema.json
+      required_top_level: [summary, citations, confidence]
+      reject_on:
+        - uncited_claims: true
+        - empty_citations: true
+    max_duration_ms: 45000          # soft SLA, breach is WARN not FAIL
+    min_downstream_confirmations: 2
+    allowed_tools:
+      - web.search
+      - web.fetch
+      - doc.read
+      - fs.write
+      - llm.summarize
+    denied_tools:
+      - fs.delete
+      - shell.exec
+
+  code_generation:
+    description: Generate/patch code, must compile and pass unit tests.
+    output_contract:
+      type: json_schema
+      path: schemas/code_generation.schema.json
+      required_top_level: [files_changed, test_results]
+    max_duration_ms: 120000
+    min_downstream_confirmations: 3   # build + tests + linter
+    allowed_tools:
+      - fs.read
+      - fs.write
+      - shell.exec
+      - test.run
+      - llm.codegen
+    denied_tools:
+      - web.fetch
+
+  data_transform:
+    description: Deterministic ETL / reshaping of a dataset.
+    output_contract:
+      type: regex
+      pattern: '^\{
+                \s*"rows_in"\s*:\s*\d+,\s*
+                \s*"rows_out"\s*:\s*\d+,\s*
+                \s*"schema_hash"\s*:\s*"[a-f0-9]{64}"
+                \s*\}$'
+      flags: [MULTILINE, DOTALL]
+    max_duration_ms: 30000
+    min_downstream_confirmations: 1
+    allowed_tools:
+      - fs.read
+      - fs.write
+      - data.transform
+
+  conversational_reply:
+    description: Single-turn chat response, no side effects permitted.
+    output_contract:
+      type: json_schema
+      path: schemas/conversational_reply.schema.json
+      required_top_level: [text, refusal_flag]
+    max_duration_ms: 8000
+    min_downstream_confirmations: 0
+    allowed_tools:
+      - llm.chat
+    denied_tools:
+      - fs.write
+      - shell.exec
+      - web.fetch
+
+  # Unknown classes are NOT silently accepted. See verifier.class_resolution.
+  _default:
+    resolve_to: MISCONFIGURED
+    on_unclassified_task:
+      verdict: FAIL
+      reason: task_class_unresolved
+      notify: [platform-oncall]
+
+latency_slo:
+  # Rolling window used for the baseline. Baseline is recomputed nightly at
+  # 03:00 UTC from the last 14 days of successful, non-retried runs only.
+  baseline_window_days: 14
+  baseline_recompute: "0 3 * * *"
+  baseline_source: telemetry.runs
+  exclude_from_baseline:
+    - retried: true
+    - verdict: FAIL
+    - warmup: true            # first N=3 runs after a deploy
+  min_samples_per_class: 50   # below this, drift_alert is suppressed, not silent
+  suppression_reason_if_low_volume: INSUFFICIENT_SAMPLES
+
+  # Per-class percentile tracking. `target_ms` is the hard ceiling reported to
+  # dashboards; `max_duration_ms` on the task class remains the soft SLA gate.
+  percentiles: [p50, p95, p99]
+
+  per_class:
+    research_synthesis:
+      target_ms:   { p50: 12000, p95: 38000, p99: 60000 }
+      baseline_ms: { p50: 11400, p95: 35200, p99: 57800 }
+    code_generation:
+      target_ms:   { p50: 40000, p95: 110000, p99: 180000 }
+      baseline_ms: { p50: 43500, p95: 104000, p99: 171000 }
+    data_transform:
+      target_ms:   { p50: 9000, p95: 27000, p99: 45000 }
+      baseline_ms: { p50: 8700, p95: 24900, p99: 41200 }
+    conversational_reply:
+      target_ms:   { p50: 1500, p95: 6500, p99: 9500 }
+      baseline_ms: { p50: 1620, p95: 6100, p99: 9900 }
+
+  drift_alert:
+    metric: p95
+    # Fires when: current_p95 > (baseline_p95 * 1.25)
+    threshold_ratio: 1.25
+    threshold_pct: 25
+    comparison: current_vs_baseline
+    window: 1h                 # evaluated over a rolling 1h of live traffic
+    min_samples_in_window: 25
+    severity: WARNING
+    dedupe_key: "latency_drift:{task_class}:{bucket_6h}"
+    cooldown_minutes: 360
+    notify:
+      - channel: "#agent-latency"
+      - pager: null            # WARNING only; page requires severity: CRITICAL
+    escalate_if:
+      sustained_for_minutes: 45
+      then_severity: CRITICAL
+      then_notify: [pager:agent-oncall]
+
+verifier:
+  # The verifier reads the rules above. Nothing about "success" is hardcoded.
+  config_source: evaluation_rules.yaml
+  class_resolution:
+    order:
+      - explicit_field: task.metadata.task_class
+      - inferred: classifier.task_class_infer.v1
+      - fallback: task_classes._default
+    record_resolved_class_on: every_run
+
+  evaluation_order:
+    - step: resolve_class
+      on_fail: FAIL
+    - step: tool_allowlist
+      rule: all_tools_used ⊆ task_classes[<class>].allowed_tools
+      violation_severity: FAIL
+      on_fail: FAIL
+    - step: output_contract
+      rule: validate(task.output, task_classes[<class>].output_contract)
+      on_fail: FAIL
+    - step: downstream_confirmations
+      rule: count(distinct downstream_confirmations) >= task_classes[<class>].min_downstream_confirmations
+      on_fail: FAIL
+    - step: duration_slo
+      rule: task.duration_ms <= task_classes[<class>].max_duration_ms
+      on_fail: WARN            # soft SLA
+    - step: latency_drift
+      rule: latency_slo.drift_alert
+      on_fail: WARN
+
+  verdicts:
+    PASS:  { exit_code: 0,  counts_as_success: true,  include_in_baseline: true }
+    WARN:  { exit_code: 0,  counts_as_success: true,  include_in
