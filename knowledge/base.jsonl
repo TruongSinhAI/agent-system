@@ -90,3 +90,6 @@ The empty base is now bootstrapped by an automatic post-task capture pipeline: a
 `{task_id, timestamp, task_type, inputs_hash, tool_sequence, duration_ms, retry_count, output_signature}` is appended to
 `knowledge/base.jsonl`, a compaction job (cron, daily) clusters entries by `task_type` and promotes repeated patterns
 into distilled `playbook`
+
+Bootstrapping the empty knowledge base from today's 1,245 successful tasks: write a harvester that iterates execution
+traces and emits one JSONL record per

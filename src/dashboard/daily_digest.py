@@ -40,6 +40,18 @@ widget to ``reports/digest-YYYY-MM-DD.html``:
 and prints a 5-line summary to stdout.  ``--schedule`` installs the same
 23:59 crontab entry.
 
+``report digest --date today`` renders a four-panel markdown report:
+
+  1. throughput and success rate, with a 7-day trend sparkline
+  2. latency p50 / p95 and cost per task, with regression flags
+  3. knowledge-base growth -- new entries, top recurring intents and
+     playbook promotion hit rate
+  4. a health banner that shows a warning when failures have been 0 for
+     7+ days, until the canary has confirmed the failure path
+
+The report is written to ``reports/digest/<date>.md`` and a one-line
+summary is appended to ``reports/history.log`` for trend tracking.
+
 The same digest is exposed as a standalone dashboard module so it can be
 run directly::
 
@@ -68,6 +80,7 @@ Usage
     report digest --format json          # JSON digest on stdout
     report digest --today --out reports/ # write file + append to log
     report digest --html                 # five-panel HTML widget
+    report digest --date today           # four-panel markdown report
     report digest --schedule             # install 23:59 cron job
     report digest --schedule-status
     report digest --schedule-remove
@@ -126,3 +139,12 @@ DIGEST_HTML_NAME = "digest-{day}.html"
 
 DIGEST_TOP_SLOW = 5
 DIGEST_TOP_RETRIED
+
+# Four-panel `digest --date today` report knobs.
+DIGEST_TODAY_PANELS = 4
+DIGEST_REPORT_DIR = "reports/digest"
+DIGEST_REPORT_NAME = "{day}.md"
+DIGEST_HISTORY_LOG = "reports/history.log"
+DIGEST_IDLE_FAIL_DAYS = 7            # warn after 7+ days with zero failures
+DIGEST_CANARY_CONFIRMED = False      # failure path not yet confirmed
+DIGEST_REGRESSION_PCT = 20.0         # flag p50 / p95 / cost regressions

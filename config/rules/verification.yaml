@@ -49,20 +49,26 @@ verification:
 
 ## 3. Postcondition Assertion Rule
 
-Every task must end with an explicit assertion step before it may be marked successful. The assertion is evaluated after the task body completes and before the status is written; it is deterministic and requires no model call. A task that never reaches an assertion step, or whose assertion fails, is not promoted to `success`.
+Every task must end with an explicit assertion step before it may be marked successful. The assertion is evaluated after the task body completes and before the status is written; it is deterministic and requires no model call. A task that never reaches an assertion step, or whose assertion fails, is not promoted to `success`. Exit code 0 alone is never sufficient: a task is promoted only when an explicit post-condition check passes — non-empty output, expected schema, and expected exit artifact present.
 
 ```yaml
 postcondition_assertion:
-  version: 1
+  version: 2
   require_postcondition: true
   applies_to: all_task_types
   position: final_step_before_status_write
+  exit_code_zero_alone_is_not_sufficient: true
+  required_postcondition_checks:
+    - non_empty_output
+    - expected_schema_match
+    - expected_exit_artifact_present
   allowed_assertions:
     - exit_code_zero
     - output_schema_valid
     - file_exists
     - expected_string_present
     - non_empty_result
+    - exit_artifact_present
   minimum_assertions_per_task: 1
   assertion_must_name:
     - assertion_type
@@ -186,41 +192,4 @@ post_task_verification:
   version: 1
   trigger: after_every_task
   applies_to: all_task_types
-  runs_regardless_of_exit_code: true
-  position: after_postcondition_assertion
-  mode: warn
-  mode_schedule:
-    warn_until: day_14
-    then: enforce
-  checks:
-    - id: output_nonempty
-      description: >
-        Reject tasks whose declared output artifact is missing or zero
-        bytes.
-      condition: declared_artifact_missing_or_zero_bytes
-    - id: schema_valid
-      description: >
-        Validate JSON-producing tasks against the schema declared for
-        their task type.
-      condition: json_producing_task_and_schema_mismatch
-      applies_when: task_produces_json
-    - id: no_silent_fallback
-      description: >
-        Flag tasks where a tool call returned an error but the task still
-        reported success.
-      condition: tool_returned_error_and_status_is_success
-  on_flag:
-    warn_mode:
-      status_change: none
-      emits_flag: true
-    enforce_mode:
-      status_change: unverified
-      not: success
-      preserves_output: true
-  emit:
-    path: logs/verification_flags.jsonl
-    format: jsonl
-    append: true
-    record_fields:
-      - task_id
-      - task_type
+  runs

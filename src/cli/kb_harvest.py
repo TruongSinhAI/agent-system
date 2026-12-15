@@ -10,6 +10,9 @@ Commands
   kb harvest [--days 7] [--min-count 3] [--dry-run]
   kb harvest --since 7d --min-occurrences 3 --out knowledge/base.jsonl
              [--dry-run] [--apply]
+  kb harvest [--since 7d] [--dry-run] [--min-count 3]
+  kb stats
+  kb promote --intent <id>
   kb kb-harvest [--min-occurrences N] [--since 7d] [--dry-run] [--promote]
                 [--quiet] [--install-cron]
   kb kb-harvest [-n N] [--since DAYS] [--min-cluster-size K] [--dry-run]
@@ -82,6 +85,30 @@ re-running never duplicates a signature. Wired as a nightly cron job
 (`kb harvest --since 7d --min-occurrences 3 --out knowledge/base.jsonl --apply`)
 so the KB self-refills.
 
+`kb harvest [--since 7d] [--dry-run] [--min-count 3]` is the success-trace
+harvester. It reads successful task traces from the requested window (default
+`7d`), groups them by normalized intent plus tool-call sequence, keeps every
+group with >= `--min-count` occurrences (default 3), and prints a proposed diff
+of the knowledge entries that would change -- new entries to append, existing
+entries whose occurrence counts or medians would be updated, and entries skipped
+as already present -- before writing anything. `--dry-run` prints that diff and
+exits without touching the knowledge base; without it, the surviving entries are
+appended to `knowledge/base.jsonl` and the same diff is printed as a record of
+what changed.
+
+`kb stats` reports the shape of the current knowledge base: the total entry
+count, the top-10 intents by frequency, and the median duration per intent.
+
+    ENTRIES  148
+    INTENT                        COUNT  MEDIAN-DUR
+    deploy-service                   42        8.3s
+    rebuild-index                    31        4.1s
+    ...
+
+`kb promote --intent <id>` marks a high-frequency entry as a reusable playbook
+and registers it in the task router, so matching intents skip planning entirely
+and replay the stored tool sequence directly.
+
 `kb kb-harvest` is the self-filling trace miner. It scans the last N successful
 task traces (default N=500, or the window given by `--since`), clusters them by
 task-type signature (normalized prompt + tool-call sequence), and writes one
@@ -107,25 +134,3 @@ count -- with, per row:
     * occurrence count
     * median duration
     * failure rate (failed runs / total runs in the group)
-
-    RANK  COUNT  MEDIAN-DUR  FAIL-RATE  INTENT / TOOL-SEQUENCE
-       1     42        8.3s      4.8%   deploy-service [git, build, push]
-       ...
-
-`--promote` writes every qualifying pattern (>= `--min-hits` occurrences,
-default 3) into `knowledge/base.jsonl` as a playbook entry:
-
-    {intent, tool_sequence, occurrences, median_duration_ms, failure_rate,
-     playbook, created_from: 'kb-harvest'}
-
-`--diff` suppresses the full table and shows only patterns not yet present in
-the KB, so a run can be checked before promoting. Both flags are read-only with
-respect to the logs; only `--promote` touches `knowledge/base.jsonl`. Registered
-in the main CLI entrypoint alongside `harvest`, `approve`, `reject`, `list`, and
-`show`.
-
-`kb kb-harvest` is the trace miner. It reads every successful task trace under
-`data/traces/*.jsonl` (the ~801 traces of the day, or any window given by
-`--since`), groups them by
-
-    (task
