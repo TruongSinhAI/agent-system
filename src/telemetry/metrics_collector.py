@@ -97,28 +97,35 @@ series is written alongside the existing totals rather than replacing them: the
 daily rollups remain the source of truth for "Total tasks today / Success rate",
 and the hourly buckets are what explain *why* those numbers moved.
 
-Records are persisted five ways:
+MetricsCollector
 
-* ``data/metrics/tasks.parquet`` -- one flat row per task, written through
-  ``pandas``/``pyarrow`` when available (a ``tasks.jsonl`` sidecar is always
-  kept so nothing is lost when the parquet engine is missing).
-* ``data/metrics/hourly/YYYY-MM-DDTHH.jsonl`` -- the rolling hourly time series
-  described above, one JSON object per bucket, pruned to a 30-day retention
-  window on every flush.
-* ``data/metrics/daily/YYYY-MM-DD.jsonl`` -- daily JSONL snapshots (UTC
-  calendar day, one JSON object per line) for offline trend analysis, carrying
-  the per-task latency, token, tool-call-count and retry-count fields above.
-* ``data/telemetry/daily_<date>.jsonl`` -- daily telemetry rollup for the same
-  UTC calendar day (``<date>`` is ``YYYY-MM-DD``), one JSON object per line,
-  carrying the per-task latency, token, cost, retry-count, tool-call-count and
-  quality-score fields above.
-* ``data/metrics/daily/YYYY-MM-DD.json`` -- daily rollup for the same UTC
-  calendar day: p50/p90/p95 (and p99) latency, cost per task, retry rate, tool-call
-  count, plus the ``success_reason`` / ``failure_stage`` histograms, merged in
-  place on every flush.
-* ``data/metrics/daily_summary.json`` -- per-day rollups (p50/p90/p95/p99 latency,
-  task count, average and total cost) used to render the digest trend line.
-* ``metrics/history.db`` -- SQLite database holding the per-task rows, the
-  hourly buckets and the daily rollups written by the rollup job, so latency and
-  cost trends survive restarts and can be queried without replaying the JSONL
-  files. The schema
+`MetricsCollector` is the object that owns the per-task stream and the daily
+JSONL writer. It is constructed once per process with a metrics directory and
+exposes four operations:
+
+* `record(record: TaskTelemetryRecord)` -- appends the record to the in-memory
+  per-task buffer, pushes `duration_ms` into the rolling latency histogram, and
+  accumulates `token_cost` / `cost_usd`, `tool_calls_made` and `retry_count`
+  into the per-`task_type` counters.
+* `flush()` -- serialises the buffered records to
+  `metrics/daily/YYYY-MM-DD.jsonl` (UTC calendar day, one JSON object per line,
+  appended) and updates the in-place daily rollup, then clears the buffer.
+* `window(days: int)` -- reads back the last `days` daily files and returns the
+  aggregated view used by the CLI: success rate, `p95_ms`, mean tokens per task
+  and cost per task, grouped by `task_type`.
+* `percentiles(q)` -- p50/p95/p99 lookup over the rolling histogram.
+
+The collector writes `metrics/daily/YYYY-MM-DD.jsonl` rather than the hourly
+path so that the daily file is the single artefact the CLI reads back; the
+hourly buckets remain a separate, finer-grained series. Records are buffered and
+flushed on task completion, on `atexit` and on SIGTERM, so a crashed run still
+leaves the tasks it finished behind it.
+
+CLI
+
+    agent system metrics --window 7d
+
+prints one row per `task_type` (plus an `ALL` row) over the trailing window:
+
+    task_type        tasks   success_rate   p95_ms   tokens/task   cost/task
+    edit             412     97.6%          4180     9,314        

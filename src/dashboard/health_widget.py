@@ -10,6 +10,8 @@ exposes them through five surfaces:
   * CLI  -- ``system dashboard show``, the four-panel operator dashboard
     (trust / trend / learning / friction), with ``--json`` and
     ``--alert-threshold`` for CI and cron.
+  * CLI  -- ``system dashboard``, the terminal health widget described below,
+    with ``--json`` for piping into monitoring.
   * CLI  -- ``agent dashboard``, the agent-facing health widget described
     below, rendered to the terminal or to HTML with ``--html``.
   * CLI  -- ``dashboard``, the compact terminal widget described below, with
@@ -46,6 +48,26 @@ The same payload is available to scripts via ``metrics health --json``.
 ``system dashboard show``:
 
   1. Trust Panel    -- success rate vs. verified
+
+System dashboard
+----------------
+
+``system dashboard`` renders a terminal widget of four panels, built on the
+same integrity signals:
+
+  1. Success rate -- the current rate with a 7-day sparkline of daily rates
+     beneath it, annotated with the 7-day mean so a saturated or decaying run
+     is visible without reading the raw number.
+  2. p95 latency trend -- one p95 series per top-5 task_type by volume across
+     the trailing 7 days, with the current value labelled per series.
+  3. Knowledge base growth -- entries added per day, the running total, and
+     the top 5 most-retrieved patterns ranked by retrieval count.
+  4. Canary status -- last run time plus the pass/fail count for the trailing
+     window, rendered red when the last run is older than the configured
+     staleness limit.
+
+``--json`` emits the same payload as a single object (``success_rate``,
+``latency_p95``, ``kb_growth``, ``canary``) for piping into monitoring.
 
 Ops dashboard health panel
 --------------------------
@@ -86,79 +108,4 @@ above.  Panels:
      KB entry, ranked by occurrence count with the number of tasks affected.
 
 Each panel has its own threshold (``--volume-floor``, ``--p95-limit``,
-``--cost-limit``, ``--hit-rate-floor``, ``--unlearned-limit``); the command
-exits 1 if any panel breaches its configured threshold, so it can be used
-directly in CI or cron.
-
-Health panel
-------------
-
-:class:`HealthPanel` is a five-tile dashboard widget, selectable with
-``status --panel health`` (and reachable as ``dashboard --panel health``),
-built on the same integrity signals.  Tiles:
-
-  1. Task volume sparkline -- tasks per day over the last 7 days, drawn with
-     eight-level braille blocks and annotated with the 7-day total.
-  2. Success rate -- the current rate against the 7-day mean, so a saturated
-     or decaying run is visible without reading the raw number.
-  3. p50 / p95 latency -- both percentiles side by side for the last 7 days,
-     with the current values labelled per series.
-  4. Near-miss count -- tasks that failed a verification gate but were
-     retried and passed, listed as a daily count with the 7-day total.
-  5. Knowledge base growth -- entries added per week plus the top 5
-     most-hit entries ranked by hit count.
-
-The panel also reports a *learning velocity* metric, defined as
-``new_kb_entries / total_tasks`` over the trailing 7 days.  It enters the
-warning state when learning velocity stays below 0.01 for 7 consecutive
-days, in which case the tile is rendered with an amber border and the
-warning is included in the ``--json`` payload so CI and cron can assert on
-it.
-
-System health widget
---------------------
-
-:class:`SystemHealthWidget` renders the ``system_health`` dashboard widget as
-four panels, built on the same integrity signals:
-
-  1. Task volume sparkline -- tasks per day over the last 30 days, drawn with
-     eight-level braille blocks and annotated with the 7-day mean.
-  2. Latency p50 / p90 trend -- both percentiles as a single overlaid trend
-     line across the same 30-day window, with the current values labelled.
-  3. KB entry growth curve -- net entries added per week over the trailing
-     12 weeks, with the running total labelled at the final point.
-  4. Silent-failure review queue -- the count of tasks that reported success
-     without ever exercising a verification gate, listed as a single figure
-     with the number of days it has been non-zero.
-
-The widget is served by a new CLI command, ``dashboard --port 8765``, which
-starts a local HTTP server on the given port and exposes the widget as a
-single self-contained HTML page (no external assets, no JS framework).  The
-server is single-process and intended for local operator use; the page
-refreshes on reload rather than polling.
-
-A warning banner is rendered above the four panels whenever any metric moves
-by more than 20% week-over-week.  The banner lists each offending metric by
-name with its signed delta, and the same list is included in the widget's
-``--json`` payload under ``week_over_week_warnings`` so CI and cron can
-assert on it.
-
-Agent dashboard
----------------
-
-``agent dashboard`` renders the agent-facing health widget, either as ANSI
-terminal output or, with ``--html``, as a standalone HTML document.  It is
-built on :class:`AgentDashboard` and shares the integrity signals above.
-
-Panels:
-
-  1. Throughput sparkline -- tasks/day over the last 30 days, drawn with
-     eight-level braille blocks and annotated with the 7-day mean.
-  2. Latency trend        -- p50 / p95 / p99 per day over the same 30-day
-     window, as three overlaid series with the current values labelled.
-  3. Top-5 task types by token cost -- ranked bar list showing tokens,
-     share of total spend, and the week-over-week delta per type.
-  4. Knowledge base growth curve -- entries added vs. consolidated per week
-     for the last 12 weeks, drawn as paired bars so that consolidation
-     outpacing addition is immediately visible.
-
+``--

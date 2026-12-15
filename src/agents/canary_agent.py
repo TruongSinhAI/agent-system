@@ -97,4 +97,22 @@ the trailing run history:
 
 Each cell shows the task type, the probe count behind it, the last-success
 age, and a tooltip listing open ``PROBE_FAILED`` events.
-"""
+
+CanaryAgent
+-----------
+``CanaryAgent`` is the scheduled runner for the *core* suite: a fixed set of
+12 representative tasks, one per major ``task_type`` (plus two variants for
+the types that have more than one code path).  It is invoked by the scheduler
+as::
+
+    system canary run --suite core
+
+Every canary asserts three things about its own result and nothing else:
+
+  * ``expected_schema`` - the output must match a hard-coded JSON-schema-shaped
+    description (required keys, key types, and an optional value predicate)
+  * ``max_duration_ms`` - wall-clock execution must stay under the budget
+  * ``max_tool_calls``  - the executor must not have exceeded the tool-call
+    budget for that task type
+
+A canary that violates any of the three is a failure.  Failures are
