@@ -114,3 +114,42 @@ comparison is made; the trigger is ``p95_now > 1.5 * p95_baseline_7d``.
 The alert is evaluated per task type as well as globally, and is
 rate-limited so a single sustained regression produces one alert rather
 than one per evaluation tick.
+
+## TaskMetrics record and ``kb stats`` aggregators
+
+A dedicated ``TaskMetrics`` record carries the per-task numbers that the
+aggregators below are defined over::
+
+    {
+      "duration_ms": 1284,
+      "retry_count": 1,
+      "tool_call_count": 6,
+      "input_tokens": 3120,
+      "output_tokens": 842,
+      "success_class": "clean_with_retry"
+    }
+
+``success_class`` is one of ``'clean'`` (no retries, terminal on the first
+attempt), ``'clean_with_retry'`` (retries were attempted but the task
+still reached a terminal state), or ``'recovered'`` (the task failed at
+least once and a later attempt produced the accepted result).  It is
+derived at write time from ``retry_count`` and the attempt history, and is
+never recomputed on read, so a class assigned to a record stays stable
+across re-aggregation.
+
+``TaskMetrics`` is persisted to ``data/metrics.parquet`` by a post-task
+hook registered in the executor: the hook runs after the task reaches a
+terminal state, appends one row per task, and writes through to the
+Parquet file.  The hook is best-effort -- a failure to persist does not
+change the task's outcome, and the row is retried on the next tick rather
+than dropped.  The Parquet file is the columnar source for the aggregators
+below; ``logs/metrics.jsonl`` and ``data/metrics/timeseries.jsonl`` remain
+the raw append-only streams.
+
+Three aggregators are exposed through ``kb stats``, each taking an
+optional ``task_type`` filter and defaulting to all task types::
+
+- ``p50/p95_duration(task_type)`` -- median and 95th-percentile
+  ``duration_ms`` over the retained rows,
+- ``retry_rate(task_type)`` -- share of rows whose ``retry_count > 0``,
+  reported alongside the ``success_class`` breakdown

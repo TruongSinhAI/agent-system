@@ -1,0 +1,15 @@
+```yaml
+no_signal_fallback:
+  when: failures_7d == 0 and kb_entries == 0
+  then:
+    action: sample_audit
+    sample_rate: 0.05
+    verify: re-execute a stored output_checksum on 5% of completed tasks and compare
+    escalate: if mismatch > 0
+
+suspicious_success_guard:
+  if: success_rate == 1.0 for 3 consecutive days
+  then:
+    action: flag success-reporting logic for review
+    rationale: a perfectly flat 100% often indicates the failure path is never exercised or never recorded
+```
