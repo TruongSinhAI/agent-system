@@ -1,0 +1,112 @@
+# Task Quality & Efficiency Metrics Specification
+
+## 1. Overview
+
+This document replaces the previous **binary success metric** (`task_succeeded: true|false`) with a **multi-dimensional score** that captures latency, cost, reliability, and output quality.
+
+---
+
+## 2. Tracked Fields
+
+Every task execution record MUST emit the following fields:
+
+| Field | Type | Unit | Description |
+|---|---|---|---|
+| `task_id` | string | — | Unique task identifier |
+| `success` | boolean | — | Raw task outcome (unchanged legacy field) |
+| `latency_p50` | float | ms | 50th-percentile response latency for the task's interaction window |
+| `latency_p95` | float | ms | 95th-percentile response latency for the task's interaction window |
+| `token_cost_per_task` | float | tokens | Total input + output tokens consumed to complete one task |
+| `retry_count` | integer | count | Number of retry attempts issued for the task |
+| `human_correction_or_reask_flag` | boolean | — | `true` if a human issued a correction, re-prompt, or re-ask related to this task |
+| `output_validation_score` | float | 0.0–1.0 | Automated validation score for the produced output |
+| `effective_success` | boolean | — | Derived composite metric (see §3) |
+
+### Field derivation notes
+
+- `latency_p50` / `latency_p95` are computed over all turns belonging to the task's interaction window; the window closes at task completion or timeout.
+- `token_cost_per_task` includes system prompt, tool calls, retries, and failed attempts.
+- `retry_count` counts framework-level retries only (excludes user-initiated re-asks, which are captured by the flag below).
+- `human_correction_or_reask_flag` is set by scanning the subsequent conversation window defined in §3.
+- `output_validation_score` is produced by the validation harness (schema conformance + task-specific checks).
+
+---
+
+## 3. Effective Success
+
+**Definition:** A task counts as an *effective success* if and only if all of the following hold:
+
+```
+effective_success =
+      success
+  AND retry_count == 0
+  AND NOT user_reasked_within_10_minutes
+```
+
+Where `user_reasked_within_10_minutes` is `true` when a human correction, re-prompt, or re-ask is detected within **10 minutes** of task completion. This is reflected in `human_correction_or_reask_flag` scoped to that window.
+
+**Effective success rate:**
+
+```
+effective_success_rate = count(effective_success == true)
+                         / count(all tasks in window)
+```
+
+> Note: the legacy `success` field remains reported for backward compatibility, but is **no longer** the headline metric. Dashboards MUST surface `effective_success_rate` as the primary quality indicator.
+
+---
+
+## 4. Alert Thresholds
+
+Two alerting rules are defined. Both evaluate on a rolling window and page the owning team.
+
+### Rule 1 — Latency regression
+
+```
+IF latency_p95 > 2 × rolling_30_day_baseline(latency_p95)
+THEN fire alert: "p95 latency regression"
+```
+
+- `rolling_30_day_baseline` is the trailing 30-day baseline of `latency_p95`, recomputed hourly.
+- Minimum 7 days of history required before this rule activates; otherwise the rule is in shadow mode.
+
+### Rule 2 — Effective success degradation
+
+```
+IF effective_success_rate < 0.95
+THEN fire alert: "effective success below target"
+```
+
+- Evaluated over a rolling 1-hour window with a minimum sample size of 50 tasks.
+- Below minimum sample size, fall back to a 6-hour window.
+
+### Alert metadata
+
+| Rule | Severity | Sustained duration | Owner |
+|---|---|---|---|
+| p95 latency regression | Warning | 10 minutes | Platform On-Call |
+| effective_success < 0.95 | Critical | 15 minutes | Task Quality Team |
+
+---
+
+## 5. Composite Multi-Dimensional Score
+
+For trend reporting, a single composite score is computed weekly:
+
+```
+composite_score =
+      0.40 × effective_success_rate
+    + 0.20 × avg(output_validation_score)
+    + 0.20 × latency_health_factor
+    + 0.20 × cost_health_factor
+```
+
+Where:
+
+```
+latency_health_factor = clamp(1 - (p95 - p95_baseline) / p95_baseline, 0, 1)
+cost_health_factor    = clamp(1 - (mean_token_cost - mean_token_cost_baseline)
+                               / mean_token_cost_baseline, 0, 1)
+```
+
+Baselines are trailing 30-day means. The composite score is informational only and does not drive paging.

@@ -7,59 +7,38 @@ and the journal is a plain append-only JSONL file.
 
 Components
 ----------
-``KnowledgeStore``
-    JSONL-backed store rooted at ``knowledge/entries.jsonl``.  One JSON object
-    per line: ``{id, ts, task_type, input_signature, action_taken, outcome,
-    verifier_score, tags, embedding_id, seen_count}``.
+``AutoWriteHook``
+    Post-processor appended to the task lifecycle.  After every completed task
+    it appends exactly one structured record to the knowledge base::
 
-    * ``add(entry)``      -- append one entry (write side).
-    * ``query(text, k=5)`` -- nearest-neighbour lookup by cosine similarity.
-    * ``dedupe()``        -- collapse near-duplicates (cosine > 0.94) so repeated
-      identical tasks live as a single entry with an incrementing ``seen_count``.
+        {
+          "task_signature": "<normalized intent hash>",
+          "tool_sequence":  ["read", "edit", "pytest", ...],
+          "params":         {...},
+          "duration_ms":    1234,
+          "token_cost":     5678,
+          "retry_count":    1,
+          "outcome":        "success" | "failure" | "partial" | "unknown",
+          "timestamp":      1712345678.901234
+        }
 
-``AutoIngest``
-    Hook intended for the task runner's ``finally`` block.  It writes exactly one
-    entry per task containing the task type, the normalized input signature, the
-    action sequence taken, and the final outcome.
+    The hook never raises into the lifecycle: serialization/extraction errors are
+    swallowed (and counted) so a broken capture can never fail a task.
 
-``dedup``
-    Near-duplicates are detected by cosine similarity over hashed bag-of-words
-    embeddings with a 0.94 threshold; a near-duplicate increments ``seen_count``
-    instead of inserting a new row.
+``TaskKnowledgeStore``
+    JSONL backend rooted at ``data/kb/tasks.jsonl`` (one JSON object per line,
+    append-only) with a ``task_signature`` index.  The index is kept in SQLite
+    (``data/kb/tasks.sqlite3``, table ``tasks`` + ``idx_tasks_signature``) when
+    ``sqlite3``/filesystem permissions allow, otherwise it degrades to an
+    in-memory dict rebuilt by scanning the JSONL log.  Use ``by_signature()``
+    for O(1) lookup of every historical run of one intent, ``stats()`` for the
+    daily outcome roll-up, and ``reindex()`` to rebuild from disk.
 
-Example
--------
-    store = KnowledgeStore("knowledge/entries.jsonl")
-    runner.on_complete(AutoIngest(store))         # finally-block hook
-    hits = store.query("rewrite failing parser tests", k=5)
-    report = store.dedupe()
-"""
+``install_auto_write(runner, ...)``
+    Wires the hook into a task runner's post-processor chain so that *all*
+    outcomes (successes included, not just failures) are persisted rather than
+    discarded.
 
-from __future__ import annotations
-
-import hashlib
-import json
-import math
-import os
-import re
-import threading
-import time
-from dataclasses import dataclass, field, asdict
-from typing import (
-    Any,
-    Callable,
-    Dict,
-    Iterable,
-    List,
-    Mapping,
-    Optional,
-    Sequence,
-    Tuple,
-)
-
-__all__ = [
-    "KnowledgeStore",
-    "KnowledgeEntry",
-    "AutoIngest",
-    "QueryHit",
-    "D
+``KnowledgeStore`` / ``AutoIngest`` / ``dedup``
+    Semantic layer: cosine similarity over hashed bag-of-words embeddings,
+    nearest
