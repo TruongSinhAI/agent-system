@@ -38,3 +38,8 @@ venv.bak/
 *.swo
 *~
 .DS_Store
+
+
+# Added by cargo
+
+/target
