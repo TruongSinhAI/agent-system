@@ -54,7 +54,10 @@ impl LlmClient {
                 api_key: api_key.to_string(),
                 base_url: "https://llm.qnsc.vn/v1".to_string(), // Adjust based on actual QNSC endpoint
             },
-            client: reqwest::blocking::Client::new(),
+            client: reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .unwrap_or_else(|_| reqwest::blocking::Client::new()),
         }
     }
 
