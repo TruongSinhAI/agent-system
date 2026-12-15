@@ -18,6 +18,10 @@ impl ResearchLoop {
         })
     }
 
+    pub fn run_single_cycle(&mut self) -> Result<()> {
+        self.research_cycle()
+    }
+
     pub fn run_continuous_research(&mut self) -> Result<()> {
         println!("Starting continuous research loop...");
         
