@@ -56,3 +56,35 @@ Eight responsibilities live in this module:
    ``extract_facts()`` runs after the task finishes and issues a single cheap
    LLM call that returns 1-3 reusable heuristics phrased as
    ``"when task_type==X, do Y because Z
+
+5. **Automatic post-task knowledge extractor** -- after every *successful*
+   task the executor serializes a playbook record::
+
+       {
+         task_type, prompt_hash, tool_sequence[], args_pattern,
+         duration_ms, token_count, resolution_steps[]
+       }
+
+   and upserts it into the KB as a ``kind: "playbook"`` entry keyed by
+   ``task_type + normalized intent``.  ``normalized_intent`` is the lowercased,
+   punctuation-stripped, stop-word-trimmed form of the task's intent string.
+   Before writing, the intent string is embedded and compared against the
+   existing playbook rows for that ``task_type``: when cosine similarity
+   exceeds **0.92** the record is *not* inserted as a new row -- instead the
+   matching row's ``occurrences`` counter is incremented (and its
+   ``last_seen``/``avg_duration_ms``/``avg_token_count`` aggregates updated),
+   so recurring work collapses onto a single canonical playbook entry rather
+   than accumulating near-duplicates.  Only genuinely novel intents (similarity
+   <= 0.92) create a new row with ``occurrences: 1``.
+
+   The extractor is wired into the task executor's completion hook and runs
+   **async / non-blocking**: it is dispatched as a background task with a
+   **200 ms timeout**, so it never delays the caller's return.  Any exception
+   or timeout is caught and logged at WARNING level (``kb.extractor.error``)
+   and is **never fatal** to the task -- a failed knowledge write leaves the
+   task outcome untouched.
+
+   The store is seeded by a backfill job over the last **7 days** of task
+   logs (``python scripts/backfill_playbooks.py --days 7``), which replays the
+   same serialization + cosine-similarity upsert path so historical traces
+   populate ``occurrences`` counts consistently with live captures.

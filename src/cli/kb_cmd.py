@@ -50,3 +50,22 @@ renders the whole KB into a human-readable runbook digest for review.
 (``--include-near-misses``), and stores each qualifying run as a KB entry
 carrying its plan summary and outcome.  Near-duplicate runs (cosine
 similarity >= ``DEDUPE_MIN_SIMILARITY``) are folded into the
+
+A focused ``kb`` subcommand group exposes four verbs for operator and dashboard
+use::
+
+    kb search <query> [--top-k N] [--min-occurrences N] [--json]
+    kb add --intent <text> --playbook <json> [--json]
+    kb promote <id> --to rules [--json]
+    kb stats [--json]
+
+``kb search`` runs a semantic search over the stored playbooks and prints, for
+each hit, the intent, its occurrence count, the average duration and the stored
+tool sequence; ``--top-k`` bounds the result set and ``--min-occurrences`` drops
+playbooks that have been seen fewer than ``N`` times.  ``kb add`` is the manual
+curation path, storing the ``--playbook`` JSON under the given ``--intent``.
+``kb promote <id> --to rules`` lifts a high-occurrence playbook into a standing
+rule file.  ``kb stats`` prints the entry count, the top-10 intents by frequency
+and a coverage figure defined as (tasks matched to a playbook) / (total tasks).
+Every verb accepts ``--json`` and emits a machine-readable object for dashboard
+consumption.

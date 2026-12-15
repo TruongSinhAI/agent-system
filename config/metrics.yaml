@@ -8,6 +8,8 @@ This document replaces the previous **binary success metric** (`task_succeeded: 
 
 > **Saturation notice:** Even the corrected rate is a single scalar drawn from a Bernoulli population, and it saturates near 1.0 — at which point it cannot distinguish a genuinely reliable pipeline from a noisy small sample. Reporting therefore expands to the **multi-metric set in §6**, sliced **per task type (§7)**, and every rate is published as a **Wilson 95% lower bound (§8)** rather than a raw point estimate (§9).
 
+> **Expansion notice (this revision):** Binary pass/fail is no longer sufficient on its own. A task that succeeds only after four retries, or that takes 3× the median duration for its type, is not equivalent to a clean first-pass success. This revision adds **per-task-type duration percentiles**, **`retry_count`**, **`token_cost`**, **`tool_call_count`**, and a **`near_miss` flag** (§10), publishes them through a **weekly digest job** (§11), and narrows paging to two thresholds only (§12).
+
 ---
 
 ## 2. Tracked Fields
@@ -26,4 +28,64 @@ Every task execution record MUST emit the following fields:
 | `task_latency_p95` | float | ms | 95th-percentile response latency within the task's interaction window |
 | `tokens_per_task_p50` | float | tokens | 50th-percentile total input + output tokens per task |
 | `tokens_per_task_p95` | float | tokens | 95th-percentile total input + output tokens per task |
-| `tool_call_count_per_task` | integer | count
+| `tool_call_count_per_task` | integer | count | Total tool invocations issued by the task, including failed and retried calls |
+| `duration_p50_by_task_type` | float | ms | 50th-percentile end-to-end duration computed **over the `task_type` partition**, not over the global population (§7) |
+| `duration_p95_by_task_type` | float | ms | 95th-percentile end-to-end duration computed over the `task_type` partition |
+| `retry_count` | integer | count | Number of retry attempts for this task, excluding the initial attempt. `retry_count = 0` means first-pass success |
+| `token_cost` | float | tokens | Total input + output tokens consumed by this task, summed across all attempts and all tool-mediated model calls |
+| `token_cost_usd` | float | USD | `token_cost` priced at the blended rate of the model(s) actually used; MUST be emitted alongside `token_cost` so cost rankings are not distorted by model mix |
+| `tool_call_count` | integer | count | Tool invocations for this task, mirroring `tool_call_count_per_task` at record granularity |
+| `near_miss` | boolean | — | Set when the task succeeded **and** (`retry_count > 0` **or** `task_duration > 2 × rolling_median_duration(task_type)`). See §10 |
+| `near_miss_reason` | string[] | — | Zero or more of `retried`, `slow`. MUST be populated whenever `near_miss = true` |
+| `rolling_median_duration` | float | ms | The rolling median end-to-end duration for the task's `task_type` at evaluation time; the baseline used by the `near_miss` rule |
+| `rolling_window_days` | integer | days | Length of the rolling median window. MUST default to **28 days** and be recorded on every row so thresholds are reproducible |
+| `silent_failure` | boolean | — | Task reported success but failed downstream validation (§4) |
+
+**Emission rules.**
+
+- `duration_p50_by_task_type` and `duration_p95_by_task_type` MUST be recomputed on every ingest batch; a stale partition baseline invalidates the `near_miss` computation.
+- `retry_count` MUST count only automated retries. Human-triggered re-runs are recorded separately as `rerun_count` and MUST NOT feed `near_miss`.
+- `token_cost` MUST include tokens from failed attempts. Excluding them understates cost for exactly the task types that are expensive.
+- A task with `success = false` MUST have `near_miss = false` regardless of retries or duration; near-miss is a property of *successes that cost too much*.
+
+---
+
+## 3. Effective Success Rate
+
+`effective_success_rate` = tasks with `success = true AND silent_failure = false` ÷ all tasks. This is the corrected scalar and replaces raw `success_rate` in all headline reporting.
+
+---
+
+## 4. Silent Failures
+
+A **silent failure** is a task recorded as `success = true` that fails downstream validation, produces an empty or truncated artifact, or is immediately re-submitted by a human. Silent failures are the sole reason the legacy pipeline reported 100%.
+
+---
+
+## 5. Composite Scorecard
+
+The headline metric is the composite scorecard (§6 dimensions), reported per task type (§7) with Wilson 95% lower bounds (§8) and no point estimates (§9).
+
+---
+
+## 6. Multi-Metric Set
+
+Reported dimensions: `effective_success_rate`, `silent_failure_rate`, `near_miss_rate` (§10), `duration_p50/p95/p99` per type, `token_cost` per type, `tool_call_count` per type, and `retry_count` distribution per type.
+
+---
+
+## 7. Per-Task-Type Slicing
+
+All rates and percentiles MUST be computed within `task_type` partitions. Global aggregates are published for continuity only and MUST NOT be used for alerting, since a mixture of cheap and expensive task types masks per-type regressions.
+
+---
+
+## 8. Wilson 95% Lower Bound
+
+Every published rate MUST carry its Wilson 95% lower bound. Small-sample task types will show wide intervals; this is expected and MUST NOT be suppressed.
+
+---
+
+## 9. No Point Estimates
+
+Point estimates alone MUST NOT be published. A bare `success_rate` or `near
