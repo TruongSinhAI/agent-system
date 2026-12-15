@@ -45,3 +45,72 @@ verification:
       accepted_criterion_types:
         - exit_code            # e.g. tool returns 0
         - output_schema_match  # e.g. output
+```
+
+## 3. Postcondition Assertion Rule
+
+Every task must end with an explicit assertion step before it may be marked successful. The assertion is evaluated after the task body completes and before the status is written; it is deterministic and requires no model call. A task that never reaches an assertion step, or whose assertion fails, is not promoted to `success`.
+
+```yaml
+postcondition_assertion:
+  version: 1
+  require_postcondition: true
+  applies_to: all_task_types
+  position: final_step_before_status_write
+  allowed_assertions:
+    - exit_code_zero
+    - output_schema_valid
+    - file_exists
+    - expected_string_present
+    - non_empty_result
+  minimum_assertions_per_task: 1
+  assertion_must_name:
+    - assertion_type
+    - target            # file path, field, or stdout region
+    - expected_value    # where the assertion type carries one
+  on_assertion_failure:
+    status: unverified
+    not: success
+    preserves_output: true
+    records:
+      - failed_assertion
+      - observed_value
+  report_unverified_separately: true
+  reporting:
+    success_rate: excludes_unverified
+    unverified_rate: reported_as_own_line
+    never_coerced_into: success
+```
+
+## 4. Nightly Re-Sample Job
+
+A nightly job re-samples 5% of the tasks marked `success` in the previous day's run and re-runs their postcondition check. Any task whose postcondition no longer holds is logged as `silent_failure` and reported alongside the nightly summary.
+
+```yaml
+nightly_resample_job:
+  schedule: nightly
+  sample:
+    source: tasks_marked_success
+    window: previous_day
+    fraction: 0.05
+    selection: deterministic_hash_on_task_id   # reproducible across runs
+    minimum_sample_size: 20
+  recheck:
+    rerun: postcondition_assertion
+    uses_original_assertions: true
+    deterministic_only: true
+  drift:
+    label: silent_failure
+    condition: rechecked_postcondition_does_not_hold
+    log_fields:
+      - task_id
+      - original_status
+      - original_assertion
+      - rechecked_result
+      - drift_delta
+    counts_toward: success_rate
+    retroactive: true          # demotes the original success on confirmation
+  reporting:
+    emits: silent_failure_rate
+    alert_threshold: 0.02      # alert if drift exceeds 2% of the sample
+```

@@ -1,0 +1,21 @@
+## Relevant Playbooks
+{{kb.top_k(query=task_intent, k=3, min_score=0.75)}}
+
+If a playbook matches, follow its tool sequence and prompt template verbatim; only deviate if the postcondition fails.
+
+## Planner Prompt
+
+You are the task planner. Given `task_intent`, produce an ordered plan of tool calls.
+
+1. Read the `## Relevant Playbooks` block above.
+2. If a playbook matches the task, follow its tool sequence and prompt template verbatim; only deviate if the postcondition fails.
+3. If no playbook matches, compose the plan from first principles.
+4. Emit the plan as JSON: `{"steps": [{"tool": ..., "args": ..., "postcondition": ...}]}`.
+
+## Logging
+
+Log which playbook was injected per task so the coverage metric in the dashboard can be computed. For every task, emit a log line:
+
+`{"task_id": ..., "intent": ..., "injected_playbooks": [<playbook_id>, ...], "selected_playbook": <playbook_id|null>, "scores": [<score>, ...], "deviated": <bool>, "deviation_reason": ...}`
+
+`selected_playbook` is the playbook whose sequence was followed; it is `null` when no playbook matched, which counts as uncovered in the dashboard coverage metric.
