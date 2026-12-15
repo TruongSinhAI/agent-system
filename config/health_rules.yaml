@@ -1,0 +1,92 @@
+```python
+#!/usr/bin/env python3
+"""Fleet health signals for the agent pipeline.
+
+Replaces the old single "success_rate" gate with a multi-signal rule set.
+A run is only considered healthy when *all* of the following hold:
+
+  1. success_rate              >= 98%
+  2. avg_quality_score         >= 0.75
+  3. no-op / duplicate rate    <= 5%
+  4. p95 latency vs 7-day baseline  <= +40%
+  5. task volume day-over-day  >= -30%   (a drop >30% means upstream
+                                          breakage, NOT improved health)
+
+Each signal carries explicit amber (warn) and red (crit) thresholds, and the
+`health_check` CLI command renders the whole set as a red / amber / green board.
+
+Exit codes: 0 = green, 1 = amber, 2 = red, 3 = insufficient data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import IntEnum
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+
+__all__ = [
+    "Severity",
+    "Direction",
+    "Snapshot",
+    "Threshold",
+    "Rule",
+    "SIGNALS",
+    "evaluate",
+    "render_board",
+    "main",
+]
+
+
+# --------------------------------------------------------------------------- #
+# Severity model
+# --------------------------------------------------------------------------- #
+class Severity(IntEnum):
+    GREEN = 0
+    AMBER = 1
+    RED = 2
+    UNKNOWN = 3
+
+    @property
+    def label(self) -> str:
+        return {
+            Severity.GREEN: "GREEN",
+            Severity.AMBER: "AMBER",
+            Severity.RED: "RED",
+            Severity.UNKNOWN: "NO DATA",
+        }[self]
+
+    @property
+    def lamp(self) -> str:
+        return {
+            Severity.GREEN: "[OK]  ",
+            Severity.AMBER: "[!!]  ",
+            Severity.RED: "[XX]  ",
+            Severity.UNKNOWN: "[??]  ",
+        }[self]
+
+
+class Direction(IntEnum):
+    HIGHER_IS_BETTER = 0
+    LOWER_IS_BETTER = 1
+
+
+# --------------------------------------------------------------------------- #
+# Input snapshot
+# --------------------------------------------------------------------------- #
+@dataclass
+class Snapshot:
+    """Raw metrics for one evaluation window. `None` == not collected."""
+
+    window_hours: float = 24.0
+    success_rate: Optional[float] = None
+    avg_quality_score: Optional[float] = None
+    noop_duplicate_rate: Optional[float] = None
+    p95_latency_ms: Optional[float] = None
+    p95_latency_baseline_7d_ms: Optional[float] = None
+    task_volume_today: Optional[float] = None
+    task_volume_yesterday: Optional[float] = None
+    extra: Dict[str, Any] = field

@@ -1,0 +1,132 @@
+```yaml
+# ---------------------------------------------------------------------------
+# src/knowledge/seed.yaml
+#
+# Seed knowledge loaded once at agent startup, before any task is accepted.
+# It supplies three things the agent cannot infer on its own:
+#   1. `defaults`        -- task-type -> tool-chain defaults, derived from the
+#                           task-type histogram of prior runs (most frequent
+#                           successful chain per task type becomes the default).
+#   2. `failure_triage`  -- playbook mapping common exception classes to the
+#                           first remediation step to attempt.
+#   3. `quality_rubric`  -- what "success" must include, per task type.
+#
+# Loaded by: src/knowledge/loader.py
+# Precedence (lowest -> highest), later layers win field-by-field:
+#     seeded_defaults  <  harvested_entries  <  human_approved_entries
+# ---------------------------------------------------------------------------
+schema_version: "1.0"
+kind: seed_knowledge
+name: agent_startup_seed
+
+meta:
+  loaded_at: agent_startup
+  loader:
+    module: src/knowledge/loader.py
+    entrypoint: load_seed
+    on_error: fail_fast          # a malformed seed must not yield a silent default
+  precedence:
+    - layer: seeded_defaults
+      rank: 10
+      source: src/knowledge/seed.yaml
+      writable: false
+      note: Baseline. Always present; overridden by anything above it.
+    - layer: harvested_entries
+      rank: 20
+      source: var/knowledge/harvested.yaml
+      writable: true
+      note: |
+        Machine-learned from completed runs. Only entries with
+        confidence >= 0.70 and observed_successes >= 3 may override a
+        seeded default.
+    - layer: human_approved_entries
+      rank: 30
+      source: var/knowledge/approved.yaml
+      writable: true
+      requires_review: true
+      note: |
+        Human-reviewed. Highest authority; overrides harvested and seeded
+        values and is never auto-demoted by failure statistics alone.
+  merge:
+    strategy: deep_merge_by_precedence
+    conflict_resolution: highest_rank_wins
+    record_provenance: true      # every effective value keeps {layer, rank, key}
+    audit_log: var/log/knowledge_resolution.log
+  refresh:
+    reload_on_startup: true
+    hot_reload: false            # seed is immutable for process lifetime
+
+# ---------------------------------------------------------------------------
+# (a) TASK TYPE -> TOOL-CHAIN DEFAULTS
+# ---------------------------------------------------------------------------
+# Inferred from the task-type histogram: for each task type, the tool chain
+# used by the highest-frequency *successful* trajectory is promoted to
+# `tool_chain`. `fallback_chain` is the next-most-frequent successful chain.
+defaults:
+  inference:
+    source: var/metrics/task_type_histogram.json
+    window: last_90_days
+    min_sample_size: 12
+    selection: mode_success_weighted_by_completion_rate
+  application:
+    scope: per_task
+    override_allowed: true
+    override_layers: [harvested_entries, human_approved_entries]
+
+  task_types:
+
+    retrieval_qa:
+      description: Answer a question from a fixed corpus or index.
+      tool_chain:
+        - tool: retrieve
+          args: {top_k: 8, rerank: true}
+        - tool: read_document
+          args: {expand_context: true}
+        - tool: cite
+          args: {require_span: true}
+      fallback_chain: [retrieve, read_document]
+      max_steps: 6
+      budget: {tokens: 24000, wall_clock_s: 90}
+      on_empty_retrieval: [rewrite_query, retrieve]
+
+    web_research:
+      description: Open-ended gathering across live web sources.
+      tool_chain:
+        - tool: search
+          args: {queries: 3, freshness: "1y"}
+        - tool: fetch_url
+          args: {timeout_s: 20, readability: true}
+        - tool: retrieve
+          args: {dedupe: true}
+        - tool: cite
+          args: {require_url: true}
+      fallback_chain: [search, fetch_url]
+      max_steps: 14
+      budget: {tokens: 60000, wall_clock_s: 300}
+      min_independent_sources: 3
+
+    code_generation:
+      description: Produce new, runnable code from a specification.
+      tool_chain:
+        - tool: read_file
+          args: {glob_context: true}
+        - tool: write_file
+        - tool: run_tests
+          args: {mode: targeted}
+        - tool: lint
+      fallback_chain: [read_file, write_file]
+      max_steps: 20
+      budget: {tokens: 80000, wall_clock_s: 600}
+      require_verification: run_tests
+
+    file_editing:
+      description: Surgical modification of existing files.
+      tool_chain:
+        - tool: read_file
+          args: {require_before_write: true}
+        - tool: apply_patch
+          args: {context_lines: 8}
+        - tool: run_tests
+        - tool: diff_summary
+      fallback_chain: [read_file, apply_patch]
+      max_steps: 1
