@@ -1,0 +1,57 @@
+```python
+"""Prompt assembly for task execution, with retrieval of prior similar tasks."""
+
+MAX_RETRIEVED_TOKENS = 400
+RETRIEVAL_K = 3
+REUSE_CONFIDENCE_THRESHOLD = 0.8
+
+
+def _truncate_to_token_budget(text, budget=MAX_RETRIEVED_TOKENS):
+    """Cap a block at `budget` tokens (approximated by whitespace-delimited words)."""
+    words = text.split()
+    if len(words) <= budget:
+        return text
+    return " ".join(words[:budget]) + " ..."
+
+
+def build_prior_tasks_block(signature, kb):
+    """Retrieve the top-k nearest past tasks and render them as a prompt block.
+
+    Each entry contributes its action sequence and its outcome. The whole block
+    is capped at 400 tokens.
+    """
+    hits = kb.retrieve(signature, k=RETRIEVAL_K)
+    if not hits:
+        return ""
+
+    lines = []
+    for rank, hit in enumerate(hits, start=1):
+        lines.append(
+            f"{rank}. [id={hit.id}] task_type={hit.task_type} "
+            f"confidence={hit.confidence:.2f}"
+        )
+        lines.append("   actions: " + " -> ".join(hit.action_sequence))
+        lines.append("   outcome: " + hit.outcome)
+
+    body = "\n".join(lines)
+    return "## Prior Similar Tasks\n" + _truncate_to_token_budget(body)
+
+
+def assemble_prompt(signature, task, kb):
+    """Assemble the task prompt, injecting retrieval results before the task body."""
+    sections = []
+
+    prior_block = build_prior_tasks_block(signature, kb)
+    if prior_block:
+        sections.append(prior_block)
+
+    sections.append("## Task\n" + task.body)
+    sections.append(
+        "## Reuse Rule\n"
+        "If a retrieved entry has confidence >= 0.8 and the same task_type, "
+        "reuse its action sequence unless inputs differ materially; note the "
+        "entry id in the task log."
+    )
+
+    return "\n\n".join(sections)
+```

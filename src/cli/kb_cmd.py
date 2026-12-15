@@ -158,6 +158,4 @@ A ``kb`` CLI subcommand group is added for pattern inspection and promotion::
 
 ``kb list [--type T] [--limit N]`` enumerates the stored patterns, optionally
 filtered to one ``--type`` and capped at ``--limit`` rows.  ``kb show
-<pattern_id>`` prints a single pattern in full: its task type, occurrence count,
-steps and provenance.  ``kb search <query>`` scores patterns with BM25 over the
-pattern steps plus the ``task
+<p
