@@ -13,12 +13,19 @@ Renders four panels:
 Usage:
   metrics [--source PATH] [--window DAYS] [--min-bytes N] [--json]
   metrics --panel task-health [--source PATH] [--window DAYS]
+  metrics dashboard [--source PATH] [--window DAYS] [--json]
 
 `--json` emits a single machine-readable object on stdout for piping:
   metrics --json | jq '.panels.silent_failures[].task_id'
 
 The same four signals are exposed as the `TaskHealthPanel` dashboard widget:
   system dashboard --panel task-health
+
+`metrics dashboard` is the widget set that reports what a binary success rate
+hides: p50/p95 duration per task_type, token cost per task_type, retry-count
+distribution, tool-call fan-out, and a 7-day sparkline of each. A
+"regression flags" row turns amber when p95 duration or token cost rises more
+than 25% over the trailing 7-day mean, even when success rate stays at 100%.
 """
 
 from __future__ import annotations
@@ -44,6 +51,12 @@ BASELINE_DAYS = 30
 FLAG_THRESHOLD = 0.20          # 7-day mean vs trailing 30-day baseline
 EXPECTED_OUTPUT_BYTES = 2048   # reference length for the length-deviation proxy
 TOOL_ERROR_WITHIN_SUCCESS_RATE = 0.02
+
+# Regression flags — amber when a 7-day metric exceeds the trailing 7-day mean
+# by more than this ratio, regardless of success rate.
+REGRESSION_RATIO = 1.25        # >25% above the trailing 7-day mean
+AMBER = "\033[33m"
+RESET = "\033[0m"
 
 
 # --------------------------------------------------------------------------- #
@@ -158,4 +171,24 @@ def signal_flag(
     baseline_days: int = BASELINE_DAYS,
     threshold: float = FLAG_THRESHOLD,
 ) -> Dict[str, Any]:
-    """Compare the 7-day mean against the trailing 30-day baseline.
+    """Compare the 7-day mean against the trailing 30-day baseline."""
+    if not series:
+        return {"flag": False, "ratio": 0.0, "delta": 0.0}
+    recent = mean(series[-window:])
+    base = mean(series) if len(series) > window else recent
+    ratio = (recent / base) if base else 0.0
+    return {
+        "flag": ratio >= 1.0 + threshold,
+        "ratio": ratio,
+        "delta": recent - base,
+    }
+
+
+def regression_flag(series: Sequence[float]) -> Dict[str, Any]:
+    """Amber when the latest 7-day window exceeds the trailing 7-day mean by
+    more than REGRESSION_RATIO, even if success rate is a flat 100%."""
+    if len(series) < TREND_DAYS * 2:
+        return {"flag": False, "ratio": 1.0, "state": "ok"}
+    trailing = mean(series[-TREND_DAYS:])
+    prior = mean(series[-2 * TREND_DAYS:-TREND_DAYS])
+    ratio = (trailing / prior) if prior else 

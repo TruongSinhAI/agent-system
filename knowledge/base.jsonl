@@ -13,15 +13,17 @@ those traces into candidate entries, so the KB grows from successes, not only fa
 - Auto-capture: after every task completes, one compact trace record appended to `knowledge/base.jsonl`
 - Auto-append hook: one entry per completed task appended to `knowledge/base.jsonl` with
   `{task_id, timestamp, task_type, prompt_hash, tool_calls[], duration_ms, tokens_in, tokens_out, output_summary, success}`
+- Auto-write hook: one structured record per completed task appended to `knowledge/base.jsonl` with
+  `{task_id, task_type, prompt_hash, tools_used, step_count, duration_ms, token_cost, outcome, extracted_rule}`
 - Back-fill CLI: `knowledge ingest --from logs/` — scans the last 7 days of task logs and appends
   one record per task, oldest first, so the ~786 daily tasks stop being discarded
 - Playbooks: `knowledge/playbooks/<slug>.md` (curated entries promoted by `kb-compact`)
 - Compaction job: nightly `kb-compact`, clusters traces by intent similarity and emits candidate
   entries `{id, pattern, recommended_action, observed_count, last_seen, confidence}`; raw traces stay
   in `knowledge/base.jsonl`
-- Cap: 10,000 entries
-- Eviction: LRU by `task_type` frequency — the least-accessed entries are dropped first when the cap is hit
-- Seed: back-fill over the last 7 days of task logs via `knowledge ingest --from logs/`
+- Cap: 5,000 entries
+- Eviction: LRU by `last_used_at` — the least-recently-used entries are dropped first when the cap is hit
+- Seed: back-fill over the last 7 days of 795 task traces, taking the KB from 0 to ~795 entries
 
 ## Record schema
 
@@ -64,20 +66,4 @@ JSON object with exactly these keys, in this order:
 | `task_id` | uuid | run-scoped identifier; idempotency key for the append |
 | `timestamp` | str | ISO-8601 UTC completion time |
 | `task_type` | str | task type; LRU eviction key (frequency-ranked) |
-| `prompt_hash` | str | sha256 of the normalised prompt; dedupe key |
-| `tool_calls` | [str] | tool names invoked during the run, in execution order, deduplicated |
-| `duration_ms` | int | wall-clock duration of the run |
-| `tokens_in` | int | prompt-side tokens consumed |
-| `tokens_out` | int | completion-side tokens consumed |
-| `output_summary` | str | first 200 chars of the run output |
-| `success` | bool | whether the task completed successfully |
-
-Entry shape (one line per completed task):
-
-```json
-{
-  "task_id": "7b3d1f02-9c4e-4a11-8f6b-0d2e5c9a4b77",
-  "timestamp": "2024-05-14T09:31:07Z",
-  "task_type": "refactor",
-  "prompt_hash": "sha256:1f4c9b…",
-  "tool_calls": ["read", "edit", "bash:test"],
+| `prompt_hash` | str | sha256 of the normalised prompt

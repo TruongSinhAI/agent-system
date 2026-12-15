@@ -95,4 +95,4 @@ A task that clears every clause above but carries one or more criteria with `res
 | `task_type` | Machine-checkable exit criterion | Check that MUST be run before marking success |
 |---|---|---|
 | `file_write` / `edit` | File exists, is non-zero-length, and parses under its declared grammar (YAML/JSON/Python/TS parse cleanly) | `stat <path>` for existence and size > 0, then the parser for that language |
-| `http_call` | Response status is 2xx and the body is present | Assert `200
+| `http_call` | Response status is 2xx
