@@ -148,12 +148,4 @@ Automatic post-task extraction pipeline
 Deduping keeps the store small, but it still needs *something* to extract
 from the first task onward.  The automatic post-task extraction pipeline is
 that path: it is wired into the task runner's ``on_success`` hook, so it runs
-after **every successful task** with no manual curation and the KB grows from
-0 on its own.
-
-For each successful task the runner serializes the full trace -- intent, the
-ordered tool calls, their arguments, the retry attempts, and the final output
--- and hands it to a lightweight extractor.  The extractor emits candidate
-knowledge entries of exactly four kinds::
-
-  * ``pattern
+after **every successful task** with no manual curation and

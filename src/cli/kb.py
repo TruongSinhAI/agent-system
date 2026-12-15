@@ -39,16 +39,47 @@ python -m src.cli kb query <text> [--top-k 5] [--json]
     python -m src.cli kb query "rollback after a failed retry" --top-k 5
     python -m src.cli kb query "retry budget" --top-k 3 --json
 
-python -m src.cli kb list [--min-uses N] [--sort used_count]
-    List the entries the store already holds, most-reused first. `--min-uses
-    N` drops anything cited fewer than N times so the table shows only
-    playbooks that have actually paid for themselves, and `--sort used_count`
-    is the ordering that surfaces them, ranked by hit count rather than by
-    creation date or confidence. Each row carries the entry id, its tag set,
-    its verification status and the number of runs that retrieved it, which
-    is what an operator scans when deciding what to promote by hand.
+python -m src.cli kb list [--tag X] [--limit N] [--min-uses N]
+                       [--sort used_count]
+    List the entries the store already holds, most-reused first. `--tag X`
+    narrows the table to entries carrying that tag, so an operator auditing
+    one playbook family does not have to scan the whole corpus, and
+    `--limit N` caps the rows printed, which is what keeps the table readable
+    on a large store. `--min-uses N` drops anything cited fewer than N times
+    so the table shows only playbooks that have actually paid for themselves,
+    and `--sort used_count` is the ordering that surfaces them, ranked by hit
+    count rather than by creation date or confidence. Each row carries the
+    entry id, its tag set, its verification status and the number of runs that
+    retrieved it, which is what an operator scans when deciding what to
+    promote by hand.
 
+    python -m src.cli kb list --tag retry --limit 20
     python -m src.cli kb list --min-uses 3 --sort used_count
+
+python -m src.cli kb show <id>
+    Print one entry in full: its id, verification status, tag set,
+    confidence, hit count, creation and last-use timestamps, and the complete
+    body with no truncation. `kb list` and `kb search` show only a preview of
+    the body, so this is the command to reach for when a row looks relevant
+    and the operator needs the whole rule before deciding whether to promote,
+    edit or prune it. An unknown id is reported as a miss rather than as an
+    empty entry, so a typo in the id is distinguishable from an entry that
+    exists but has an empty body.
+
+    python -m src.cli kb show 8f2c1a
+
+python -m src.cli kb search <query>
+    Rank the store against a query using BM25 over the tags and the pattern
+    text of each entry, and print the top matches with their scores. Unlike
+    `kb query`, which reranks a BM25 shortlist by embedding similarity when
+    the model is available, `kb search` is lexical only and dependency-free,
+    so it returns the same ordering with or without the embedding model
+    loaded and is the form the planner uses before a run. The result is a
+    table of `{id, score, tags, preview}` rows; `--top-k` bounds it and
+    defaults to 3, which is what the planner asks for.
+
+    python -m src.cli kb search "rollback after a failed retry"
+    python -m src.cli kb search "retry budget" --top-k 5
 
 python -m src.cli kb promote <task_id>...
     Manually turn one successful run into a canonical entry. `<task_id>` names
@@ -74,52 +105,4 @@ python -m src.cli kb stats
     Print a compact summary of the store:
 
       * entry count, i.e. how many entry files the store holds,
-      * tag distribution, i.e. how many entries carry each tag,
-      * oldest entry and newest entry, i.e. the creation timestamps of the
-        first and last rows written, so the age of the corpus is visible,
-      * average confidence, i.e. the mean of the per-entry confidence
-        values,
-
-    The counts come from the same tree that retrieval scores against, so the
-    table describes what the planner can actually cite rather than what is
-    merely present on disk.
-
-    python -m src.cli kb stats
-
-python -m src.cli kb prune [--older-than 90d] [--min-confidence 0.4]
-                       [--stale-days 30] [--min-uses 2]
-    Drop entries that have stopped earning their place. `--older-than 90d`
-    bounds the sweep to entries whose last use is older than the given window
-    and `--min-confidence 0.4` spares anything the store still trusts, so an
-    old but well-supported rule survives while an unused, low-confidence one
-    is removed. `--stale-days 30` is the same window expressed in days for
-    callers that count in days rather than durations, and `--min-uses 2`
-    adds a second condition: an entry never retrieved, or retrieved fewer
-    than twice, is stale regardless of age, and decaying confidence past the
-    threshold is removed even when the entry is still being cited. The two
-    windows compose, so a sweep can be bounded by age, by usage, or by both.
-    Pruned entries are moved aside rather than deleted, and the command
-    prints how many it removed per tag so the operator can see what the
-    sweep cost.
-
-    python -m src.cli kb prune --older-than 90d --min-confidence 0.4
-    python -m src.cli kb prune --stale-days 30 --min-uses 2
-
-python -m src.cli kb export [--format json|markdown]
-    Write the whole store out for human review. `--format json` emits the
-    entries as a JSON array of `{id, status, tags, confidence, uses,
-    created, body}` objects, the same shape `kb query --json` uses per row,
-    so a review can be diffed or fed back in. `--format markdown` emits one
-    table row per entry grouped by tag, which is the form that reads well in
-    a pull request or a wiki page when a person is auditing what the planner
-    is allowed to cite. Export never mutates the tree.
-
-    python -m src.cli kb export --format json > kb-snapshot.json
-    python -m src.cli kb export --format markdown > kb-review.md
-
-Wiring
-------
-The group is registered on the main CLI parser alongside the other command
-groups, so it is invoked as `python -m src.cli kb <subcommand> ...` and is
-also reachable as `agent kb <subcommand> ...` from the packaged entrypoint.
-`kb query --
+      * tag distribution, i.e. how many entries carry each tag

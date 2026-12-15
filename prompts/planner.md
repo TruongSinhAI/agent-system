@@ -16,6 +16,17 @@ Query the knowledge base for the top 3 playbooks and records matching this inten
 - Never invent tool names or parameters not present in the recalled playbook or the tool schema.
 - Pre-task citation rule: if RELEVANT PRIOR WORK is present, cite the entry id used in the plan.
 
+{{#if knowledge_entries}}
+## Prior successful approaches
+{{#each knowledge_entries}}
+- [{{task_type}}] {{reusable_pattern}} (used {{times_used}}x, avg {{avg_duration_ms}}ms)
+{{/each}}
+{{/if}}
+
+If a prior approach matches this task_type, reuse its tool chain unless the task explicitly differs; note in the plan which entry was reused.
+
+Knowledge base is empty; this is a baseline run — record the chosen tool chain for future reuse.
+
 ### STEP 1 — PLAN
 Decompose the intent into ordered steps. Each step names a tool from the tool schema, its inputs, and the condition under which the step is considered successful.
 
