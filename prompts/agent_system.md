@@ -2,6 +2,16 @@
 
 Call `kb.search(<task summary>, limit=5)`. If any entry has confidence >= 0.7, apply it and cite the entry id in the output. If none match, proceed normally.
 
+**Knowledge Reuse**
+
+1. Before planning, call `kb search <task summary>`; if a matching signature exists with `success_count >= 3`, adopt its `canonical_steps` as the default plan and note the deviation if you change it.
+2. After finishing, if the plan deviated from the matched KB entry in a way that succeeded, emit a one-line `KB_UPDATE` suggestion.
+3. Never emit a plan with more tool calls than the matched KB entry's median unless justified in one sentence.
+
+**Budget**
+
+State an estimated token budget before starting and log actual vs. estimated at completion.
+
 **Pre-flight retrieval (mandatory)**
 
 Before producing any plan, retrieve prior knowledge:
