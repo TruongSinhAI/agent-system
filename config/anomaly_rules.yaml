@@ -1,0 +1,88 @@
+```yaml
+# threshold_rules.yaml
+# Aggregate-drift threshold rules. These fire on drift, not on hard failure:
+# each emits a `warn` event carrying the offending task_type and a suggested action.
+
+version: 1
+
+defaults:
+  event: warn
+  severity: warn
+  baseline_window: 7d
+  rolling_window: 1h
+  cooldown: 15m
+
+rules:
+  - id: latency_drift_p95
+    description: p95 latency exceeds 1.5x the 7-day baseline
+    metric: p95_latency_ms
+    aggregate: p95
+    baseline:
+      window: 7d
+      source: historical
+    operator: ">"
+    multiplier: 1.5
+    threshold_expr: "p95_latency_ms > 1.5 * baseline.p95_latency_ms"
+    group_by: task_type
+    emit:
+      event: warn
+      fields:
+        task_type: "{{ task_type }}"
+        observed: "{{ p95_latency_ms }}"
+        baseline: "{{ baseline.p95_latency_ms }}"
+        ratio: "{{ p95_latency_ms / baseline.p95_latency_ms }}"
+      suggested_action: "Inspect recent deploys and downstream dependency latency for {{ task_type }}; consider raising the concurrency cap or routing to a faster model tier."
+
+  - id: token_cost_drift
+    description: mean token cost per task exceeds 1.3x the 7-day baseline
+    metric: mean_token_cost
+    aggregate: mean
+    baseline:
+      window: 7d
+      source: historical
+    operator: ">"
+    multiplier: 1.3
+    threshold_expr: "mean_token_cost > 1.3 * baseline.mean_token_cost"
+    group_by: task_type
+    emit:
+      event: warn
+      fields:
+        task_type: "{{ task_type }}"
+        observed: "{{ mean_token_cost }}"
+        baseline: "{{ baseline.mean_token_cost }}"
+        ratio: "{{ mean_token_cost / baseline.mean_token_cost }}"
+      suggested_action: "Review prompt templates and max_tokens settings for {{ task_type }}; trim context or enable response caching to reduce per-task token spend."
+
+  - id: new_retry_task_type
+    description: a task_type with retry_count > 0 appears for the first time
+    metric: retry_count
+    aggregate: max
+    operator: ">"
+    threshold: 0
+    first_seen: true
+    group_by: task_type
+    emit:
+      event: warn
+      fields:
+        task_type: "{{ task_type }}"
+        observed: "{{ retry_count }}"
+        first_seen: true
+      suggested_action: "New retrying task_type {{ task_type }} detected; verify its retry policy and backoff configuration, and confirm the failure mode is expected before it enters steady-state alerting."
+
+  - id: success_rate_drop
+    description: success rate falls below 99.5% over a rolling 1-hour window
+    metric: success_rate
+    aggregate: ratio
+    window: 1h
+    operator: "<"
+    threshold: 0.995
+    group_by: task_type
+    emit:
+      event: warn
+      fields:
+        task_type: "{{ task_type }}"
+        observed: "{{ success_rate }}"
+        threshold: 0.995
+        window: 1h
+      suggested_action: "Success rate for {{ task_type }} is below 99.5% over the last hour; check error codes and retry exhaustion, and consider draining the affected worker pool."
+```
