@@ -60,3 +60,35 @@ Seed the previously empty knowledge base (`knowledge/`) with a self-populating p
 3. Within each group, cluster by `prompt_hash` similarity (Jaccard ≥ 0.8 over tag sets plus exact `prompt_hash` match) using a single-pass union-find; no embedding model required.
 4. For each cluster with `n ≥ 3` entries:
    - Compute `confidence = min(0.99, n / (n
+
+## 4. Seed backfill (one-time bootstrap)
+
+**Purpose:** populate the empty knowledge base from real volume instead of synthetic guesses.
+**Trigger:** one-time run at bootstrap (`knowledge/seed.py --backfill`); never part of the nightly schedule.
+**Window:** the last 30 days of task traces.
+
+### 4.1 Output
+
+**Path:** `knowledge/patterns.jsonl` — append-only JSON Lines, one record per recurring task pattern, UTF-8, no trailing blank lines.
+
+```json
+{
+  "id": "pt_01JQZ8F2K4M9N6P3R5S7T8V0W1",
+  "pattern_signature": "sha256:4d8e1c0a7b39f26d5e0c8a1b7f4d29e6c3a08b5f1d7e42c9a60b3f85d1e74c02",
+  "task_type": "file_edit",
+  "params_hash": "sha256:c1f7a90d4e2b8536a0d7f4c19b2e8350d6a4f71c8b02e95d3a6c1f47b80d2e63",
+  "success_count": 41,
+  "avg_latency_ms": 15230,
+  "preferred_tool_chain": ["read_file", "edit_file", "run_tests"],
+  "created_at": "2025-01-14T22:03:41.882Z",
+  "source_trace_ids": ["tr_01JQZ8F2K4M9N6P3R5S7T8V0W1", "tr_01JQZ8F2K4M9N6P3R5S7T8V0W2"]
+}
+```
+
+### 4.2 Field rules
+
+| Field | Type | Rule |
+|---|---|---|
+| `id` | string | `pt_` + ULID; unique; primary key |
+| `pattern_signature` | string | `sha256:` + hex of normalized `task_type` + sorted parameter keys; identical work collapses into one entry |
+| `task_type` | string | Same closed vocabulary as
