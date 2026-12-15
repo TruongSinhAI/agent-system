@@ -2,41 +2,62 @@
 
 ## 1. Purpose
 
-The knowledge base starts empty. This document defines the auto-seeding pipeline that populates it, the record schema it stores, and the CLI surface used to seed and refresh it.
+The knowledge base starts empty. This document defines the auto-seeding pipeline that populates it, the record schema it stores, the dedup pass that promotes clusters into playbooks, the bootstrap seed that guarantees the store is never empty, and the CLI surface used to seed and refresh it.
 
 ## 2. Auto-seed trigger
 
-After every `N = 25` completed tasks, the runner emits one distilled record per task into `knowledge/base.json`.
+After every task completion, the runner appends one record for that task to `knowledge/base.json`.
 
 - Counter: `tasks_completed_since_last_seed`
-- Trigger condition: `tasks_completed_since_last_seed >= 25`
-- On trigger: flush buffered records, reset counter to `0`
+- Trigger condition: every completed task appends immediately (no batching threshold)
+- On append: counter increments and the record is flushed to the store
 - Buffer is persisted to `.kb/buffer.jsonl` so a crash mid-batch does not lose records
 
 ## 3. Record schema
 
-Each emitted record is a single JSON object:
+Each appended record is a single JSON object:
 
 ```json
 {
-  "id": "kb-0001",
-  "task_signature": "normalized task type + input shape",
-  "winning_approach": "string — the approach that succeeded most often for this signature",
-  "params": {},
-  "avg_duration_ms": 0,
-  "observed_count": 0,
-  "last_confirmed": "ISO-8601"
+  "task_id": "string — identifier of the completed task",
+  "task_type": "string — normalized task type",
+  "prompt_hash": "string — hash of the normalized prompt",
+  "tool_sequence": ["ordered tool names invoked"],
+  "duration_ms": 0,
+  "token_count": 0,
+  "output_signature": "string — normalized shape of the produced output"
 }
 ```
 
-- `task_signature` is the normalized task type plus input shape, so equivalent invocations collide on one record.
-- `winning_approach` is the proven playbook chosen from the highest-success variants observed for that signature.
-- `params` holds the canonicalized (sorted-key, whitespace-collapsed, secret-redacted) parameter map.
-- `avg_duration_ms` is the mean duration across all observed runs of the signature.
-- `observed_count` is how many runs collapsed into this record.
-- `last_confirmed` is the timestamp of the most recent successful run folded into the record.
+- `task_id` identifies the run that produced the record.
+- `task_type` is the normalized task type used as the first clustering key.
+- `prompt_hash` fingerprints the normalized prompt so equivalent invocations can be compared.
+- `tool_sequence` is the ordered list of tools invoked, and is the second clustering key.
+- `duration_ms` and `token_count` are the raw cost measurements averaged during promotion.
+- `output_signature` is the normalized shape of the output, used to judge equivalence.
 
-## 4. CLI
+## 4. Dedup pass
+
+Immediately after an append, a dedup pass runs over `knowledge/base.json`:
+
+- Cluster records by `task_type` + `tool_sequence`.
+- Any cluster with `n >= 3` is promoted into a `playbook` entry with fields:
+  - `pattern` — the shared `task_type` + `output_signature` signature for the cluster
+  - `avg_duration_ms` — mean `duration_ms` across the cluster
+  - `avg_tokens` — mean `token_count` across the cluster
+  - `preferred_tool_order` — the modal `tool_sequence` for the cluster
+  - `success_rate` — fraction of cluster runs that succeeded
+- Clusters below `n = 3` remain raw records until they reach the threshold.
+
+## 5. Bootstrap seed
+
+The store is seeded once at bootstrap so it is never empty again:
+
+- Source: today's `777` completed tasks.
+- Run the dedup pass over that batch and write the first `20` playbook entries into `knowledge/base.json`.
+- Subsequent appends and dedup passes extend the store beyond those 20 entries.
+
+## 6. CLI
 
 ```
 kb seed --from-log logs/tasks.jsonl --min-count 3

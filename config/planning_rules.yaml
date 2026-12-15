@@ -1,0 +1,50 @@
+```yaml
+# planning_pipeline.yaml
+# Task planning pipeline. Nodes execute in declared order; the first node is
+# a knowledge lookup that may constrain every downstream planning step.
+
+pipeline:
+  name: task-planning
+  version: 2
+
+  nodes:
+    - id: knowledge_lookup
+      kind: kb_search
+      position: first          # runs before task decomposition
+      query: "{{ task.title }} {{ task.description }}"
+      top_k: 5
+      score_threshold: 0.6
+      on_hit:
+        # Attach the matching playbook's fields as hard constraints on the plan.
+        attach_constraints:
+          preferred_tool_order: "{{ hit.playbook.preferred_tool_order }}"
+          avg_duration_ms: "{{ hit.playbook.avg_duration_ms }}"
+        bind_to: playbooks[0]  # highest-scoring hit only
+      on_miss:
+        # No hit scores above 0.6 -> plan normally, flag for promotion.
+        plan_normally: true
+        set_fields:
+          novelty: true
+        queue: post_hoc_promotion
+
+    - id: decompose
+      kind: task_decompose
+      depends_on: [knowledge_lookup]
+      respects:
+        - constraints.preferred_tool_order
+        - constraints.avg_duration_ms
+
+    - id: emit_plan
+      kind: emit
+      depends_on: [decompose]
+      carries:
+        novelty: "{{ task.novelty | default(false) }}"
+
+fallback_rule:
+  condition: "no kb hit scores above 0.6"
+  actions:
+    - plan normally (no playbook constraints attached)
+    - set `novelty: true` on the task record
+    - enqueue the task record in `post_hoc_promotion` so it can be promoted
+      into the knowledge base later
+```
