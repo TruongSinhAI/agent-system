@@ -1,3 +1,4 @@
+```python
 """Quality trend widget + regression detection for the task dashboard.
 
 This module provides:
@@ -21,35 +22,17 @@ This module provides:
   :meth:`QualityTrendDashboardWidget.to_dict` /
   :meth:`QualityTrendDashboardWidget.export_json` (default target
   ``dashboard/data/quality_trend.json``).
-* :func:`register_quality_trend` / :data:`QUALITY_TREND_REGISTRY_ENTRY` --
-  hooks used by ``src/dashboard/layout.py`` to add the widget to the
-  dashboard registry. ``QUALITY_TREND_REGISTRY_ENTRY`` also declares the CLI
-  surface ``dashboard --widget quality-trend``.
+* :class:`QualityTrendPanel` -- the ``quality-trend-panel`` widget. It renders
+  four time-series over a selectable window (:class:`PanelWindow`: ``24h``,
+  ``7d`` or ``30d``):
 
-The module is dependency free (stdlib only) so it can be imported by the
-dashboard renderer without pulling in extra packages.
-"""
+  1. ``degraded_rate`` -- share of tasks graded :data:`OutcomeGrade.DEGRADED`
+     (or worse) per bucket,
+  2. ``unverified_rate`` -- share of tasks that completed without a passing
+     verification step per bucket,
+  3. p50/p95 wall-clock latency per ``task_type`` per bucket,
+  4. knowledge entries added vs. retrieved -- the "learning ratio"
+     (``added / retrieved``) per bucket.
 
-from __future__ import annotations
-
-import json
-import math
-from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
-from enum import Enum
-from pathlib import Path
-from typing import (
-    Callable,
-    Dict,
-    Iterable,
-    List,
-    Mapping,
-    MutableMapping,
-    Optional,
-    Sequence,
-    Tuple,
-)
-
-__all__ = [
-    "Metric",
-    "METRIC
+  A red banner is emitted when ``unverified_rate`` exceeds 20% over the
+  selected window, or when the learning ratio is ``

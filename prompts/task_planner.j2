@@ -1,0 +1,5 @@
+{{#if kb_matches}}## Prior successful approaches for similar tasks
+{{#each (limit kb_matches 3)}}- {{title}}: {{steps}} (used successfully {{occurrences}}x, avg {{avg_latency}}ms)
+{{/each}}{{else}}## Prior successful approaches
+(none recorded yet){{/if}}
+If your plan diverges from a recorded approach, state which step deviates and why.
