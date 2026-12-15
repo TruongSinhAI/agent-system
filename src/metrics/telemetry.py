@@ -144,19 +144,15 @@ fields:
 Like the daily stream, this file is append-only and stores raw samples only;
 percentiles and rates are recomputed at read time.
 
-Reporting and dashboard
------------------------
-``src/metrics/report.py`` exposes the read side of the telemetry layers:
+Six-axis telemetry record
+-------------------------
+The binary success/failure flag is widened into a six-axis per-task telemetry
+record so that a task's behaviour can be characterised rather than merely
+scored. Each axis is captured raw, per task, and is appended to
+``metrics/tasks.jsonl`` alongside the fields above:
 
-  * ``daily_summary()`` -- reads ``metrics/tasks.jsonl`` (falling back to
-    ``metrics/daily.jsonl`` when the per-task stream is absent) and returns the
-    per-day summary: ``tasks_attempted``, ``tasks_completed``,
-    ``tasks_failed``, ``tasks_timeout``, ``tasks_skipped``,
-    ``success_rate``, ``first_pass_rate``, ``retry_rate``, ``near_miss_rate``,
-    p50/p95 latency per ``task_type``, and cost per 100 tasks. Every rate is
-    returned alongside its denominator.
-  * ``dashboard()`` -- renders the terminal widget described below.
-
-The ``--dashboard`` flag prints a four-panel terminal widget:
-
- 
+  1. ``status`` -- the terminal state of the task, one of ``ok`` /
+     ``error`` / ``timeout`` / ``skipped``; this replaces the bare boolean for
+     reporting purposes while ``success`` is retained as a derived mirror
+     (``status == "ok"``)
+  2

@@ -35,6 +35,18 @@ reports/digest-YYYY-MM-DD.md.
 The digest is scheduled via cron at 23:59 (`59 23 * * *`, see --print-cron)
 and every run appends one line to reports/digest/.log.
 
+`report digest --date today` also renders the daily operations report to
+reports/YYYY-MM-DD.md (note: reports/, not reports/digests/) containing:
+  * task volume with a 7-day trend sparkline
+  * latency and cost axes (p50/p95 latency, cost per task, total cost)
+  * top 10 task signatures by volume
+  * cache-hit rate derived from promoted templates
+  * canary streak (consecutive canary runs with no regression)
+  * KB growth: entries added / entries updated
+  * a "what changed" diff against yesterday's report
+Every run appends a one-line summary to reports/history.log so trend
+queries can grep a single flat file.
+
 Outputs Markdown to stdout, optional JSON (--json), and auto-appends to
 reports/digests/YYYY-MM-DD.md unless --no-write is passed. The machine
 readable blob is always mirrored to reports/digest-latest.json so the
@@ -53,6 +65,8 @@ Usage:
 Data sources (all optional; missing sources degrade to zeroes):
     data/tasks.jsonl        one JSON object per task execution
     data/kb.jsonl           one JSON object per KB entry (seen_count, ...)
+    data/templates.jsonl    promoted templates (cache-hit accounting)
+    data/canary.jsonl       canary run results (streak accounting)
 """
 
 from __future__ import annotations
@@ -73,6 +87,8 @@ APPEND_MARKER = "<!-- report-digest:auto-append -->"
 
 TASKS_PATH = Path("data") / "tasks.jsonl"
 KB_PATH = Path("data") / "kb.jsonl"
+TEMPLATES_PATH = Path("data") / "templates.jsonl"
+CANARY_PATH = Path("data") / "canary.jsonl"
 
 DEFAULT_TOP_N = 5
 DEFAULT_ROLLING_DAYS = 7
@@ -102,8 +118,16 @@ UNCOVERED_MIN_RUNS = 10
 UNCOVERED_TOP_N = 5
 KB_TOP_HITS_N = 5
 
+# --- daily operations report (reports/YYYY-MM-DD.md) ------------------------
+DAILY_REPORT_DIR = Path("reports")
+DAILY_SIGNATURE_TOP_N = 10
+SPARKLINE_DAYS = 7
+SPARKLINE_RAMP = " .:-=+*#%"
+HISTORY_LOG = DAILY_REPORT_DIR / "history.log"
+CANARY_STREAK_FLOOR = 3
+
 # --- cron / run log ---------------------------------------------------------
-CRON_SCHEDULE = "59 23 * * *"
+CRON_SCHEDULE = "55 23 * * *"
 CRON_COMMAND = "report digest --date today"
 DIGEST_RUN_DIR = Path("reports") / "digest"
 DIGEST_RUN_LOG = DIGEST_RUN_DIR / ".log"
@@ -146,46 +170,4 @@ def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
 
 
 def _row_date(row: Dict[str, Any]) -> Optional[date]:
-    for key in ("date", "day", "ts", "timestamp", "created_at", "finished_at"):
-        raw = row.get(key)
-        if not raw:
-            continue
-        if isinstance(raw, (int, float)):
-            try:
-                return datetime.fromtimestamp(float(raw), timezone.utc).date()
-            except (OverflowError, OSError, ValueError):
-                continue
-        try:
-            return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).date()
-        except ValueError:
-            continue
-    return None
-
-
-def _pct(part: float, whole: float) -> float:
-    return 0.0 if not whole else round(100.0 * part / whole, 1)
-
-
-def _delta(cur: float, base: float) -> float:
-    return round(cur - base, 2)
-
-
-def _fmt_delta(value: float, suffix: str = "") -> str:
-    sign = "+" if value >= 0 else ""
-    return f"{sign}{value}{suffix}"
-
-
-def _percentile(values: Sequence[float], pct: float) -> float:
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    if len(ordered) == 1:
-        return round(float(ordered[0]), 2)
-    pos = (len(ordered) - 1) * (pct / 100.0)
-    low = int(pos)
-    high = min(low + 1, len(ordered) - 1)
-    frac = pos - low
-    return round(ordered[low] + (ordered[high] - ordered[low]) * frac, 2)
-
-
-def _num(row: Dict
+    for key in ("date",

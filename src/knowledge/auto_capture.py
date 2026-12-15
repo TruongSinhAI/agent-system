@@ -130,3 +130,15 @@ sharded by task type. The serialized payload is exactly::
     {
       "task_type":         "apply_edit",
       "inputs_summary":    "edit fl
+
+Automatic knowledge-capture hook
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A fifth hook runs at the end of every **successful** task and writes a structured entry to the
+knowledge base. It is exposed as a single function::
+
+    capture(task_result) -> Entry
+
+The entry it builds carries the task signature -- the hash of the normalized prompt concatenated with
+the tool-call sequence actually taken -- plus the inputs, a one-line output summary, ``duration_ms``,
+the ``tool_calls`` made in order, ``tokens
