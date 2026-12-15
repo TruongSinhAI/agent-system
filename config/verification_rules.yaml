@@ -101,3 +101,11 @@ For the first **7 days** after this rule is enabled, `fallback: warn` is in effe
 - The window exists so the rule can be tuned — check kinds, per-type minimums, and the 15s timeout — before it starts affecting reported success rates.
 
 After day 7 the fallback expires automatically and `on_no_check_passed: success: unverified` becomes enforced. Expiry is a deliberate, logged event; extending the window requires an explicit override with a stated end date, and the override is itself recorded in
+
+---
+
+## 2.10 Mandatory post-execution `verification` object
+
+Every task — **without exception, and irrespective of task type** — must emit an explicit `verification` object at completion. This is a *per-task* requirement and is additional to, not a substitute for, the task-type post-condition checks in Section 2.9.
+
+### 2.10.1

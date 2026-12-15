@@ -61,3 +61,40 @@ of the same pattern:
 
 Auto-promoted entries carry `provenance_json = {"auto_promoted": true,
 "seen": <n>}` so they can be demoted later if they prove unreliable.
+
+Automatic distillation
+----------------------
+A distillation pipeline runs after every N completed tasks (N = 25 by default,
+set by `KB_DISTILL_EVERY`) and, failing that trigger, nightly via cron at
+03:15 local time (`kb distill --nightly`). It reads the tasks completed since
+the last run, distils each into a structured row, and writes those rows into
+the knowledge base, which starts empty. Each entry has the schema:
+
+    {
+      "id":             "<uuid4>",
+      "task_signature": "<normalized prompt + tool sequence>",
+      "strategy_used":  "<strategy identifier>",
+      "duration_ms":    int,
+      "token_cost":     int,
+      "outcome":        "success" | "failure" | "partial",
+      "timestamp":      "<iso8601 utc>",
+      "tags":           ["<task_type>", ...],
+      "seen_count":     1
+    }
+
+Rows are deduplicated by the hash of `task_signature`; a repeat observation
+does not append a near-identical row but increments `seen_count` on the
+existing entry and refreshes its `timestamp`:
+
+    key = sha256(normalize(task_signature))
+    if key in index:
+        index[key]["seen_count"] += 1
+        index[key]["timestamp"] = now()
+    else:
+        index[key] = new_entry()   # seen_count = 1
+
+The first run seeds the base from today's 1083 successful runs, so the
+knowledge base is never empty at query time: those runs are distilled in
+chronological order and written as the initial 20 entries (the 20 most
+frequently repeated task signatures, each carrying its true `seen_count`).
+Later runs append only genuinely new signatures.

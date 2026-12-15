@@ -1,4 +1,4 @@
-"""`learn` CLI -- mine the knowledge base for recurring playbooks and report health.
+`learn` CLI -- mine the knowledge base for recurring playbooks and report health.
 
 Commands
 --------
@@ -32,6 +32,27 @@ learn prune [--below-confidence 0.6] [--stale-days 30] [--json]
     entries that have not been touched for ``--stale-days`` days.  Demoted
     entries stay in the live index but are excluded from injection; archived
     entries are moved to ``.learn/archive.jsonl``.
+
+memctl distill [--since 7d] [--dry-run] [--json]
+    Runs the distillation job: groups knowledge entries by ``task_type``, merges
+    near-duplicates above ``DEFAULT_SIMILARITY`` and writes the surviving
+    canonical entries to ``knowledge/base.jsonl``.  Prints how many entries were
+    created and merged.
+
+memctl query "<text>" [--top-k 5] [--json] [--no-hybrid]
+    Hybrid retrieval over the knowledge base: BM25 lexical scoring fused with
+    cosine similarity over prompt embeddings.  Returns the top-k entries with
+    their ``seen_count`` and success rate.
+
+memctl stats [--min-entries 3] [--top 10] [--json]
+    Prints entry count, coverage, and the top strategies by success rate.
+
+memctl prune [--below 3] [--older-than 30d] [--dry-run] [--json]
+    Drops entries seen fewer than ``--below`` times and entries untouched for
+    longer than ``--older-than``.
+
+``memctl query`` results are also wired into the task planner: :func:`plan_prior_context`
+prepends a context block labeled ``RELEVANT PRIOR STRATEGIES`` to the prompt.
 """
 
 from __future__ import annotations
@@ -75,6 +96,17 @@ ARCHIVED_STATUS = "archived"
 
 INJECTION_HEADER = "## Learned playbooks (auto-injected)"
 
+# memctl defaults
+MEMCTL_TOP_K = 5
+MEMCTL_DEFAULT_BELOW = 3
+MEMCTL_DEFAULT_OLDER_THAN = "30d"
+BM25_K1 = 1.5
+BM25_B = 0.75
+HYBRID_LEXICAL_WEIGHT = 0.45
+HYBRID_SEMANTIC_WEIGHT = 0.55
+PRIOR_STRATEGIES_HEADER = "RELEVANT PRIOR STRATEGIES"
+PRIOR_STRATEGIES_MAX = 3
+
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhdw])\s*$")
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -98,53 +130,4 @@ def parse_since(value: str, *, now: datetime | None = None) -> datetime:
     try:
         parsed = datetime.fromisoformat(raw)
     except ValueError as exc:
-        raise ValueError(f"unparsable --since value: {value!r}") from exc
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
-
-
-def parse_ts(value: Any) -> datetime | None:
-    """Best-effort ISO timestamp parse; returns ``None`` when unparsable."""
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
-
-
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    rows: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for lineno, line in enumerate(handle, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
-                print(f"warn: {path}:{lineno}: skipping malformed JSON line", file=sys.stderr)
-    return rows
-
-
-def _append_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, sort_keys=True, default=str) + "\n")
-
-
-def _write_jsonl(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, sort_keys=True, default=str) + "\n")
-
-
-def _
+        raise ValueError(f"unparsable --since value: {value

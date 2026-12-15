@@ -1,47 +1,59 @@
 """quality/scoring.py
 
-Near-miss quality scoring for agent tasks.
+Composite quality scoring for agent tasks.
 
-The raw success flag is binary: a task that needed four retries and two tool
-errors still reads `status=success`, so the failure counter stays at 0 while the
-run was anything but clean. This module runs after every task and derives a
-0-100 near-miss score from four weighted signals, appends every score to
-`metrics/quality.jsonl`, and queues anything below the soft-failure threshold
-to `metrics/soft_failures.jsonl` for analysis.
+The raw success flag is binary: a task that needed four retries, thirty
+tool calls and a user correction still reads `status=success`, so the
+failure counter stays at 0 while the run was anything but clean. This
+module replaces that flag with a 0-100 composite quality score derived
+from six per-task signals, appends every score to
+`metrics/quality_log.jsonl`, feeds the `QualityTrend` dashboard widget and
+evaluates the near-miss alert rule after every task.
 
 Signals
 -------
-a. retry   -- retry count plus tool-error count, scored even when the task
-              ultimately succeeded; 0 retries/errors scores 1.0, the signal
-              decays toward 0 across RETRY_BUDGET events.
-b. steps   -- steps taken versus the median step count for that prompt
-              signature; inside [0.5x, 2x] of the median scores 1.0, outside
-              the band the score decays toward 0.
-c. output  -- output length deviation from the signature median length plus
-              schema conformance; length inside [0.2x, 5x] scores 1.0 and a
-              schema mismatch costs its half of the signal outright.
-d. latency -- empirical percentile of the run's latency inside the signature
-              baseline; at or under LATENCY_OK percentile scores 1.0, above it
-              the score decays to 0 at the 100th percentile.
+a. latency     -- run latency against the p95 baseline for the task type;
+                  at or under the baseline scores 1.0 and decays to 0 at
+                  2.5x the baseline.
+b. retry       -- retry_count; 0 retries scores 1.0 and decays to 0 at
+                  RETRY_BUDGET retries.
+c. tool_calls  -- tool_call_count against the per-type tool budget; inside
+                  the budget scores 1.0 and decays to 0 at 2x the budget.
+d. token_cost  -- token_cost against the per-type token budget; inside the
+                  budget scores 1.0 and decays to 0 at 2x the budget.
+e. verification-- verification_passed; a failed verification costs its whole
+                  weight outright.
+f. correction  -- user_correction_detected; a detected correction costs its
+                  whole weight outright.
 
 Aggregation
 -----------
-`quality = 100 * (0.30 * retry + 0.25 * steps + 0.25 * output + 0.20 * latency)`
+`quality = 100 * (0.30 * latency + 0.20 * retry + 0.10 * tool_calls
+                  + 0.10 * token_cost + 0.20 * verification + 0.10 * correction)`
 
-Retries carry the largest weight because they are the only signal that sees a
-near miss directly; steps, output and latency only localise it.
+Latency and retry carry the largest weight because they are the two signals
+the alert rule watches; verification is next because a failed check is a
+real defect, and tool calls, token cost and corrections only size the waste.
 
-Soft failures
--------------
-Any score below SOFT_FAIL_BELOW (70) is appended to the soft-failure queue with
-its weakest signals named, so runs that were rescued by retries still reach
-analysis even though the failure counter reads 0.
+Persistence
+-----------
+Every scored run is appended to `metrics/quality_log.jsonl` as one JSON
+object carrying the raw signals, the per-signal scores, the composite score
+and the task type, so the log is the single source for the widget and the
+alert rule.
 
-Reporting
+Dashboard
 ---------
-`quality_report(window, below)` returns count, mean, min, max, p10/p50/p90, the
-band counts and the sub-threshold tail for a trailing window, and the same data
-is exposed by `system quality --last 7d --below 70`.
+`QualityTrend` renders a 7-day rolling sparkline per task type from that log
+(`system quality --widget`), one line per task type, plus the trailing mean
+and the current alert state.
+
+Alert rule
+----------
+`check_alerts` compares the trailing 7-day window against the 7 days before
+it and warns when p95 latency rises by more than 25% or when the mean
+retry_count rises by more than 0.5, even while the success rate stays at
+100%.
 """
 
 from __future__ import annotations
@@ -58,4 +70,92 @@ from typing import Any, Iterable, Sequence
 
 # --- configuration ---------------------------------------------------------
 
-QUALITY_PATH = Path(os.environ.get
+QUALITY_LOG_PATH = Path(
+    os.environ.get("QUALITY_LOG", "metrics/quality_log.jsonl")
+)
+
+# Per-task-type budgets used by the tool-call and token-cost signals.
+TOOL_BUDGET: dict[str, int] = {
+    "default": 12,
+    "research": 24,
+    "coding": 30,
+    "chat": 4,
+}
+
+TOKEN_BUDGET: dict[str, int] = {
+    "default": 40_000,
+    "research": 120_000,
+    "coding": 90_000,
+    "chat": 8_000,
+}
+
+# Latency signal: 1.0 at or under the p95 baseline, 0.0 at 2.5x the baseline.
+LATENCY_DECAY = 2.5
+
+RETRY_BUDGET = 3
+BUDGET_DECAY = 2.0
+
+WEIGHTS: dict[str, float] = {
+    "latency": 0.30,
+    "retry": 0.20,
+    "tool_calls": 0.10,
+    "token_cost": 0.10,
+    "verification": 0.20,
+    "correction": 0.10,
+}
+
+# Alert rule thresholds.
+LATENCY_RISE = 0.25
+RETRY_RISE = 0.5
+
+WIDGET_WINDOW = timedelta(days=7)
+SPARKLINE = "▁▂▃▄▅▆▇█"
+
+
+# --- records ---------------------------------------------------------------
+
+
+@dataclass
+class TaskRun:
+    """Raw per-task observations feeding the composite score."""
+
+    task_id: str
+    task_type: str
+    status: str
+    latency_ms: float
+    retry_count: int
+    tool_call_count: int
+    token_cost: int
+    verification_passed: bool
+    user_correction_detected: bool
+    started_at: datetime = field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
+
+
+@dataclass
+class QualityScore:
+    """Composite score plus the per-signal breakdown behind it."""
+
+    task_id: str
+    task_type: str
+    status: str
+    quality: float
+    signals: dict[str, float]
+    weights: dict[str, float]
+    latency_ms: float
+    retry_count: int
+    tool_call_count: int
+    token_cost: int
+    verification_passed: bool
+    user_correction_detected: bool
+    p95_baseline_ms: float
+    scored_at: datetime = field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
+
+
+# --- signal functions -------------------------------------------------------
+
+
+def _decay(value: float, budget: float, decay: float) -> float
