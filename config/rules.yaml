@@ -109,6 +109,54 @@ outcome_schema:
       log_to: null
 
 # -----------------------------------------------------------------------------
+# SUCCESS DEFINITION
+# Makes the 100% figure auditable rather than assumed. A task is counted as
+# successful only when all three conditions below hold; any unmet condition
+# downgrades the outcome or leaves it unverified.
+# -----------------------------------------------------------------------------
+success_definition:
+  requires_all_of:
+    - executor_returned_without_exception   # (1) no raised/propagated error
+    - output_passed_task_class_validator    # (2) validator for the task_class
+    - no_manual_retry_or_human_escalation   # (3) zero human intervention
+  evaluator: task_class_validator
+  on_any_condition_unmet: not_success
+  audit:
+    emit_per_task: true                 # each task records which conditions held
+    fields:
+      - executor_returned_without_exception
+      - validator_id
+      - validator_result
+      - manual_retry
+      - human_escalation
+
+  rules:
+    # A task_class with no registered validator cannot be verified, so it is
+    # never stamped 'success' by default.
+    flag_ambiguous_success:
+      applies_when: task_class has no registered validator
+      mark: unverified                  # instead of 'success'
+      log_to: quality_review
+      include_in_daily_summary:
+        field: unverified_count
+        type: integer
+        default: 0
+      counts_toward_success_rate: false
+
+    # A zero-failure week at volume is evidence of instrumentation gaps, not
+    # of perfection.
+    no_failure_is_suspicious:
+      applies_when: >
+        failed_tasks == 0 for 7 consecutive days AND total_tasks > 100
+      action: emit_warning
+      warning: >
+        failure detector may be under-instrumented: 0 failures across 7 days
+        at > 100 tasks.
+      prompt: manual_review
+      review_scope: last 20 traces
+      log_to: quality_review
+
+# -----------------------------------------------------------------------------
 # RETRIEVAL-FIRST EXECUTION
 # Before any task runs, the knowledge base is consulted by task_signature so
 # that prior strategy notes are available to the planner. Tasks that exhaust
@@ -193,41 +241,3 @@ kb_rules:
       path: knowledge/archive.jsonl
       append: true
       preserve_fields:
-        - entry_id
-        - trigger_signature
-        - summary
-        - strategy_notes
-        - hit_count
-        - last_hit_at
-        - demoted_at
-    on_archive: remove_from_active_index
-
-# -----------------------------------------------------------------------------
-# ROUTING
-# Per-task-type success thresholds and retry budgets. A task is counted as a
-# success only if it completes within `expected_duration_ms` and passes the
-# verifier for its type.
-# -----------------------------------------------------------------------------
-routing:
-  default:
-    # SLO rule set: replaces the single `success_threshold` rule. A task is
-    # evaluated against all three dimensions below; any breach is a soft
-    # failure rather than a hard one.
-    slo:
-      latency_slo_ms:
-        p95: 30000
-      cost_slo_tokens_per_task: 8000
-      quality_slo_min: 3.5
-    violation_action: log_and_flag   # soft failure -> same failure feed as
-                                     # hard failures (task_outcomes stream),
-                                     # so the 'Recent Failures' panel shows
-                                     # real degradation instead of staying empty
-    max_retries: 2
-  by_task_type:
-    code_edit:
-      success_threshold: 0.85
-      max_retries: 3
-    code_review:
-      success_threshold: 0.75
-      max_retries: 1
-    test_generation:

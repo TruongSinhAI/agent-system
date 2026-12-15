@@ -125,3 +125,30 @@ daily-rollup structures so no panel re-reads the raw per-task stream:
    without being averaged away by the fast ones;
 3. token or cost per task per type -- ``tokens_in`` / ``tokens_out`` or
    ``estimated_cost_usd`` normalised per task and grouped by ``task_type``,
+
+## Saturation-aware metrics layer
+
+Success rate is pinned at 100.0% across every task class, so it carries no
+discriminating information and is not used as a signal.  The saturation-
+aware layer records, per task: ``latency_ms``, ``token_cost`` (the
+``estimated_cost_usd`` value for that task, renamed into the saturation
+schema), ``retry_count``, ``tool_call_count``, and a ``near_miss`` boolean.
+
+``near_miss`` is true when any of the following holds for the task:
+
+- it succeeded but required ``>= 1`` retry,
+- its ``latency_ms`` exceeded the p95 latency for its ``task_class``, or
+- its returned result needed post-hoc normalization before it could be
+  accepted.
+
+Four aggregates are exposed, all per ``task_class``::
+
+    {
+      "task_class": "refactor",
+      "latency_ms": { "p50": 940, "p95": 4180, "p99": 9020 },
+      "cost_per_task_usd": 0.0423,
+      "retry_rate": 0.071,
+      "near_miss_rate": 0.048
+    }
+
+``retry_rate`` is the share

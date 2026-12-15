@@ -1,4 +1,3 @@
-```python
 """`kb` -- knowledge-base command group for the agent CLI.
 
 Storage is a single JSON document (default: ``$KB_STORE`` or
@@ -7,12 +6,23 @@ inspectable and cheap to back up.
 
 The module is intentionally usable in two ways:
 
-1. As a CLI command group::
+1. As a CLI command group with four verbs::
 
-       kb add refactor --pattern "extract helper before touching {target}" --tags refactor,safety
-       kb search "how do I refactor a module" --task-type refactor --limit 3
+       kb search "how do I refactor a module" --task-type refactor --limit 5
+       kb add --signature "refactor/extract-helper" --params '{"inline":true}' \
+             --note "extract helper before touching {target}" --tags refactor,safety
+       kb prune --stale-days 30
        kb stats
        kb export --format md --out KB.md
+
+   * ``kb search`` ranks entries by signature/embedding similarity and prints
+     confidence and sample_count alongside the score.
+   * ``kb add`` writes a manual entry with ``confidence=1.0`` and ``source=manual``.
+   * ``kb prune`` archives entries with no hits for ``--stale-days`` days into
+     ``knowledge/archive.jsonl`` (next to the store) and drops them from the store.
+   * ``kb stats`` prints the entry count, the top-10 most-retrieved signatures,
+     the hit-rate (``tasks_that_retrieved_a_hit / total_tasks``) and the average
+     confidence.
 
 2. As a library, so the planner can pull context before generating a plan::
 
@@ -22,6 +32,10 @@ The module is intentionally usable in two ways:
            print(hit.pattern, hit.score)
 
        context = kb_search("migrate the database schema").as_prompt_context()
+
+The task planner is wired to ``kb search``: ``planner_prompt()`` prepends the
+retrieved entry's ``winning_params`` to the prompt as a *proven configuration*
+block, and records the task so the hit-rate in ``kb stats`` stays meaningful.
 
 Register the group from the main entrypoint::
 
@@ -37,33 +51,3 @@ import math
 import os
 import re
 import sys
-import unicodedata
-from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass, field, fields
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
-from uuid import uuid4
-
-__all__ = [
-    "Entry",
-    "SearchHit",
-    "SearchResults",
-    "KnowledgeBase",
-    "kb_search",
-    "kb_add",
-    "kb_stats",
-    "kb_export",
-    "build_kb_parser",
-    "register_kb",
-    "main",
-]
-
-SCHEMA_VERSION = 1
-
-DEFAULT_STORE = Path(
-    os.environ.get("KB_STORE") or (Path.home() / ".local" / "share" / "agent-kb" / "entries.json")
-)
-DEFAULT_STALE_DAYS = int(os.environ.get("KB_STALE_DAYS", "90"))
-DEFAULT_LIMIT = 5
-MAX_LIMIT = 200
