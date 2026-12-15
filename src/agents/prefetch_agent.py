@@ -13,12 +13,21 @@ On each incoming task the agent:
    fallback when tiktoken is unavailable).
 5. Sets a ``prefetch_hit`` flag on the trace when the planner's actual tool
    sequence matches one of the injected recipes exactly.
+
+In addition, :class:`PrecedentAgent` is a lightweight prefetch/resolution pass
+that runs *before* task execution. It looks the task's input signature up in
+``knowledge/base.jsonl``; when a record is found with ``seen_count >= 3`` the
+stored ``winning_approach`` is injected into the prompt as a precedent block
+and exploratory steps are skipped. A ``precedent_hit`` flag is logged on every
+task so the hit rate can be measured.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
@@ -28,6 +37,10 @@ MAX_INJECTED_TOKENS = 800
 TOP_K = 3
 EMBEDDING_WEIGHT = 0.6
 JACCARD_WEIGHT = 0.4
+
+DEFAULT_KB_PATH = os.path.join("knowledge", "base.jsonl")
+PRECEDENT_MIN_SEEN = 3
+MAX_PRECEDENT_TOKENS = 400
 
 
 # --------------------------------------------------------------------------- #
@@ -127,134 +140,33 @@ class PrefetchResult:
         return not self.block.strip()
 
 
-# --------------------------------------------------------------------------- #
-# Agent
-# --------------------------------------------------------------------------- #
+@dataclass
+class Precedent:
+    """A resolved task signature stored in ``knowledge/base.jsonl``."""
+
+    signature: str
+    winning_approach: List[str]
+    seen_count: int
+    params_schema: Dict[str, Any] = field(default_factory=dict)
+    notes: str = ""
+
+    def render(self) -> str:
+        seq = " -> ".join(self.winning_approach)
+        lines = [
+            f"## Precedent (signature {self.signature[:8]}, seen {self.seen_count}×)",
+            f"winning_approach: {seq}",
+            "skip_exploratory: true",
+        ]
+        if self.params_schema:
+            lines.append(f"params_schema: {_stable_json(self.params_schema)}")
+        if self.notes:
+            lines.append(f"notes: {self.notes}")
+        return "\n".join(lines)
 
 
-class PrefetchAgent:
-    """Injects top-3 KB neighbours as a proven-recipe block in the planner prompt."""
-
-    def __init__(
-        self,
-        kb: KB,
-        embedder: Embedder,
-        max_tokens: int = MAX_INJECTED_TOKENS,
-        top_k: int = TOP_K,
-        embedding_weight: float = EMBEDDING_WEIGHT,
-        jaccard_weight: float = JACCARD_WEIGHT,
-    ) -> None:
-        self.kb = kb
-        self.embedder = embedder
-        self.max_tokens = max_tokens
-        self.top_k = top_k
-        self.embedding_weight = embedding_weight
-        self.jaccard_weight = jaccard_weight
-
-    # -- retrieval --------------------------------------------------------- #
-
-    def retrieve(self, task: str) -> List[Recipe]:
-        query_vec = list(self.embedder.embed(task))
-        candidates = self.kb.search(task, limit=max(self.top_k * 5, 20))
-
-        scored: List[Recipe] = []
-        for rec in candidates:
-            seq = list(rec.get("tool_sequence") or [])
-            emb = list(rec.get("embedding") or [])
-            emb_sim = _cosine(query_vec, emb)
-            jac = _jaccard(seq, _infer_sequence_from_task(task))
-            score = self.embedding_weight * emb_sim + self.jaccard_weight * jac
-            scored.append(
-                Recipe(
-                    task_hash=str(rec.get("task_hash") or _hash(task)),
-                    params_schema=dict(rec.get("params_schema") or {}),
-                    tool_sequence=seq,
-                    score=score,
-                )
-            )
-
-        scored.sort(key=lambda r: r.score, reverse=True)
-        return scored[: self.top_k]
-
-    # -- prompt injection -------------------------------------------------- #
-
-    def build_block(self, recipes: Sequence[Recipe]) -> PrefetchResult:
-        if not recipes:
-            return PrefetchResult(block="")
-
-        header = "## Proven recipe (from KB, top-%d nearest)\n" % len(recipes)
-        body = "\n".join(r.render() for r in recipes)
-        full = header + body + "\n"
-
-        tokens = _count_tokens(full)
-        truncated = tokens > self.max_tokens
-        if truncated:
-            full = _truncate_to_tokens(full, self.max_tokens)
-            tokens = _count_tokens(full)
-
-        return PrefetchResult(block=full, recipes=list(recipes), tokens=tokens, truncated=truncated)
-
-    # -- hit detection ----------------------------------------------------- #
-
-    @staticmethod
-    def is_hit(actual: Sequence[str], recipes: Sequence[Recipe]) -> bool:
-        actual_seq = [str(t) for t in actual]
-        return any(list(r.tool_sequence) == actual_seq for r in recipes)
-
-    # -- entry point ------------------------------------------------------- #
-
-    def run(self, planner: Planner, task: str, base_system_prompt: str = "") -> Dict[str, Any]:
-        recipes = self.retrieve(task)
-        result = self.build_block(recipes)
-
-        system_prompt = base_system_prompt
-        if not result.empty:
-            system_prompt = (base_system_prompt.rstrip() + "\n\n" if base_system_prompt else "") + result.block
-
-        actual = list(planner.plan(system_prompt, task))
-        hit = self.is_hit(actual, result.recipes)
-
-        logger.info(
-            "prefetch prefetch_hit=%s recipes=%d tokens=%d truncated=%s",
-            hit,
-            len(result.recipes),
-            result.tokens,
-            result.truncated,
-        )
-
-        return {
-            "system_prompt": system_prompt,
-            "tool_sequence": actual,
-            "prefetch_hit": hit,
-            "recipes": [r.task_hash for r in result.recipes],
-            "injected_tokens": result.tokens,
-            "truncated": result.truncated,
-        }
-
-
-# --------------------------------------------------------------------------- #
-# Utilities
-# --------------------------------------------------------------------------- #
-
-
-def _hash(text: str) -> str:
-    return hashlib.sha1(text.encode("utf-8")).hexdigest()
-
-
-def _stable_json(obj: Any) -> str:
-    import json
-
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
-
-
-def _infer_sequence_from_task(task: str) -> List[str]:
-    """Cheap heuristic used only for the Jaccard term when the query has no tools."""
-    lowered = task.lower()
-    seq: List[str] = []
-    if "search" in lowered:
-        seq.append("search")
-    if "read" in lowered or "fetch" in lowered:
-        seq.append("read")
-    if "write" in lowered or "edit" in lowered:
-        seq.append("write")
-    if "run" in lowered or "exec"
+@dataclass
+class PrecedentResult:
+    block: str
+    precedent: Optional[Precedent] = None
+    hit: bool = False
+    skip_ex

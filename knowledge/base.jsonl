@@ -4,7 +4,8 @@ Append-only JSONL store of reusable task insights. One record per line.
 
 The store used to be empty (0 entries) while tasks completed successfully — 100% of the system's learning signal
 was being discarded. It is now bootstrapped with a versioned JSONL store: a nightly auto-ingest job appends one structured record per completed
-task, a success-trace harvester appends one record per successful task completion, and the base is seeded by
+task, a success-trace harvester appends one record per successful task completion, a per-task distillation step appends one compact entry per completed
+task, and the base is seeded by
 backfilling the last 7 days of run logs (1005 tasks), so it starts with 1005 records instead of 0 — which the
 dedupe/rollup step then collapses into ~20-50 distinct pattern entries. The health report
 now carries a `kb_stats` block so `Total entries: 0` can no longer occur silently.
@@ -15,9 +16,16 @@ The empty base is now bootstrapped by an auto-capture pipeline: after every succ
 `tool_sequence` appearing >= 3 times) into distilled `playbook` entries, and the first 20 entries are seeded from
 today's 1041 successful tasks so the base is non-empty from day one.
 
+The empty base is now bootstrapped by an auto-ingestion pipeline: after each successful task a distillation step extracts
+`(task_type, inputs_signature, winning_approach, output_hash)` and writes a compact entry to `knowledge/base.jsonl`,
+deduped on `task_type` + normalized input signature so there is at most 1 entry per unique signature carrying a
+`seen_count` counter, and seeded with the 20 most frequent task types observed today (1068 tasks) so retrieval is
+useful on day one.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
+- Distill module: `src/knowledge/distill.py` — exposes `distill(task_result) -> KnowledgeEntry`, extracting `(task_type, inputs_signature, winning_approach, output_hash)` from a completed task and writing the compact entry to `knowledge/base.jsonl`
 - Auto-ingest job: nightly, writes exactly one record per completed task to `knowledge/base.jsonl` using the schema
   below; `outcome` is `"success"` for completed tasks
 - Success-trace harvester: after every task completes, appends one structured record to `knowledge/base.jsonl`
@@ -29,9 +37,13 @@ today's 1041 successful tasks so the base is non-empty from day one.
   `knowledge/base.jsonl` (see below)
 - Auto-capture record: after every successful task, appends one structured record
   `{task_id, intent, tool_sequence, params_hash, duration_ms, tokens, outcome_signature}` to `knowledge/base.jsonl`
+- Distillation step: after each successful task, `distill(task_result)` writes a compact
+  `{task_type, inputs_signature, winning_approach, output_hash, seen_count}` entry to `knowledge/base.jsonl` (see below)
 - Nightly dedupe/cluster: promotes recurring patterns — same `intent` + same `tool_sequence` appearing >= 3 times —
   into distilled `playbook` entries `{pattern_id, trigger, recommended_recipe, confidence, hit_count}`
 - Seed: the first 20 entries are seeded from today's 1041 successful tasks so the base is non-empty from day one
+- Seed: the 20 most frequent task types observed today (1068 tasks) are seeded into `knowledge/base.jsonl` so retrieval
+  is useful on day one
 - Dedupe/rollup: collapses entries sharing the same `task_type` + `input_signature` into a single entry carrying
   `occurrence_count` and `median_duration`, so the file stays O(distinct patterns) instead of O(tasks)
 - Backfill: the last 7 days of logs are replayed through the writer + rollup to create the initial ~20-50 pattern
@@ -80,12 +92,4 @@ After every successful task, one structured record is appended to `knowledge/bas
 - `tokens` — total tokens consumed
 - `outcome_signature` — hash of the outcome plus any errors, so failures never match a success pattern
 
-A nightly dedupe/cluster step then promotes recurring patterns — the same `intent` combined with the same
-`tool_sequence` appearing >= 3 times — into distilled `playbook` entries:
-
-```json
-{"pattern_id": "<uuid>", "trigger": "<intent + tool_sequence condition>", "recommended_recipe": "<distilled steps>", "confidence": 0.0, "hit_count": 0}
-```
-
-- `pattern_id` — stable identifier for the distilled playbook entry
-- `trigger` — the condition (intent + tool sequence) that selects this playbook
+A nightly dedupe/cluster step then promotes recurring patterns — the same `intent
