@@ -3,13 +3,14 @@ use crate::llm::client::LlmClient;
 use crate::core::task_store::TaskStore;
 use crate::core::knowledge_builder::KnowledgeBuilder;
 use crate::autonomous::research_loop::ResearchLoop;
-use crate::core::enhancement_agent::EnhancementAgent;
+use crate::core::real_enhancement_agent::RealEnhancementAgent;
 use crate::core::orchestrator::AgentOrchestrator;
 
 pub struct ContinuousDaemon {
     llm_client: LlmClient,
     research_loop: ResearchLoop,
-    enhancement_agent: EnhancementAgent,
+    enhancement_agent: RealEnhancementAgent,
+    knowledge_builder: KnowledgeBuilder,
 }
 
 impl ContinuousDaemon {
@@ -17,7 +18,8 @@ impl ContinuousDaemon {
         Ok(Self {
             llm_client: llm_client.clone(),
             research_loop: ResearchLoop::new(llm_client.clone())?,
-            enhancement_agent: EnhancementAgent::new(".")?,
+            enhancement_agent: RealEnhancementAgent::new(".", llm_client.clone())?,
+            knowledge_builder: KnowledgeBuilder::new("logs/knowledge")?,
         })
     }
 
@@ -36,11 +38,15 @@ impl ContinuousDaemon {
                 Err(e) => eprintln!("Research failed: {}", e),
             }
             
-            // Phase 2: Enhance (apply learnings)
+            // Phase 2: Enhancement (apply learnings)
             println!("Phase 2: Enhancement");
-            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-            match self.enhancement_agent.run_daily_enhancement(&today) {
-                Ok(summary) => println!("Enhancement completed:\n{}", summary),
+            match self.enhancement_agent.run_real_enhancement() {
+                Ok(proposals) => {
+                    println!("Enhancement completed: {} improvements applied", proposals.len());
+                    for p in &proposals {
+                        println!("  - {}: {}", p.improvement_type, p.target_file);
+                    }
+                }
                 Err(e) => eprintln!("Enhancement failed: {}", e),
             }
             
@@ -51,7 +57,7 @@ impl ContinuousDaemon {
                 Err(e) => eprintln!("Task processing failed: {}", e),
             }
             
-            println!("Cycle {} complete. Waiting 10 minutes...\n", cycle);
+            println!("Cycle {} complete. Waiting 1 minute...\n", cycle);
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
     }
