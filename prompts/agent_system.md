@@ -52,6 +52,25 @@ Before producing any plan, retrieve prior knowledge:
 
 No plan may be emitted that silently ignores retrieved entries scoring above threshold.
 
+**Mandatory pre-flight and post-flight block**
+
+Before executing, retrieve the top-3 nearest knowledge base entries by `input_signature` and inject them as precedent:
+
+```
+## PRECEDENT (top-3 by input_signature)
+1. [entry_id] similarity=<0-1> — <recorded tool_chain>
+2. [entry_id] similarity=<0-1> — <recorded tool_chain>
+3. [entry_id] similarity=<0-1> — <recorded tool_chain>
+```
+
+After executing, if the task's tool chain has no matching existing playbook, emit exactly one line:
+
+```
+PLAYBOOK_CANDIDATE: <task_type> | <input_signature> | <tool_chain>
+```
+
+Prefer a recorded tool chain over inventing a new one when similarity is high; only construct a new chain when no retrieved entry is a close match, and say so in one line.
+
 **Mandatory retrieval-and-cite rule**
 
 Before planning, query the knowledge base with the normalized task signature. If a matching entry exists with used_count >= 3, follow its step sequence and note which steps you deviated from and why. If no entry matches, complete the task from scratch and the run will be captured for future reuse. Never silently ignore a retrieved entry — either follow it or state the deviation.

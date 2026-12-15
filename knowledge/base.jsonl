@@ -28,6 +28,12 @@ a nightly compaction job (`scripts/kb_compact.py`) clusters records by intent si
 `playbook` entries with success counts — e.g. `{'pattern': 'bulk-export-1000+', 'avg_ms': 412, 'hits': 87, 'recommended_params': {...}}` —
 and the first run is bootstrapped from today's 1077 tasks rather than waiting for future volume.
 
+The empty base is now bootstrapped by an auto-capture pipeline: after every completed task a structured record
+`{task_id, timestamp, task_type, input_signature, tool_sequence, duration_ms, outcome, notes}` is appended to
+`knowledge/base.jsonl`, a `KnowledgeStore.append()` method in `core/knowledge_store.py` dedupes on the
+`input_signature` hash and caps the store at 50k entries with LRU eviction, and the first 20 entries are seeded from
+today's 1089 tasks by replaying the task log.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
@@ -48,3 +54,8 @@ and the first run is bootstrapped from today's 1077 tasks rather than waiting fo
 - Ingestion pipeline: after each task completion, writes one structured record
   `{task_id, intent, tools_used, params_hash, duration_ms, outcome, reusable_pattern}` to `knowledge/base.jsonl` (see below)
 - Compaction job: `scripts/kb_compact.py`, nightly, clusters records
+- Auto-capture pipeline: after every completed task, appends one structured record
+  `{task_id, timestamp, task_type, input_signature, tool_sequence, duration_ms, outcome, notes}` to `knowledge/base.jsonl`
+- Store writer: `KnowledgeStore.append()` in `core/knowledge_store.py` — dedupes on the `input_signature` hash and caps
+  the store at 50k entries with LRU eviction
+- Seed run: first 20 entries seeded from today's 1089 tasks by replaying the task log
