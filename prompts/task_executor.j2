@@ -1,4 +1,3 @@
-```
 Conditional retrieval of prior successful cases.
 
 This module implements the retrieval gate that decides whether a
@@ -31,6 +30,22 @@ instruction:
     task requirements; if you deviate from a KB procedure, state why in
     your final output under a `KB_DEVIATION` line.
 
+Conditional knowledge block
+---------------------------
+Immediately before the task instructions, a conditional knowledge block is
+inserted so the model sees either the distilled prior solutions or an
+explicit knowledge-gap notice::
+
+    {% if kb_entries %}## Relevant prior solutions
+    {% for e in kb_entries %}- [{{ e.confidence }}] {{ e.title }}: {{ e.procedure | join(' -> ') }}
+    {% endfor %}{% else %}## Knowledge gap
+    No prior entry matches this task. On completion, emit a `kb_candidate` block summarizing the approach so it can be distilled.
+    {% endif %}
+
+``kb_entries`` is capped at the **top-3** entries by ``confidence`` to bound
+token cost, and it is passed in from the retrieval call to
+``src/knowledge/retriever.py``.
+
 ``{{ learning.disabled }}`` is a fail-open switch: when it is truthy, or
 when the knowledge store is missing or raises, the ``retrieved_context``
 block renders as an **empty string** so that a retrieval failure never
@@ -47,4 +62,4 @@ Example
 False
 >>> print(result.block)
 <prior_successful_cases>
-  <case rank="1" plan_id="p1" similarity="
+  <case rank="1" plan_id="p1" similarity="<|im_end|>

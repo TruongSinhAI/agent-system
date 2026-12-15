@@ -141,3 +141,15 @@ schema drift -- is a new entry.
     # entry.token_cost, entry.retry_count, entry.what_worked, entry.occurrences
 
     # registered in the task lifecycle as a non-blocking post
+
+Nightly distillation job (``src.knowledge.extractor``)
+------------------------------------------------------
+
+Per-task writes are cheap but unrefined: they record one task at a time.  The
+nightly distillation job is the batch counterpart.  It reads the last 24h of
+**successful** task traces, clusters them, and emits structured KB entries
+that are ready to be injected into prompts without further post-processing.
+
+Clustering is by ``(task_type, tool_sequence)`` with a **similarity threshold
+of 0.8** on the tool sequence; only clusters with **n >= 3** members are
+kept, so
