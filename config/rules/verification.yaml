@@ -176,3 +176,57 @@ record_near_misses:
     counts_toward: failure_rate
     reported_as: near_miss
 ```
+
+## 6. Post-Task Verification Sweep
+
+A final sweep runs after every task completes, regardless of exit code, so that failed and cancelled tasks are verified on the same footing as successful ones. Three checks apply: `output_nonempty` rejects tasks whose declared output artifact is missing or zero bytes; `schema_valid` validates JSON-producing tasks against the schema declared for their task type; and `no_silent_fallback` flags tasks where a tool call returned an error but the task still reported success. The sweep runs in `mode: warn` for the first 14 days so the flag volume can be observed before it is allowed to change status, after which it flips to `mode: enforce`. Every flagged task is emitted to `logs/verification_flags.jsonl`.
+
+```yaml
+post_task_verification:
+  version: 1
+  trigger: after_every_task
+  applies_to: all_task_types
+  runs_regardless_of_exit_code: true
+  position: after_postcondition_assertion
+  mode: warn
+  mode_schedule:
+    warn_until: day_14
+    then: enforce
+  checks:
+    - id: output_nonempty
+      description: >
+        Reject tasks whose declared output artifact is missing or zero
+        bytes.
+      condition: declared_artifact_missing_or_zero_bytes
+    - id: schema_valid
+      description: >
+        Validate JSON-producing tasks against the schema declared for
+        their task type.
+      condition: json_producing_task_and_schema_mismatch
+      applies_when: task_produces_json
+    - id: no_silent_fallback
+      description: >
+        Flag tasks where a tool call returned an error but the task still
+        reported success.
+      condition: tool_returned_error_and_status_is_success
+  on_flag:
+    warn_mode:
+      status_change: none
+      emits_flag: true
+    enforce_mode:
+      status_change: unverified
+      not: success
+      preserves_output: true
+  emit:
+    path: logs/verification_flags.jsonl
+    format: jsonl
+    append: true
+    record_fields:
+      - task_id
+      - task_type
+      - exit_code
+      - reported_status
+      - failed_checks
+      - mode
+      - timestamp
+```

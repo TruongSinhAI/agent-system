@@ -46,6 +46,18 @@ explicit knowledge-gap notice::
 token cost, and it is passed in from the retrieval call to
 ``src/knowledge/retriever.py``.
 
+Retrieval block before the task instructions
+--------------------------------------------
+A second retrieval block is inserted immediately before the task
+instructions, populated by a **top-5** semantic search over
+``knowledge/entries/``::
+
+    {% if kb_entries %}Relevant prior context: {% for e in kb_entries %}- {{ e.summary }} (used {{ e.occurrence_count }}x){% endfor %}{% endif %}
+
+The injected block is capped at **800 tokens** so it cannot crowd out the
+task itself; entries are dropped from the tail of the ranking until the
+rendered block fits within that budget.
+
 ``{{ learning.disabled }}`` is a fail-open switch: when it is truthy, or
 when the knowledge store is missing or raises, the ``retrieved_context``
 block renders as an **empty string** so that a retrieval failure never
@@ -68,6 +80,11 @@ signals rather than relying on an external judge::
     parameter, set near_miss=true and state why. If no knowledge entry
     covered this task, set uncovered_gap to a one-line description of the
     missing procedure.
+
+The footer is then closed with a self-critique line::
+
+    Before reporting success, state in one line what would have to be true
+    for this result to be wrong, and confirm it holds.
 
 Field semantics
 ---------------
@@ -99,4 +116,4 @@ Example
 False
 >>> print(result.block)
 <prior_successful_cases>
-  <case rank="1" plan_id="p1" similarity="<|im_end|>
+  <case rank="1" plan_id="p1" similarity=
