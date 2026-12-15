@@ -163,31 +163,83 @@ regression_watch:
     escalate_to: oncall
 
 # -----------------------------------------------------------------------------
-# BACKFILL
-# Historical entries are stamped `task_type: unclassified` so that the
-# transition from unclassified to classified traffic is measurable over time.
+# VERIFICATION
+# Three standing rules that keep the success signal honest: writes must be
+# confirmed, the failure detector must be probed, and KB procedures must be
+# re-validated before reuse. All three rule outcomes are logged to the same
+# metrics stream as task outcomes (see `metrics_stream` below).
 # -----------------------------------------------------------------------------
-backfill:
-  target: historical_tasks
-  default_task_type: unclassified
-  apply_to:
-    - completed
-    - failed
-    - cancelled
-  preserve_original_fields: true
-  record_backfill_metadata:
+verification:
+  metrics_stream:
+    target: task_outcomes                 # same stream, no separate sink
+    tag: verification_rule
+    emit_for:
+      - require_verification
+      - negative_probe
+      - stale_procedure_check
     fields:
-      - backfilled_at
-      - backfill_version
-    value_backfilled_at: migration_date
-    value_backfill_version: v2
-  exclude_from_regression_watch: true
-  exclude_from_routing_baselines: true
-  reporting:
-    show_unclassified_share: true
-    digest_field: unclassified_share_pct
-    goal: drive unclassified share below 5% within 14 days
-  sunset:
-    condition: unclassified_share_pct < 5
-    then: freeze_backfill
-```
+      - rule
+      - task_id
+      - outcome
+      - duration_ms
+      - detail
+
+  require_verification:
+    applies_to:
+      task_tags:
+        - write                           # creates / modifies / deletes external state
+    required_before: marked_verified
+    must_emit_artifact: true
+    accepted_artifacts:
+      - re_read_created_resource
+      - diff_written_file
+      - confirm_api_response
+      - equivalent_state_assertion
+    on_missing_artifact:
+      action: block_verification
+      error_code: E_VERIFICATION_ARTIFACT_MISSING
+      message: >
+        Task is tagged 'write' and cannot be marked verified without a
+        verification artifact (re-read the created resource, diff the written
+        file, or confirm the API response).
+    retry_verification_max_attempts: 3
+
+  negative_probe:
+    description: >
+      Inject canary tasks that are guaranteed to fail and assert the system
+      reports failure. A canary that reports success means the failure
+      detector has regressed.
+    schedule: weekly
+    canary_count: 5
+    canary_types:
+      - nonexistent_file_path
+      - invalid_api_key
+      - malformed_payload
+    expected_outcome: failure
+    assertion: system_reports_failure
+    on_canary_reports_success:
+      alert: detection_regression
+      severity: critical
+      channel: daily_digest
+      include_in_digest:
+        - canary_type
+        - canary_id
+        - reported_outcome
+        - expected_outcome
+      block_dependent_digest: true
+    exclude_canaries_from_trend_baselines: true
+
+  stale_procedure_check:
+    applies_to: kb_procedures
+    staleness_threshold_days: 14
+    check_point: before_apply
+    action:
+      revalidate_preconditions: true
+      on_preconditions_no_longer_hold:
+        mark: contradicted
+        action: block_apply
+        error_code: E_KB_PROCEDURE_CONTRADICTED
+        message: >
+          KB procedure is older than 14 days and its preconditions no longer
+          hold; it has been marked 'contradicted' and must not be applied
+          without human review.

@@ -4,42 +4,69 @@ Independent post-task outcome verification.
 
 Rationale
 ---------
-A 100.0% success rate with 0 failures across 282 daily tasks over 7 days is
+A 100.0% success rate with 0 failures across 444/444 daily tasks over 7 days is
 statistically more likely to indicate a *missing verification layer* than
-genuine perfection. Trusting an executor's exit status alone conflates
-"the process returned 0" with "the task actually did what it promised".
+genuine perfection. The current `success` flag is effectively "no exception
+escaped", which conflates "the process returned 0" with "the task actually did
+what it promised".
 
-This module adds an `OutcomeVerifier` that runs *after* every task and
-independently confirms completion:
+Binary success is replaced by a layered outcome model. Every task record now
+carries three independent fields, all of which are emitted to the metrics log
+and surfaced on `render_dashboard`:
+
+    execution_status    completed | errored | timeout
+                        (what the runtime observed -- unchanged semantics)
+
+    verification_status verified | unverified | contradicted
+                        (what an independent post-task assertion hook concluded)
+
+    quality_score       float, 0.0..1.0
+                        (cheap heuristic quality of the produced output)
+
+`verification_status` is computed by a post-task assertion hook that runs
+*after* the executor has finished and re-derives the verdict from scratch:
 
   1. expected output artifacts / side effects are checked for existence
      (and freshness / non-emptiness),
   2. a task-type-specific assertion is run (file exists and is non-empty,
      HTTP 200 on the target, JSON-schema validation on structured output, ...),
-  3. a three-valued result is emitted: `success` | `unverified` | `failed`.
+  3. a three-valued result is emitted: `verified` | `unverified` | `contradicted`.
 
-`unverified` is a first-class state in `MetricsPipeline` and is surfaced on
-`render_dashboard`, so the *true* success rate becomes measurable:
+`contradicted` means the executor reported `completed` while the assertion hook
+positively found evidence of failure (missing artifact, schema mismatch, HTTP
+non-200, refusal marker). `unverified` means no decisive evidence was available
+-- the assertion was skipped, timed out, or is inapplicable. Neither is folded
+into success.
 
-    naive_success_rate      = success / all
-    verified_success_rate   = success / (success + failed)
-    verification_coverage   = (success + failed) / all
-    unverified_rate         = unverified / all          <-- the blind spot
+Quality heuristics
+------------------
+`quality_score` is produced by cheap checks that do not require re-running the
+task:
 
-A perfect-looking `naive_success_rate == 1.0` with `failed == 0` is explicitly
-flagged on the dashboard as "verification gap" rather than celebrated.
+  - output is non-empty (size floor),
+  - output passes the declared schema / format check,
+  - output contains no refusal or truncation markers -- specifically
+    "I could not", "I'm unable to", "I cannot complete", a dangling partial
+    line, or a sentinel-free tail -- and stays under the size ceiling,
+  - the expected artifact exists on disk (fresh, newer than the task start
+    timestamp) or the declared endpoint returns HTTP 200.
+
+Each check contributes a weight; the weighted agreement becomes `quality_score`.
+A missing or unverifiable artifact drags the score down rather than raising a
+flag, so a task can be `verified` with a low score, or `unverified` with a high
+score -- the two axes are deliberately independent.
 
 Independent success-criteria re-check
 -------------------------------------
 Exit code 0 is NOT sufficient evidence of completion. Every completed task
-carries a declared success criteria block, and `OutcomeVerifier` re-checks
+carries a declared success criteria block, and the assertion hook re-checks
 that block from scratch rather than inheriting the executor's verdict. For
 each completed task it runs three probes:
 
   (a) output schema / shape validation -- the declared output contract is
       re-parsed and checked for the expected keys, types, row/column count,
-      and envelope shape; a structurally wrong payload fails here even if the
-      process exited cleanly;
+      and envelope shape; a structurally wrong payload yields
+      `verification_status = contradicted` even if the process exited cleanly;
   (b) expected-artifact existence check -- the side effect the task promised
       (file, DB row, message on the bus, HTTP 200 on the target, non-zero
       diff) is looked for directly, and must be fresh (newer than the task
@@ -51,58 +78,29 @@ each completed task it runs three probes:
       expected section headers; a scrape must contain the expected record
       fields).
 
-Each probe returns a per-check verdict and a weight; they are combined into
-two fields written back onto *every* task record:
+Each probe returns a per-check verdict and a weight. The probes are combined
+into `verification_status` and `quality_score`, which are written back onto
+*every* task record:
 
-    verified_success: bool   # all required probes passed independently
-    confidence: float        # 0.0..1.0, weighted probe agreement, discounted
-                             # by skipped, timed-out, or inapplicable probes
+    verification_status: str  # verified | unverified | contradicted
+    quality_score: float      # 0.0..1.0, weighted heuristic agreement,
+                              # discounted by skipped, timed-out, or
+                              # inapplicable probes
 
-`confidence` is deliberately not a boolean: a task whose artifact exists but
-whose schema probe timed out is `verified_success: True` with a reduced
-`confidence`, which keeps it out of the "silently broken" bucket without
-letting it inflate the headline number.
+`quality_score` is deliberately not a boolean: a task whose artifact exists but
+whose schema probe timed out is `unverified` with a reduced `quality_score`,
+which keeps it out of the "silently broken" bucket without letting it inflate
+the headline number.
 
-Silent failures
----------------
-The most damaging failure mode is a task that reports success while producing
-nothing usable. `verified_success == False` on a task whose executor reported
-`exit_code == 0` is a *silent failure*, and it is counted separately from
-ordinary failures so it cannot be averaged away:
+Metrics log and dashboard
+-------------------------
+All three fields are emitted on every metrics-log line, alongside the task id,
+duration, and retry count:
 
-    silent_failure          # executor said OK, verifier said otherwise
-    failed_tasks            # executor said OK or not, verifier said otherwise
+    {"task_id": ..., "execution_status": "completed",
+     "verification_status": "unverified", "quality_score": 0.42, ...}
 
-`silent_failure` is a subset of `failed_tasks` and is emitted as its own
-counter on every `MetricsPipeline` snapshot and on `render_dashboard`, next
-to `unverified_rate`. A dashboard showing `failed_tasks == 0` alongside a
-non-zero `unverified_rate` is reported as a verification gap, never as a
-clean run.
+`unverified` is surfaced as its own counter rather than being folded into
+success:
 
-Backfill
---------
-The change is applied retroactively so historical figures are comparable to
-new ones. The last 7 days of the 309 tasks are re-scored through the same
-probes: for each record the declared success criteria are re-loaded, the
-artifacts are re-checked for existence and freshness, and `verified_success`
-and `confidence` are written back. This re-scores the current 100% figure --
-tasks that were counted as successes purely on exit status are reclassified
-as `silent_failure` or `unverified`, and the headline success rate is
-recomputed as `verified_success_rate` over the re-scored window.
-
-Graded outcome scoring
-----------------------
-A binary success flag hides everything that happened *on the way* to the
-result: tools that errored and were retried, steps that were redone, slow
-runs, assertions that were skipped. `OutcomeGrader` replaces the binary flag
-with a five-valued `OutcomeGrade`:
-
-    full_success        verified, clean, on time
-    success_with_retry  verified, but only after a retry/redo event
-    partial_success     verified, but with recovered tool errors, slow
-                        latency, or partially-skipped assertions
-    degraded            no decisive verification evidence, or catastrophic
-                        latency; "it may have worked, we cannot prove it"
-    failure             verification failed, or tool-error ceiling breached
-
-The grade is derived
+    execution
