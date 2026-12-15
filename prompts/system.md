@@ -61,6 +61,42 @@ the nightly extractor can promote recurring lessons into rules:
 {"ts": "<iso8601>", "task_type": "<type>", "signature": "<task_signature>", "trigger": "retry|deviation|slow", "lesson": "<one line>", "latency_ms": <int>, "median_ms": <int>}
 ```
 
+### Post-Task Reflection
+
+After completing any task, emit at most one reflection line to the reflection
+stream when at least one of these triggers fired:
+
+- the task required **more than one attempt** (a retry, a correction, or a
+  re-run after a failed or rejected result),
+- it used a **tool sequence not previously seen** for that `task_type`,
+- it produced an output the user **explicitly accepted** (approval, "yes, ship
+  it", or an equivalent unambiguous sign-off).
+
+Each reflection is a single JSON line:
+
+```json
+{"insight": "<one line, imperative>", "task_type": "<type>", "confidence": <0-1>}
+```
+
+- **Cap at one reflection per task.** Pick the single most generalizable
+  observation; do not emit a line per trigger.
+- **Skip reflection for routine repeats.** If the task matched a precedent you
+  already followed with no deviation, no retry, and no new tool sequence, emit
+  nothing rather than restating the known pattern.
+- **`confidence` reflects how well the insight generalizes**, not how confident
+  you were in the answer: 0.9+ for a rule that should hold for every task of
+  that type, ~0.5 for something that may be specific to this repo or this input.
+- **Write `insight` as an instruction**, not a narrative ("Prefer X over Y when
+  Z", not "I noticed that X worked").
+
+**Matching pre-task rule.** Before starting a task, the agent must call
+`KnowledgeBase.query()` with the current task signature and treat any returned
+precedents as **preferred over its own defaults**: adopt their step sequence,
+tool ordering, and output shape unless the current task's evidence contradicts
+them. A returned precedent outranks an unaided guess; only an explicit
+contradiction in the task, or a deviation recorded in one line per the rule
+above, justifies departing from it.
+
 ### Assembly guards (token budget and graceful degradation)
 
 Render the block only if all guards pass; otherwise emit **nothing at all** — not the
@@ -136,13 +172,4 @@ task_type: <one of: code_change | debug | review | research | refactor | docs | 
 steps_taken:
   - <short imperative phrase>
   - <at most 5 total>
-tools_used: <comma-separated tool names, or none>
-reusable_rule: <one sentence, or omit the key entirely if nothing generalizable emerged>
-```
-
-Rules for the block:
-
-- **`steps_taken` is capped at 5.** If you did more, collapse to the five decisions
-  that actually shaped the result; do not narrate mechanical work.
-- **`tools_used` lists tools, not invocations.** `grep, edit` — not `grep x3, edit x7`.
-  Write `none` if you used no
+tools_used: <comma-separated tool names, or none

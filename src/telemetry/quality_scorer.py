@@ -1,40 +1,34 @@
 """quality/scoring.py
 
-Post-task quality scoring for agent tasks.
+Post-execution quality scoring for agent tasks.
 
 The raw success flag is binary and saturates at 100%, so it carries no signal.
-This module derives a single `QualityScore` in [0, 100] per completed task from
-four weighted signals, appends every score to `.system/quality.jsonl`, and
-exposes `quality_report(days=7)` plus a `sysctl quality` CLI for windowed
-reporting and worst-task triage.
+This module runs alongside it and derives a single quality score in [0, 1] per
+completed task from four checks, appends every score to
+`telemetry/quality.jsonl`, and exposes `score_distribution(task_type)` for
+reporting plus a `sysctl quality` CLI.
 
-Signals
--------
-a. verification -- an independent check/assertion ran and passed (1.0), ran and
-                    failed (0.0), or never ran (partial credit for a self-reported
-                    confidence in [0, 1], else 0.0).
-b. retries      -- count of repeated identical tool calls; 0 repeats = full marks,
-                    decaying as 1 / (1 + repeats).
-c. latency      -- latency against the p50 baseline for that task type; at-or-under
-                    baseline = full marks, over baseline the ratio baseline / latency.
-d. sanity       -- output sanity: empty output, truncated output and error strings
-                    in stdout each cost a fixed share of the signal.
+Checks
+------
+a. output     -- output is non-empty after stripping (1.0) or empty (0.0).
+b. length     -- output length within [0.2x, 5x] of the median length for that
+                 task_type; outside the band the score decays toward 0.
+c. clean      -- no truncation/error markers ('Traceback', 'TODO', '...') in the
+                 output; one marker costs an equal share of the signal.
+d. calls      -- tool-call count within the p95 of the task_type baseline; at or
+                 under p95 scores 1.0, above it the ratio p95 / calls.
 
 Aggregation
 -----------
-`QualityScore = 100 * (W_VERIFICATION * verification
-                     + W_RETRIES * retries
-                     + W_LATENCY * latency
-                     + W_SANITY * sanity)`
+`quality = 0.25 * output + 0.25 * length + 0.25 * clean + 0.25 * calls`
+
+A task can therefore be `status=success` and still `quality=low`: the runner
+keeps the success flag untouched and attaches the quality tier.
 
 Reporting
 ---------
-`quality_report(days=7)` returns the per-task-type mean score and the bottom
-decile of tasks over the trailing window. The daily report pairs the success
-line with a mean-quality line, e.g.::
-
-    Success rate: 100.0%
-    Mean quality: 87
+`score_distribution(task_type)` returns the count, mean, min, max, p10/p50/p90
+and the low/ok/high bucket counts for a task type over the trailing window.
 """
 
 from __future__ import annotations
@@ -51,31 +45,28 @@ from typing import Any, Iterable, Sequence
 
 # --- configuration ---------------------------------------------------------
 
-QUALITY_PATH = Path(os.environ.get("SYSTCTL_QUALITY_LOG", ".system/quality.jsonl"))
+QUALITY_PATH = Path(os.environ.get("SYSTCTL_QUALITY_LOG", "telemetry/quality.jsonl"))
 
-W_VERIFICATION = 0.35
-W_RETRIES = 0.20
-W_LATENCY = 0.25
-W_SANITY = 0.20
+W_OUTPUT = 0.25
+W_LENGTH = 0.25
+W_CLEAN = 0.25
+W_CALLS = 0.25
 
-# Latency at or below the task-type p50 baseline scores full marks; the decay
-# floor keeps a pathological run from scoring exactly zero.
-LATENCY_FLOOR = 0.10
+# Length band, as a multiple of the task-type median output length.
+LENGTH_LOW_RATIO = 0.2
+LENGTH_HIGH_RATIO = 5.0
 
-# Sanity deductions, applied cumulatively against the 1.0 sanity signal.
-SANITY_EMPTY_PENALTY = 0.60
-SANITY_TRUNCATED_PENALTY = 0.35
-SANITY_ERROR_PENALTY = 0.30
-
+# Truncation / error markers scanned for in the output.
 ERROR_MARKERS = (
-    "Traceback (most recent call last)",
-    "Command not found",
-    "Permission denied",
-    "No such file or directory",
-    "Segmentation fault",
+    "Traceback",
+    "TODO",
+    "...",
 )
 
-QUALITY_SCHEMA_VERSION = 2
+QUALITY_LOW = 0.40
+QUALITY_OK = 0.75
+
+QUALITY_SCHEMA_VERSION = 3
 
 
 # --- helpers ----------------------------------------------------------------
@@ -114,68 +105,63 @@ def percentile(values: Sequence[float], q: float) -> float:
     return xs[lo] + (xs[hi] - xs[lo]) * (pos - lo)
 
 
+def median(values: Sequence[float]) -> float:
+    """Median of a sequence; 0.0 when empty."""
+    return percentile(values, 0.5)
+
+
+def p95(values: Sequence[float]) -> float:
+    """p95 of a sequence; 0.0 when empty."""
+    return percentile(values, 0.95)
+
+
+def quality_tier(score: float) -> str:
+    """Map a [0, 1] score onto the low/ok/high tier labels."""
+    if score < QUALITY_LOW:
+        return "low"
+    if score < QUALITY_OK:
+        return "ok"
+    return "high"
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-# --- signals ----------------------------------------------------------------
+# --- checks -----------------------------------------------------------------
 
-def verification_signal(verified: bool | None, confidence: float | None) -> float:
-    """An independent check dominates; otherwise use self-reported confidence."""
-    if verified is True:
+def output_signal(output: str | None) -> float:
+    """Non-empty output scores 1.0; empty or whitespace-only scores 0.0."""
+    return 1.0 if (output or "").strip() else 0.0
+
+
+def length_signal(output: str | None, median_length: float | None) -> float:
+    """Length within [0.2x, 5x] of the task-type median scores full marks."""
+    length = len(output or "")
+    if not median_length or median_length <= 0:
         return 1.0
-    if verified is False:
-        return 0.0
-    if confidence is None:
-        return 0.0
-    return max(0.0, min(1.0, float(confidence)))
-
-
-def retry_signal(repeated_identical_calls: int) -> float:
-    """0 repeated identical tool calls scores full marks; repeats decay the score."""
-    repeats = max(0, int(repeated_identical_calls))
-    return 1.0 / (1.0 + repeats)
-
-
-def latency_signal(latency_s: float | None, p50_baseline_s: float | None) -> float:
-    """At-or-under the task-type p50 baseline scores full marks."""
-    if not latency_s or latency_s <= 0:
-        return LATENCY_FLOOR
-    if not p50_baseline_s or p50_baseline_s <= 0:
-        return LATENCY_FLOOR
-    if latency_s <= p50_baseline_s:
+    low = LENGTH_LOW_RATIO * median_length
+    high = LENGTH_HIGH_RATIO * median_length
+    if low <= length <= high:
         return 1.0
-    return max(LATENCY_FLOOR, p50_baseline_s / latency_s)
+    if length < low:
+        return max(0.0, length / low)
+    return max(0.0, high / length)
 
 
-def sanity_signal(
-    output: str | None,
-    stdout: str | None,
-    truncated: bool = False,
-) -> float:
-    """Deduct for empty output, truncation and error strings in stdout."""
-    score = 1.0
-    if not (output or "").strip() and not (stdout or "").strip():
-        score -= SANITY_EMPTY_PENALTY
-    if truncated:
-        score -= SANITY_TRUNCATED_PENALTY
-    haystack = stdout or ""
-    if any(marker in haystack for marker in ERROR_MARKERS):
-        score -= SANITY_ERROR_PENALTY
-    return max(0.0, score)
+def clean_signal(output: str | None) -> float:
+    """No truncation/error markers scores 1.0; each distinct marker costs a share."""
+    haystack = output or ""
+    hits = sum(1 for marker in ERROR_MARKERS if marker in haystack)
+    if not hits:
+        return 1.0
+    return max(0.0, 1.0 - hits / float(len(ERROR_MARKERS)))
 
 
-# --- scoring ----------------------------------------------------------------
-
-@dataclass
-class QualityScore:
-    task_id: str
-    task_type: str
-    score: float
-    verification: float
-    retries: float
-    latency: float
-    sanity: float
-    success: bool
-    latency_s: float | None
-    ts: str = field(default_factory=lambda: _now().isoformat())
+def calls_signal(tool_calls: int | None, p95_baseline: float | None) -> float:
+    """Tool-call count within the task-type p95 baseline scores full marks."""
+    calls = max(0, int(tool_calls or 0))
+    if not p95_baseline or p95_baseline <= 0:
+        return 1.0
+    if calls <= p95_baseline:
+        return
