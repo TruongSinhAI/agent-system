@@ -157,6 +157,4 @@ A ``kb`` subcommand group with four commands is registered in the main
 argparse/click entrypoint alongside the existing commands::
 
     kb add --text "..." --tags a,b --source manual
-    kb search <query> [--k 5]
-    kb promote --task-id <id>
-    kb
+    kb search <query> [--k 

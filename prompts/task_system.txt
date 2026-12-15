@@ -19,3 +19,27 @@ Log which playbook was injected per task so the coverage metric in the dashboard
 `{"task_id": ..., "intent": ..., "injected_playbooks": [<playbook_id>, ...], "selected_playbook": <playbook_id|null>, "scores": [<score>, ...], "deviated": <bool>, "deviation_reason": ...}`
 
 `selected_playbook` is the playbook whose sequence was followed; it is `null` when no playbook matched, which counts as uncovered in the dashboard coverage metric.
+
+## Retrieval and Recording (mandatory)
+
+Both steps below are required on every task. Neither is optional, and neither may be skipped because the task looks trivial or because the response is short.
+
+1. **Retrieve before executing.** Before running any tool, call `kb.search` with the task signature (a compact string of the task type, inputs, and constraints). If any returned entry scores above `0.7`, prepend it to the working context as a block headed `Prior successful approach`, quoting the entry's sequence and notes verbatim. If no entry clears `0.7`, do not prepend anything and proceed.
+2. **Record at the end.** At the very end of the response, always emit a fenced ```lesson block containing exactly three keys — `signature`, `what_worked`, `what_was_suboptimal`. If nothing was learned, emit the literal value `none` in place of the block. The block is the last thing in the response; no text follows it.
+
+### Few-shot example
+
+Input task: "Backfill missing `email` column values for 12k rows in `users` from the `contacts` table, then re-run the weekly digest."
+
+Response:
+
+> **Prior successful approach**
+> Entry `kb:2f81c` (score 0.84): join on normalized lowercased email, batch updates at 500 rows, verify with a count of nulls before and after; do not run inside the digest transaction.
+>
+> Plan: `{"steps": [{"tool": "sql.run", "args": {"query": "select count(*) from users where email is null"}, "postcondition": "null count recorded"}, {"tool": "sql.run", "args": {"query": "update ... from contacts ... limit 500"}, "postcondition": "affected rows <= 500 per batch"}, {"tool": "digest.run", "args": {"week": "current"}, "postcondition": "digest sent"}]}`
+>
+> `{"task_id": "t-4412", "intent": "backfill email then rerun digest", "injected_playbooks": ["kb:2f81c"], "selected_playbook": "kb:2f81c", "scores": [0.84], "deviated": false, "deviation_reason": null}`
+
+```lesson
+{"signature": "bulk-column-backfill-then-downstream-job", "what_worked": "reusing the 500-row batched join from kb:2f81c avoided a lock timeout and the pre/post null count made the backfill verifiable", "what_was_suboptimal": "the digest re-run was scheduled inside the same transaction as the last batch, which delayed it by ~40s for no benefit"}
+```

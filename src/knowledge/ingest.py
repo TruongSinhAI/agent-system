@@ -156,3 +156,5 @@ Nine responsibilities live in this module:
 
    where ``payload`` holds the six extracted fields verbatim, ``embedding`` is
    the dense vector of ``task_signature``, ``hit_count`` starts
+
+10. **Nightly auto-ingestion pipeline (top-decile traces)**
