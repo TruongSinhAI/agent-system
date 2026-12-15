@@ -94,11 +94,16 @@ RECENT FAILURES:
 KNOWLEDGE BASE:
 - Total entries: {}
 
-Based on this data, suggest 1-3 specific improvements. For each improvement:
-1. Type: "prompt_tweak", "rule_update", or "knowledge_integration"
-2. Target file: "config/system_prompts.yaml" or "config/coding_rules.yaml"
-3. Specific change needed (be concrete)
+Based on this data, suggest 1-5 specific improvements. For each improvement:
+1. Type: "prompt_tweak", "rule_update", "knowledge_integration", or "code_fix"
+2. Target file: One of:
+   - "config/system_prompts.yaml" (agent behavior prompts)
+   - "config/coding_rules.yaml" (coding standards/rules)
+   - Any .rs file in src/ (e.g., "src/core/orchestrator.rs", "src/agents/coder.rs") for code fixes
+3. Specific change needed (be concrete - what to add/modify/remove)
 4. Reasoning
+
+IMPORTANT: You may now suggest code fixes (.rs files) if the analysis reveals bugs, missing error handling, performance issues, or architectural improvements. Be specific about which file and what change.
 
 Respond in JSON format:
 {{"improvements": [{{"type": "...", "target_file": "...", "change": "...", "reason": "..."}}]}}"#,
