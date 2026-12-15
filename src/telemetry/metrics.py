@@ -65,3 +65,52 @@ line, append-only).  Each line carries:
 
 - ``duration_ms`` -- wall-clock duration of the execution,
 - ``tokens_in`` / ``tokens_out`` -- prompt and completion token
+
+## Latency / cost telemetry layer
+
+On top of the per-task records above, a latency/cost telemetry layer
+records, per task: ``duration_ms``, ``token_in``, ``token_out``,
+``tool_call_count``, and ``retry_count``.  These are the same values the
+per-task JSON lines carry, projected into the telemetry schema so the
+aggregation path never has to re-read ``logs/metrics.jsonl``.
+
+Aggregation runs into rolling windows of 1h, 24h, and 7d.  Each window is
+published as p50 / p95 / p99 for latency, plus totals for tokens and tool
+calls, so a consumer can ask "what does p95 latency look like right now"
+and "what did it look like over the week" from the same structure::
+
+    {
+      "window": "1h",
+      "window_start": "2024-05-17T09:00:00Z",
+      "task_count": 412,
+      "latency_ms": { "p50": 940, "p95": 4180, "p99": 9020 },
+      "tokens_in": 1284000,
+      "tokens_out": 341200,
+      "estimated_cost_usd": 17.44,
+      "tool_call_count": 2310,
+      "retry_count": 88
+    }
+
+Windows are recomputed on write and rolled forward on a fixed cadence;
+expired buckets are dropped rather than archived, so the 7d window is the
+widest retained view.
+
+Records persist to ``metrics/history.jsonl`` (append-only, one JSON object
+per line), separate from ``data/metrics/timeseries.jsonl`` so the raw
+per-task stream and the aggregated window stream can be rotated and
+compacted independently.
+
+Two consumers are added:
+
+- ``metrics report`` -- prints the current 1h / 24h / 7d windows with
+  p50 / p95 / p99 latency, token totals, and estimated cost, and accepts
+  ``--window`` and ``--task-type`` filters.
+- a dashboard widget showing a sparkline of p95 latency over the retained
+  history plus a bar chart of task-type volume.
+
+An alert fires when p95 latency rises more than 50% above its 7-day
+baseline.  The baseline is the p95 of the 7d window at the time the
+comparison is made; the trigger is ``p95_now > 1.5 * p95_baseline_7d``.
+The alert is evaluated per task type as well as globally, and is
+rate-limited so a single sustained regression produces one alert rather
+than one per evaluation tick.

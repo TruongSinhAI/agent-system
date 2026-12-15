@@ -1,0 +1,136 @@
+```yaml
+# tests/golden/tasks.yaml
+# Golden-task regression suite.
+#
+# Run:    tests replay --suite golden          # execute + diff, non-zero exit on regression
+# Record: tests replay --suite golden --record # append new cases from high-hit KB entries
+# CI:     invoked on every deploy; build fails on any regression (see replay.gate).
+
+suite:
+  name: golden
+  version: 3
+  description: >
+    Representative end-to-end tasks that pin observable system behaviour.
+    Each case declares expected outputs and machine-checkable assertions.
+    A case fails when the normalized actual output diverges from `expected`
+    or when any assertion in `assertions` evaluates false.
+  owner: platform-eval
+  path: tests/golden/tasks.yaml
+  tasks_path: tasks
+  timeout_seconds: 180
+  concurrency: 4
+
+replay:
+  command: tests replay --suite golden
+  record_command: tests replay --suite golden --record
+  adapter: agent run --task-file {task_file} --json --no-interactive
+  normalize:
+    - strip_trailing_whitespace
+    - collapse_blank_lines
+    - strip_ansi
+    - lowercase_dates: false
+  diff:
+    mode: strict            # strict | fuzzy
+    fuzzy_threshold: 0.92   # similarity ratio used only in fuzzy mode
+    ignore_fields:
+      - trace_id
+      - latency_ms
+      - generated_at
+      - model_version
+  report:
+    json: reports/golden/results.json
+    markdown: reports/golden/results.md
+    baseline: tests/golden/baseline.json
+  gate:
+    fail_on_regression: true
+    fail_on_new_failure: true
+    fail_on_missing_task: true
+    max_flaky_retries: 1
+    budget:
+      total_tasks: 20
+      max_duration_seconds: 900
+  record:
+    source: knowledge_base
+    kb_path: kb/entries.yaml
+    min_hit_count: 25
+    min_hit_ratio: 0.02
+    lookback_days: 30
+    max_new_cases: 5
+    dedupe_on: prompt_sha256
+    require_human_review: true
+    review_label: needs-golden-review
+
+tasks:
+  - id: golden-001
+    title: Summarize a 40-page incident postmortem
+    category: summarization
+    tags: [long-context, extractive]
+    kb_refs: [kb/incident-postmortem-2024-11]
+    hit_count: 148
+    input:
+      prompt: |
+        Summarize the attached postmortem in <=120 words. Include the root cause,
+        customer impact window (UTC), and the three follow-up actions.
+      files:
+        - fixtures/postmortem-2024-11.md
+    expected:
+      contains_any: ["root cause", "customer impact"]
+      max_words: 140
+    assertions:
+      - type: contains
+        field: output
+        value: "root cause"
+      - type: regex
+        field: output
+        value: "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}Z"
+      - type: word_count_lte
+        field: output
+        value: 140
+
+  - id: golden-002
+    title: SQL generation from a natural-language schema question
+    category: codegen
+    tags: [sql, structured]
+    kb_refs: [kb/sql-dialect-notes]
+    hit_count: 96
+    input:
+      prompt: |
+        Write a PostgreSQL query returning the top 10 customers by 30-day spend,
+        excluding refunded orders, with a running total column.
+      context:
+        schema: fixtures/shop.sql
+    expected:
+      contains_all: ["WITH", "SUM(", "OVER ("]
+    assertions:
+      - type: matches
+        field: output
+        value: "(?is)\\bselect\\b"
+      - type: contains
+        field: output
+        value: "OVER ("
+      - type: not_contains
+        field: output
+        value: "MySQL"
+
+  - id: golden-003
+    title: Tool call - calendar lookup with ISO timezone
+    category: tool-use
+    tags: [function-call]
+    kb_refs: [kb/calendar-tool-contract]
+    hit_count: 71
+    input:
+      prompt: "List my meetings on 2025-03-04 in Europe/Berlin."
+      tools: [calendar.list]
+    expected:
+      tool_calls:
+        - name: calendar.list
+          args:
+            date: "2025-03-04"
+            timezone: "Europe/Berlin"
+    assertions:
+      - type: tool_called
+        name: calendar.list
+        times: 1
+      - type: json_path
+        path: "$.tool_calls[0].args.timezone"
+        equals: "Europe

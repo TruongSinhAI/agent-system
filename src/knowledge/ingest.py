@@ -154,3 +154,11 @@ Nine responsibilities live in this module:
 
    and emits one JSON entry per task into ``knowledge/entries/*.json`` using
    the canonical
+
+9. **Automatic post-task ingestion hook** -- ``kb_hook.ingest_success(task)``
+   is registered as a callback on the task executor's **success path** and runs
+   after every task that completes without error.  It serializes a seven-field
+   record of the finished task::
+
+       {
+         task_type, prompt

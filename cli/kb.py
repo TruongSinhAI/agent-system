@@ -109,11 +109,4 @@ CLI entrypoint (cli/main.py) alongside the existing command groups, and every
 one of its subcommands accepts `--json` so the output can be piped into
 `jq`, a cron wrapper or a test assertion without parsing
 
-## `kb` command group: list, search, promote, prune
-
-The `kb` command group is registered on the root parser in cli/main.py and
-exposes four subcommands for working the knowledge base directly from the shell:
-
-- `kb list [--kind <kind>] [--limit <n>]` — prints a table of the entries in the
-  base, one row per entry, with the entry id, its `kind`, its text truncated to
-  a fixed column width, its `success
+## `kb`
