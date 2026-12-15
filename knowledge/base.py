@@ -1,68 +1,42 @@
-```python
-"""Auto-extraction pipeline for the knowledge base.
+"""Auto-ingest pipeline for the knowledge base.
 
-Runs as a post-hook at the end of every successful task and upserts a
-compact "prior solution" record into a SQLite-backed knowledge store:
+Runs as a post-hook at the end of every successful task and appends a compact
+"prior solution" record to a JSONL knowledge store:
 
-    knowledge/auto_entries.db
+    knowledge/entries.jsonl
 
-Schema (exactly as specified):
+Record schema (one JSON object per line):
 
-    auto_entries(
-        id                    INTEGER PRIMARY KEY AUTOINCREMENT,
-        task_signature_hash   TEXT    NOT NULL UNIQUE,
-        task_type             TEXT    NOT NULL,
-        tool_sequence_json    TEXT    NOT NULL,
-        params_json           TEXT    NOT NULL,
-        duration_ms           INTEGER NOT NULL,
-        created_at            TEXT    NOT NULL,
-        success_count         INTEGER NOT NULL,
-        usage_count           INTEGER NOT NULL
-    )
+    {
+        "task_id":        "2025-06-02T09:14:51Z#8f3c1a2b",
+        "prompt_summary": "refactor the exporter so ...",
+        "plan_steps":     ["inspect schema", "patch writer", "run tests"],
+        "tool_calls":     ["read_file", "shell"],
+        "duration_ms":    48213,
+        "tokens_used":    18342,
+        "output_hash":    "sha1:1f4e2d...",
+        "tags":           ["python", "refactor", "exporter"],
+        "created_at":     "2025-06-02T09:15:39Z"
+    }
+
+An in-memory inverted index over tags and tool names is rebuilt on load so that
+retrieval never touches disk.  `KnowledgeBase.query(text, k=5)` scores entries
+with TF-IDF over tags + prompt summary (+ plan steps and tool names at lower
+weight) and the top-k results are injected into the planner prompt as a
+`## Prior successful approaches` block via `planner_block()` /
+`augment_planner_prompt()`.
 
 Public API
 ----------
-    store = KnowledgeStore()                  # or AutoExtractionPipeline()
-    store.lookup(task_signature)  -> ranked prior solutions
-    store.record(result)          -> upsert one observation
-    store.stats(task_type)        -> {"p50": ..., "p95": ...}
+    kb = KnowledgeBase()                            # or KnowledgeStore()
+    kb.record(task_id, prompt_summary, plan_steps,
+              tool_calls, duration_ms, tokens_used,
+              output_hash, tags)                    -> KnowledgeEntry
+    kb.query(text, k=5)                             -> List[SearchHit]
+    kb.planner_block(text, k=5)                     -> "## Prior successful approaches\\n..."
+    kb.bootstrap(limit=477)                         -> back-fill from today's task logs
 
-    install(store)                # wires the post-hook into a task runner
+    install(kb, runner)          # wires the post-hook into a task runner
 
 Wiring is duck-typed: `install()` will use `runner.register_post_hook`,
-`runner.add_post_hook`, `runner.post_hooks.append`, or fall back to wrapping
-`runner.run` / `runner.execute` -- so the currently-empty knowledge base fills
-itself with zero manual effort and zero changes to existing call sites.
-
-The hook is failure-isolated: an extraction error is logged and swallowed so it
-can never break (or slow-fail) a task that already succeeded.
-"""
-
-from __future__ import annotations
-
-import hashlib
-import json
-import logging
-import os
-import sqlite3
-import threading
-import time
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
-
-__all__ = [
-    "DEFAULT_DB_PATH",
-    "KnowledgeStore",
-    "AutoExtractionPipeline",
-    "AutoExtractionPostHook",
-    "TaskResult",
-    "TaskCapture",
-    "task_signature_hash",
-    "output_hash",
-    "install",
-    "percentile",
-]
-
-log = logging.getLogger("knowledge.auto_extract
+`runner.add_post_hook`, `runner.post_hooks.append

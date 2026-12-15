@@ -1,6 +1,6 @@
 # Task Telemetry, Dashboard, and Alerting Specification
 
-This specification defines the structured telemetry required for every task trace, its emission path to a local OpenTelemetry collector, three new dashboard widgets, three alert rules, and a weekly rollup job that persists aggregate metrics to `data/metrics/weekly.jsonl`.
+This specification defines the structured telemetry required for every task trace, its emission path to a local OpenTelemetry collector, three new dashboard widgets, alert rules (including the newly derived volume/retry/latency-drift rules), and a rollup job that persists per-task metrics to `metrics/daily.jsonl` and aggregate metrics to `data/metrics/weekly.jsonl`.
 
 ---
 
@@ -8,20 +8,59 @@ This specification defines the structured telemetry required for every task trac
 
 Every task span MUST carry the following attributes. Tasks that omit any of these are considered non-conforming and should be flagged by a validation hook in the tracing middleware.
 
-The primary metric set for a task is **not** a binary success/failure flag. It is the richer per-task record below: latency distribution inputs (`latency_ms`, aggregated to `latency_p50`/`latency_p95`), `token_in`/`token_out`, `cost_usd`, `tool_call_count`, `retry_count`, `verification_passed`, and `human_override_flag`.
+The primary metric set for a task is **not** a binary success/failure flag. It is the richer per-task record below: duration distribution inputs (`duration_ms`, aggregated to `duration_p50`/`duration_p95`), `tokens_in`/`tokens_out`, `cost_usd`, the `tool_calls[]` array, `retries`, `cache_hit`, `verification_passed`, and `human_override_flag`.
 
 | Attribute | Type | Description |
 |---|---|---|
-| `task.type` | string | Task category (e.g., `chat`, `summarization`, `code_gen`, `retrieval_qa`). |
+| `task_type` | string enum | Task category used for volume-mix analysis and specialization gaps (e.g., `chat`, `summarization`, `code_gen`, `retrieval_qa`, `tool_orchestration`). Cardinality MUST stay bounded; unbounded values are rejected by the validation hook. Alias: legacy `task.type`. |
 | `task.model` | string | Model identifier used (e.g., `gpt-4o`, `claude-3-5-sonnet`). |
 | `task.prompt_version` | string | Git SHA of the prompt template file at invocation time (e.g., `a3f9c21`). Resolved from `git rev-parse HEAD:<prompt_path>` and cached per process. |
-| `latency_ms` | int | End-to-end wall-clock latency for the task in milliseconds. |
-| `token_in` | int | Input token count reported by the model provider. |
-| `token_out` | int | Output token count reported by the model provider. |
+| `duration_ms` | int | End-to-end wall-clock duration for the task in milliseconds. Alias: legacy `latency_ms`. This is the field aggregated into `duration_p50` and `duration_p95`. |
+| `tokens_in` | int | Input token count reported by the model provider. Alias: legacy `token_in`. |
+| `tokens_out` | int | Output token count reported by the model provider. Alias: legacy `token_out`. |
 | `cost_usd` | float | Computed cost in USD based on provider pricing tables. |
-| `tool_call_count` | int | Number of tool/function calls made during the task. |
-| `retry_count` | int | Number of retries attempted before final outcome. `0` means the task completed on its first attempt. |
+| `tool_calls[]` | array of object | One entry per tool/function invocation: `{ "name": string, "ok": bool, "duration_ms": int, "error": string? }`. `tool_call_count` is the derived length of this array and is retained for cheap aggregation. |
+| `retries` | int | Number of retries attempted before final outcome. `0` means the task completed on its first attempt. Alias: legacy `retry_count`. Retry rate is derived as `count(retries > 0) / count(tasks)`. |
+| `cache_hit` | bool | Whether the task result (or a constituent retrieval/generation step) was served from cache rather than recomputed. Cached tasks SHOULD still emit a full record with `duration_ms` reflecting the cache-served path. |
 | `verification_passed` | bool | Whether the independent post-task verifier accepted the output. **Recorded separately from task completion** — a task may complete and report success while failing verification. |
 | `human_override_flag` | bool | Whether a human accepted, rejected, edited, or re-ran the result outside the automated pipeline. |
 | `task.status` | string enum | `success`, `failure`, `partial`. Retained for trace completeness and debugging only; it is **not** the primary success metric and MUST NOT be used alone to decide task quality. |
-| `task.kb_hit`
+| `task.kb_hit` | bool | Whether a knowledge-base retrieval step returned at least one usable passage. |
+
+### 1.1 Field Mapping and Migration
+
+Legacy attribute names remain readable for one release cycle. The collector normalizes on ingest so that downstream dashboards and alert rules reference only the canonical names.
+
+| Canonical | Legacy | Notes |
+|---|---|---|
+| `task_type` | `task.type` | Dotted name retained as an alias only. |
+| `duration_ms` | `latency_ms` | Aggregates: `duration_p50`, `duration_p95`. |
+| `tokens_in` / `tokens_out` | `token_in` / `token_out` | |
+| `retries` | `retry_count` | Derives `retry_rate`. |
+| `tool_calls[]` | `tool_call_count` | `tool_call_count` derived as `len(tool_calls)`. |
+| `cache_hit` | — | New field; no legacy equivalent. |
+
+---
+
+## 2. Emission Path
+
+Each task span is emitted over OTLP/gRPC to the local OpenTelemetry collector on `localhost:4317`. The collector applies the normalization in §1.1, then fans out to two sinks:
+
+1. The trace backend (for span inspection and debugging).
+2. The metrics writer, which appends one JSON object per task to `metrics/daily.jsonl`.
+
+`metrics/daily.jsonl` is append-only, newline-delimited, and rotated at midnight UTC. Each line is a single per-task record:
+
+```json
+{"ts":"2024-05-14T09:31:07Z","task_type":"retrieval_qa","task.model":"gpt-4o","task.prompt_version":"a3f9c21","duration_ms":1842,"tokens_in":1290,"tokens_out":311,"cost_usd":0.0071,"tool_calls":[{"name":"kb.search","ok":true,"duration_ms":210}],"retries":0,"cache_hit":false,"verification_passed":true,"human_override_flag":false,"task.status":"success","task.kb_hit":true}
+```
+
+The weekly rollup job reads `metrics/daily.jsonl` and writes `data/metrics/weekly.jsonl`.
+
+---
+
+## 3. Dashboard Widgets
+
+1. **Duration distribution** — `duration_p50` and `duration_p95` from `duration_ms`, segmented by `task_type` and `task.model`, with the 7-day rolling baseline overlaid.
+2. **Volume mix by task type** — share of total tasks per `task_type`, with a shaded band marking the 40% concentration threshold.
+3. **Quality and cost** — verification pass rate, retry rate, and `cache_hit` rate against `cost_usd` and `tokens_in`/`
