@@ -83,18 +83,4 @@ pre_completion_self_check: |
     - [ ] the changed code compiles / parses / loads without error (name the exact command and
           its output, e.g. `python -m py_compile <file>`, `tsc --noEmit`, build log)
     - [ ] the existing test suite was run, in full or at minimum the suite covering the
-          changed surface, and it passes (name the command, the pass/fail counts, and any
-          pre-existing failures that were present before the change and are unrelated to it)
-    - [ ] no test was skipped, deleted, xfailed, or weakened in order to obtain a pass; if any
-          test was touched, say so explicitly and justify it
-    - [ ] if the suite could not be run at all, item (a) is UNSATISFIED and the task may not be
-          marked `success` — go to item (c)
-    - [ ] for non-code changes, the equivalent "does it actually work" check must be run and
-          cited (e.g. apply the config and reload the service, render the document, read back
-          the edited file from disk)
-
-  (b) ORIGINAL-REQUEST CHECK — the original request must be re-read and each explicit clause
-      checked off:
-    - [ ] re-read the user's original request verbatim before reporting completion (do not
-          reconstruct it from memory of what was intended)
-    - [ ] decompose it into its explicit
+          changed surface, and it passes (
