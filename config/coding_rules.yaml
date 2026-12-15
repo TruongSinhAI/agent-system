@@ -60,3 +60,162 @@ verification:
         verification_command: per_task_verification_record_append
         expected_exit_code: 0
         must_run
+
+knowledge_capture:
+  purpose: capture_reusable_procedure_knowledge_from_completed_tasks_and_reuse_it_on_recurring_tasks
+  signature:
+    definition: normalized_task_signature
+    normalization:
+      - lowercase
+      - strip_ids_paths_timestamps_and_random_tokens
+      - collapse_whitespace_and_punctuation
+      - canonicalize_tool_and_component_names
+    required: true
+    used_for:
+      - recurrence_threshold_comparison
+      - kb_retrieval_key
+      - cluster_assignment
+
+  write_path:
+    trigger:
+      event: task_closed
+      status_required: success_clean
+      other_statuses_do_not_write: true
+    recurrence_threshold:
+      metric: count_of_occurrences_of_normalized_task_signature
+      minimum_occurrences: 3
+      threshold_is_inclusive: true
+      evaluation_mode: all_conditions_must_hold
+      conditions:
+        - task_closed_in_success_clean
+        - normalized_signature_occurrence_count_gte_3
+    action_on_threshold_reached:
+      - auto_draft_kb_entry
+      - stage_entry_for_review
+      - block_commit_until_reviewed
+    entry_fields:
+      required:
+        - signature
+        - approach_taken
+        - constraints_encountered
+        - gotchas
+      optional:
+        - verification_commands
+        - artifacts_produced
+        - source_task_ids
+      field_semantics:
+        signature: normalized_task_signature
+        approach_taken: sequence_of_steps_actually_executed_on_successful_run
+        constraints_encountered: environment_limits_permissions_and_preconditions_observed
+        gotchas: failure_modes_pitfalls_and_non_obvious_workarounds_observed
+    review_gate:
+      staging_required_before_commit: true
+      commit_allowed_without_review: false
+      review_states:
+        - staged
+        - approved
+        - rejected
+        - edited_and_approved
+      only_approved_entries_committed: true
+      rejected_entries_are_discarded_not_auto_rewritten: true
+    deduplication:
+      on_signature_collision: update_existing_draft_or_append_revision
+      do_not_create_duplicate_entries_for_same_signature: true
+
+  read_path:
+    trigger:
+      event: task_started
+      applies_before_any_execution_step: true
+      required: true
+    retrieval:
+      strategy: top_k_similarity_over_signature_index
+      top_k: 5
+      must_run: true
+      skip_allowed: false
+      expected_exit_code: 0
+      verification_command: kb_retrieval_call
+      empty_result_is_not_an_error: true
+      retrieval_failure_is_not_a_silent_fallback: true
+    injection:
+      inject_matches_into_task_context: true
+      mark_injected_content_as_kb_derived: true
+      injected_kb_is_advisory_not_authoritative: true
+      authoritative_sources_still_win_on_conflict: true
+    logging:
+      required_field: kb_hit
+      allowed_values:
+        - true
+        - false
+      logged_on_every_task_record: true
+      must_run: true
+      skip_allowed: false
+      verification_command: task_record_append
+      expected_exit_code: 0
+      kb_hit_true_condition: at_least_one_kb_entry_injected_into_context
+      kb_hit_false_condition: retrieval_returned_no_matches_or_store_empty
+      additional_recommended_fields:
+        - kb_entries_retrieved
+        - kb_entry_ids_injected
+
+  seeding:
+    purpose: populate_store_before_read_path_is_wired_up
+    must_run: true
+    skip_allowed: false
+    scope:
+      corpus: todays_tasks
+      corpus_size: 157
+      all_tasks_in_scope_considered: true
+    method:
+      - normalize_signature_for_each_task
+      - cluster_tasks_by_signature
+      - rank_clusters_by_frequency_descending
+      - write_entry_for_each_selected_cluster
+    entries_to_write:
+      count: 20
+      selection_rule: top_20_most_frequent_clusters
+      tie_break: earliest_first_occurrence_then_task_id
+    entry_content_requirements:
+      required:
+        - signature
+        - approach_taken
+        - constraints_encountered
+        - gotchas
+      derived_from: successful_task_records_only
+      cluster_representative_selection: highest_confidence_successful_task_in_cluster
+    ordering_constraint:
+      seeding_precedes_read_path_wiring: true
+      retrieval_path_may_be_unwired_while_seeding_runs: true
+    idempotency:
+      re_run_must_not_duplicate_entries: true
+      key: signature
+
+  verification:
+    require_evidence: true
+    checks:
+      write_path_entry_staged_for_recurring_signature:
+        requirement: kb_entry_draft_exists_and_is_staged_for_every_task_signature_meeting_threshold
+        verification_command: kb_staged_draft_detector
+        expected_exit_code: 0
+        must_run: true
+        skip_allowed: false
+      no_unreviewed_commit:
+        requirement: no_kb_entry_committed_without_approved_review_state
+        verification_command: kb_commit_review_gate_detector
+        expected_exit_code: 0
+        must_run: true
+        skip_allowed: false
+      retrieval_executed_at_task_start:
+        requirement: top_k_retrieval_invoked_before_first_execution_step_on_every_task
+        verification_command: kb_retrieval_invocation_log_check
+        expected_exit_code: 0
+        must_run: true
+        skip_allowed: false
+      kb_hit_field_present:
+        requirement: kb_hit_field_present_and_bool_valued_on_every_task_record
+        verification_command: task_record_kb_hit_field_check
+        expected_exit_code: 0
+        must_run: true
+        skip_allowed: false
+      seed_store_populated:
+        requirement: store_contains_entries_for_top_20_signature_clusters_of_todays_157_tasks
+        verification_command: kb_seed_store_cluster
