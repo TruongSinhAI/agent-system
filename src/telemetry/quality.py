@@ -1,23 +1,23 @@
-```python
 """Multi-dimensional task scoring and daily quality reporting.
 
 This module replaces the previous binary (pass/fail) notion of task success with
-a multi-dimensional scoring layer. Every task execution records:
+a multi-axis telemetry layer. Success rate is saturated at 100% and therefore
+carries no signal, so every task execution records the following axes:
 
     * ``latency_ms``                 - wall clock duration of the task
-    * ``token_cost``                 - total tokens consumed (input + output)
+    * ``tokens_in`` / ``tokens_out`` - input and output tokens consumed
+    * ``cost_usd``                   - billed cost for the task
     * ``retry_count``                - number of retries performed
-    * ``tool_error_count``           - non-fatal tool errors that were recovered from
-    * ``user_correction_required``   - whether a human had to correct the output
-    * ``output_quality_score``       - 0-10 score from a lightweight judge rubric
+    * ``tool_call_count``            - total tool invocations (fatal or not)
+    * ``self_critique_score``        - 0-10 score from a lightweight judge rubric
                                       (completeness, relevance, formatting)
+    * ``user_correction``            - True when the same ``task_id`` is re-run
+                                      within ``USER_CORRECTION_WINDOW_SECONDS``
 
-On top of that, a *silent failure* is derived: a task that **reported success**
-but either recovered from ``>= 2`` tool errors or scored ``< 6`` on quality.
-
-Call :func:`write_daily_report` (or use :class:`QualityAggregator`) at the end of
-a run to emit ``quality_report.json`` containing p50/p95 latency, cost per task
-and the silent-failure flag.
+Call :func:`record` at the end of every task to append one JSON line to
+``data/metrics/daily.jsonl``, and serve :func:`health_quality_payload` from
+``GET /health/quality`` to expose 7-day p50/p95 latency, cost per task and
+retry rate per task type.
 
 Only the standard library is used.
 """
@@ -28,12 +28,13 @@ import json
 import math
 import os
 import re
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 __all__ = [
     "RubricWeights",
@@ -42,10 +43,16 @@ __all__ = [
     "TaskMetrics",
     "TaskRecord",
     "QualityAggregator",
+    "TelemetryCollector",
+    "record",
     "write_daily_report",
+    "health_quality_payload",
     "percentile",
     "SILENT_FAILURE_TOOL_ERROR_THRESHOLD",
     "SILENT_FAILURE_QUALITY_THRESHOLD",
+    "USER_CORRECTION_WINDOW_SECONDS",
+    "DAILY_METRICS_PATH",
+    "HEALTH_WINDOW_DAYS",
 ]
 
 # --------------------------------------------------------------------------- #
@@ -60,8 +67,18 @@ SILENT_FAILURE_TOOL_ERROR_THRESHOLD = 2
 #: is considered a silent failure.
 SILENT_FAILURE_QUALITY_THRESHOLD = 6.0
 
+#: A re-run of the same ``task_id`` inside this window counts as a user
+#: correction of the previous attempt.
+USER_CORRECTION_WINDOW_SECONDS = 600
+
 #: Default name of the emitted report file.
 DEFAULT_REPORT_FILENAME = "quality_report.json"
+
+#: Daily append-only telemetry sink.
+DAILY_METRICS_PATH = Path("data/metrics/daily.jsonl")
+
+#: Window served by ``GET /health/quality``.
+HEALTH_WINDOW_DAYS = 7
 
 
 # --------------------------------------------------------------------------- #
@@ -109,6 +126,24 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).isoformat()
+
+
+def _parse_iso(raw: str) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _slug(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_") or "unknown"
+
+
 # --------------------------------------------------------------------------- #
 # Lightweight judge rubric
 # --------------------------------------------------------------------------- #
@@ -131,3 +166,84 @@ class RubricWeights:
 @dataclass
 class RubricScores:
     """Per-dimension judge output, all on a 0-10 scale."""
+
+    completeness: float = 0.0
+    relevance: float = 0.0
+    formatting: float = 0.0
+
+    def weighted(self, weights: RubricWeights) -> float:
+        return _clamp(
+            self.completeness * weights.completeness
+            + self.relevance * weights.relevance
+            + self.formatting * weights.formatting
+        )
+
+
+class LightweightJudge:
+    """Deterministic rubric judge; no network, no model calls."""
+
+    def __init__(self, weights: RubricWeights | None = None) -> None:
+        self.weights = weights or RubricWeights()
+
+    def score(self, scores: RubricScores) -> float:
+        return scores.weighted(self.weights)
+
+
+# --------------------------------------------------------------------------- #
+# Task telemetry
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class TaskMetrics:
+    """Raw per-task telemetry axes."""
+
+    latency_ms: float = 0.0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
+    retry_count: int = 0
+    tool_call_count: int = 0
+    tool_error_count: int = 0
+    self_critique_score: float = 0.0
+
+    @property
+    def tokens_total(self) -> int:
+        return int(self.tokens_in) + int(self.tokens_out)
+
+
+@dataclass
+class TaskRecord:
+    """One emitted telemetry line."""
+
+    task_id: str
+    task_type: str
+    ts: str
+    ok: bool
+    metrics: TaskMetrics
+    user_correction: bool = False
+    silent_failure: bool = False
+
+    def to_jsonl(self) -> str:
+        payload = asdict(self)
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+# --------------------------------------------------------------------------- #
+# Aggregation
+# --------------------------------------------------------------------------- #
+
+
+class QualityAggregator:
+    """In-memory aggregator over a stream of :class:`TaskRecord` objects."""
+
+    def __init__(self) -> None:
+        self._records: List[TaskRecord] = []
+
+    def add(self, record: TaskRecord) -> None:
+        self._records.append(record)
+
+    def extend(self, records: Iterable[TaskRecord]) -> None:
+        self._records.extend(records)
+
+    def __len__(self) ->

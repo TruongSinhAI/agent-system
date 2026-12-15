@@ -39,6 +39,28 @@ Follow the block with this instruction, verbatim:
 - **Never fabricate a citation.** If nothing in the block informed your approach, omit
   citations rather than inventing a loose connection.
 
+### Pre-flight retrieval and post-flight reflection
+
+**Pre-flight (before planning).** Query the KB for the top-3 nearest patterns by
+signature similarity. If any retrieved pattern has `confidence >= 0.8`, follow its
+step sequence unless evidence from the current task contradicts it; when you do
+contradict it, record the deviation with the one-line form above. Patterns below
+0.8 confidence are advisory only — they may inform an approach but do not bind it.
+
+**Post-flight (after completing).** Emit a one-line `LESSON:` note only when the
+task met at least one of these triggers:
+
+- it required a retry,
+- it deviated from the retrieved pattern,
+- it took more than 2x the median latency for its task type.
+
+Otherwise emit `LESSON: none`. Log each emitted note to `data/kb/lessons.jsonl` so
+the nightly extractor can promote recurring lessons into rules:
+
+```json
+{"ts": "<iso8601>", "task_type": "<type>", "signature": "<task_signature>", "trigger": "retry|deviation|slow", "lesson": "<one line>", "latency_ms": <int>, "median_ms": <int>}
+```
+
 ### Assembly guards (token budget and graceful degradation)
 
 Render the block only if all guards pass; otherwise emit **nothing at all** — not the
@@ -50,6 +72,7 @@ BASE_KB_PATH = "base.jsonl"     # signature-indexed prior-success store
 KB_TOKEN_BUDGET = 800           # target ceiling for the rendered block
 KB_SIM_THRESHOLD = 0.72         # minimum signature similarity to be considered relevant
 KB_TOP_K = 3                    # top 3 matches by signature similarity
+KB_CONFIDENCE_BIND = 0.8        # at/above this, the pattern's steps are binding
 
 def render_prior_experience(task_signature: str) -> str:
     # Guard 1: empty knowledge base
@@ -122,12 +145,4 @@ Rules for the block:
 - **`steps_taken` is capped at 5.** If you did more, collapse to the five decisions
   that actually shaped the result; do not narrate mechanical work.
 - **`tools_used` lists tools, not invocations.** `grep, edit` — not `grep x3, edit x7`.
-  Write `none` if you used no tools.
-- **`reusable_rule` is optional but expected when it applies.** Emit it only when the
-  task taught something that would shorten or improve a *future, different* task.
-  Omit the key rather than padding it with a restatement of the task itself.
-- **The block is parsed by `auto_capture.py`** and appended to `base.jsonl` as the next
-  prior-success entry. It is machine-read and **never shown to the end user**, so write
-  it for a parser, not for a reader: no prose, no hedging, no markdown inside values.
-- **Emit it even on failure.** A failed task with an accurate `reusable_rule` is worth
-  more than a silent success.
+  Write `none` if you used no
