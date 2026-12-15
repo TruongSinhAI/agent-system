@@ -24,21 +24,19 @@ capture shortfalls against completed work, and day-over-day volume collapse.
 #   pipeline_task_duration_seconds{task_type}         histogram (…_bucket, …_count)
 #   pipeline_outputs_total{task_type, outcome}        counter; outcome in
 #                                                     {empty, trivial, substantive}
+#   pipeline_tokens_total{task_type}                  counter, monotonic
 #   validation_steps_total{task_type}                 counter, monotonic
+#   retrieval_requests_total{outcome}                 counter; outcome in
+#                                                     {hit, partial, miss}
 #   task_type_declared                                gauge, 1 per known task type
 #
-# All three rules are `severity: warning` and carry a `digest_*` label so the
+# All rules are `severity: warning` and carry a `digest_*` label so the
 # digest router (alertmanager: route.match.digest = true) batches them into the
-# single daily ops digest instead of paging.
+# single daily ops digest instead of paging. No rule in this file pages.
 
 groups:
   - name: data-absence.rules
     interval: 5m
     rules:
       # ---------------------------------------------------------------------
-      # (a) Nothing new has been captured in a week, but we are still busy.
-      #     High task volume + zero ingest = the pipeline is running blind.
-      # ---------------------------------------------------------------------
-      - alert: knowledge_growth_stalled
-        expr: |
-           
+      # (a) Nothing new has been captured in a week
