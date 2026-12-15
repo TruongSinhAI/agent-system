@@ -44,41 +44,4 @@ Four subcommands are exposed on the ``kb`` group:
 ``kb add`` appends a new entry (id, text, tags, source, timestamps) to the
 JSONL store.  ``kb search`` ranks entries by token overlap and prints the
 top ``--top-k`` (default 5).  ``kb stats`` reports the entry count, a tag
-histogram, the oldest and newest entry, and the average entry length.
-``kb promote <entry_id> --to system-prompt`` appends the entry to the
-always-on prompt block, which is held to a 2000-character byte budget; when
-the budget is exceeded the least-recently-used promoted entries are evicted
-until it fits again.
-
-Registration: ``cli.add_command(kb)`` in ``src/cli/main.py``.
-"""
-
-from __future__ import annotations
-
-import json
-import os
-import time
-import uuid
-from collections import Counter
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Dict, Iterable, List, Sequence, Tuple
-
-import click
-
-# --------------------------------------------------------------------------
-# Store location and always-on prompt budget
-# --------------------------------------------------------------------------
-
-KB_PATH = Path(os.environ.get("KB_PATH", ".agent/kb.jsonl"))
-PROMPT_BLOCK_PATH = Path(
-    os.environ.get("KB_PROMPT_BLOCK", ".agent/kb_system_prompt.txt")
-)
-
-#: Hard byte budget for the always-on (promoted) prompt block.
-SYSTEM_PROMPT_BUDGET = 2000
-
-#: Similarity cut-off used when clustering entries for consolidation.
-CLUSTER_THRESHOLD = 0.55
-
-#: How many planner-relevant entries are injected into the
+histogram

@@ -51,6 +51,12 @@ __all__ = [
     "emit_warning",
     "add_to_watchlist",
     "evaluate_degradations",
+    "OBSERVABILITY_GAP",
+    "SILENT_DEGRADATION",
+    "OBSERVABILITY_RULES",
+    "observability_gap",
+    "silent_degradation",
+    "run_observability_checks",
 ]
 
 
@@ -143,3 +149,18 @@ WATCHLIST_PATH = "data/watchlist.json"
 LATENCY_DRIFT_FACTOR = 1.5
 LATENCY_DRIFT_CONSECUTIVE_HOURS = 3
 RETRY_BLOAT_MEAN_MAX = 0.4
+
+
+# --------------------------------------------------------------------------- #
+# Observability-gap and silent-degradation rules
+# --------------------------------------------------------------------------- #
+# Two rules that qualify a *green* success_rate rather than contradict it.
+# Both run on the daily health check and are written to the same report as the
+# success-rate line, so a reader never sees "success_rate 100%" without the
+# caveat that there is nothing behind it.
+#
+#   1. observability_gap   success_rate >= 0.99 AND failed_tasks_7d == 0 AND
+#                          kb_entries == 0  ->  a perfect score with no
+#                          failures and an empty knowledge base means the
+#                          pipeline is not learning, not that it is healthy.
+#

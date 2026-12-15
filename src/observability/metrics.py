@@ -1,16 +1,29 @@
 """Per-task metrics collection, latency percentiles, cost accounting and reporting.
 
 Replaces the legacy binary success counter with a :class:`MetricsCollector` that
-records, for every task: ``duration_ms``, ``token_in``, ``token_out``,
-``retry_count``, ``tool_calls_made`` and ``cache_hit``.
+records, for every task: ``task_type``, ``duration_ms``, ``token_in``,
+``token_out``, ``retry_count``, ``tool_calls_made``, ``fallback_used`` and
+``cache_hit``.  Every metric is aggregated *per dimension* (``task_type``) so
+that latency, cost and volume can be compared across task kinds instead of only
+in aggregate.
 
 Public surface
 --------------
 * ``MetricsCollector``  - thread-safe accumulator / query API.
 * ``collector``         - process-wide singleton used by the runtime.
-* ``dashboard_widget``  - single dict for the UI widget.
-* ``python -m cli.metrics --report daily`` - prints a table and appends a JSON
-  line to ``metrics/history.jsonl`` for trend charts.
+* ``MetricsStore``      - rolling 30-day SQLite table ``metrics_daily``.
+* ``dashboard_widget``  - four-panel dict for the UI widget:
+    1. p50/p95/p99 latency per ``task_type``
+    2. token/cost per ``task_type`` with daily trend
+    3. ``task_type`` volume mix
+    4. retry / near-miss count (tasks that succeeded only after a retry or a
+       fallback)
+* ``python -m cli.metrics report --days 30`` - prints the same four panels and
+  appends a JSON line to ``metrics/history.jsonl`` for trend charts.
+* ``python -m cli.metrics --report daily`` - legacy alias of ``report``.
+
+Trends survive restarts because every recorded task is folded into the
+``metrics_daily`` SQLite table, which is pruned to a rolling 30-day window.
 """
 
 from __future__ import annotations
@@ -19,22 +32,26 @@ import argparse
 import json
 import math
 import os
+import sqlite3
 import sys
 import threading
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 __all__ = [
     "TaskRecord",
+    "DimensionAggregate",
     "MetricsCollector",
+    "MetricsStore",
     "collector",
     "reset_collector",
     "dashboard_widget",
     "daily_report",
     "render_table",
     "append_history",
+    "prune_history",
     "main",
 ]
 
@@ -43,6 +60,11 @@ __all__ = [
 # --------------------------------------------------------------------------- #
 
 HISTORY_PATH = Path(os.environ.get("METRICS_HISTORY_PATH", "metrics/history.jsonl"))
+
+#: Rolling window for the ``metrics_daily`` SQLite table.
+RETENTION_DAYS = int(os.environ.get("METRICS_RETENTION_DAYS", "30"))
+
+DB_PATH = Path(os.environ.get("METRICS_DB_PATH", "metrics/metrics.sqlite3"))
 
 #: USD per 1k tokens / per tool call / per retry.  Override via env or pricing().
 DEFAULT_PRICING: Dict[str, float] = {
@@ -53,6 +75,9 @@ DEFAULT_PRICING: Dict[str, float] = {
 }
 
 LATENCY_QUANTILES = (50, 95, 99)
+
+#: Sentinel dimension used when a record does not declare a task type.
+UNKNOWN_TASK_TYPE = "unknown"
 
 
 def pricing() -> Dict[str, float]:
@@ -71,6 +96,16 @@ def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def day_key(ts: Optional[str] = None) -> str:
+    """UTC ``YYYY-MM-DD`` key used by the ``metrics_daily`` table."""
+    if ts:
+        try:
+            return datetime.fromisoformat(ts).astimezone(timezone.utc).date().isoformat()
+        except ValueError:
+            pass
+    return datetime.now(timezone.utc).date().isoformat()
+
+
 # --------------------------------------------------------------------------- #
 # records
 # --------------------------------------------------------------------------- #
@@ -82,40 +117,8 @@ class TaskRecord:
 
     task_id: str
     duration_ms: float
+    task_type: str = UNKNOWN_TASK_TYPE
     token_in: int = 0
     token_out: int = 0
     retry_count: int = 0
-    tool_calls_made: int = 0
-    cache_hit: bool = False
-    success: bool = True
-    kb_hit: bool = False
-    cost_usd: float = 0.0
-    tags: Dict[str, str] = field(default_factory=dict)
-    recorded_at: str = field(default_factory=utcnow)
-
-    def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
-
-
-def _cost(record: TaskRecord, book: Mapping[str, float]) -> float:
-    return (
-        record.token_in / 1000.0 * book["input_per_1k"]
-        + record.token_out / 1000.0 * book["output_per_1k"]
-        + record.tool_calls_made * book["tool_call"]
-        + record.retry_count * book["retry"]
-    )
-
-
-# --------------------------------------------------------------------------- #
-# statistics helpers
-# --------------------------------------------------------------------------- #
-
-
-def percentile(values: Sequence[float], q: float) -> float:
-    """Linear-interpolated percentile; ``q`` in [0, 100].  Returns 0.0 if empty."""
-    if not values:
-        return 0.0
-    ordered = sorted(float(v) for v in values)
-    if len(ordered) == 1:
-        return ordered[0]
-    pos = (len(ordered) - 1
+    tool_calls
