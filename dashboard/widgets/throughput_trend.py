@@ -141,41 +141,4 @@ export function OpsHealthWidget({
       lastAlertKey.current = key;
       alerts.forEach((a) => onAlert?.(a));
     }
-  }, [alerts, onAlert]);
-
-  const stats = useMemo(() => {
-    const tasks = data.map((d) => d.tasks);
-    const knowledgeGrowth = data.reduce((acc, d) => acc + d.knowledgeAdded, 0);
-    const latest = data[data.length - 1];
-    const base = tasks.length > baselineWindow ? baselineMean(tasks, tasks.length, baselineWindow) : mean(tasks);
-    const latestDrop = latest && base > 0 ? (base - latest.tasks) / base : 0;
-    return {
-      tasksToday: latest?.tasks ?? 0,
-      p95: latest?.p95LatencyMs ?? 0,
-      retry: latest?.retryRate ?? 0,
-      knowledgeGrowth,
-      knowledgeTotal: knowledgeBaseline != null ? knowledgeBaseline + knowledgeGrowth : undefined,
-      latestDrop,
-    };
-  }, [data, baselineWindow, knowledgeBaseline]);
-
-  const pad = 14;
-  const maxTasks = Math.max(1, ...data.map((d) => d.tasks));
-  const maxLatency = Math.max(1, ...data.map((d) => d.p95LatencyMs));
-  const maxRetry = Math.max(retryRateThreshold * 1.5, ...data.map((d) => d.retryRate));
-  const barW = data.length ? Math.max(2, width / data.length - 2) : 2;
-
-  const volumeBreach = stats.latestDrop > volumeDropThreshold;
-  const retryBreach = stats.retry > retryRateThreshold;
-
-  return (
-    <section
-      className="ops-health-widget"
-      aria-label="Ops health: 30-day volume, p95 latency and retry rate"
-      style={{ width }}
-    >
-      <header className="ops-health-widget__header">
-        <h3>Throughput &amp; Reliability — 30d</h3>
-        <span className="ops-health-widget__knowledge" title="Net new knowledge entries in the last 30 days">
-          Knowledge growth: <strong>+{stats.knowledgeGrowth}</strong>
-          {stats.knowledgeTotal != null && <em> (total {stats.knowledgeTotal})</em
+ 

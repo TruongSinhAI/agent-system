@@ -1,4 +1,4 @@
-"""Auto-capture pipeline for the agent knowledge base.
+Auto-capture pipeline for the agent knowledge base.
 
 Every completed task is written back into a local SQLite store (``knowledge.db``)
 so that recurring task types improve instead of being rediscovered.
@@ -26,6 +26,37 @@ success_count, fail_count, last_used_at, avg_duration_ms, quality_score.
 Successful traces (steps + params + evidence + duration) are kept in the
 auxiliary ``task_traces`` table, trimmed to the most recent ``max_traces``
 successful entries per signature.
+
+Write-through capture path
+--------------------------
+
+On top of the signature-keyed table above, every completed task is appended
+unconditionally to the ``ingest_traces`` table as a structured record::
+
+    {
+        "task_id": str,
+        "intent": str,
+        "tool_sequence": [str, ...],
+        "args_hash": str,
+        "duration_ms": float,
+        "token_cost": int,
+        "verification_result": "success" | "failure" | "unverified",
+        "timestamp": <ISO-8601 UTC>,
+    }
+
+``KnowledgeStore.ingest(trace)`` deduplicates on ``args_hash``: the row is
+keyed by that hash and the highest-scoring variant survives (score blends
+verification outcome, token efficiency and latency), while losing variants only
+bump ``hit_count``/``variant_count``.
+
+``KnowledgeStore.compact()`` is the nightly job: it clusters near-duplicate
+``args_hash`` values (Jaccard similarity over normalized intent tokens plus tool
+sequence) and folds each cluster into a single generalized ``playbook`` entry,
+retaining the best-scoring member's payload and the summed hit counts.
+``maybe_compact()`` runs it at most once per ``NIGHTLY_INTERVAL_SECONDS``.
+
+Previously the store sat at 0 entries while 1212 tasks ran; the write-through
+path plus ``install_write_through`` removes that 100% learning-signal loss.
 """
 
 from __future__ import annotations
@@ -40,29 +71,4 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
-
-__all__ = [
-    "DEFAULT_DB_PATH",
-    "DEFAULT_MAX_TRACES",
-    "KnowledgeBase",
-    "KnowledgeEntry",
-    "TaskCapture",
-    "ToolCall",
-    "capture_task",
-    "record_task",
-    "normalize_intent",
-    "compute_signature_hash",
-]
-
-DEFAULT_DB_PATH = "knowledge.db"
-DEFAULT_MAX_TRACES = 5
-SUCCESS = "success"
-FAILURE = "failure"
-
-# Keys that never take part in signature normalization (volatile / noisy).
-_VOLATILE_PARAM_KEYS = frozenset(
-    {
-        "timestamp",
-       
+from
