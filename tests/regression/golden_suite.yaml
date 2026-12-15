@@ -1,0 +1,66 @@
+```yaml
+# =============================================================================
+# tests/regression/golden_suite.yaml
+#
+# Prompt / model / tool-schema regression suite ("golden suite").
+#
+# Pins the 20 highest-volume task signatures observed in the execution log
+# (window: 2025-01-01 .. 2025-03-31, 1,842,607 spans, see meta.source_log)
+# into deterministic replay cases:
+#
+#   * each case carries a recorded golden output
+#   * each case carries an explicit tolerance spec (exact / semantic / schema)
+#   * `make regression` replays every case against MOCKED tool responses
+#     (no network, no live model side effects beyond the inference call)
+#     and exits non-zero on drift
+#   * CI runs `make regression` on every change that touches a prompt
+#     template, a model pin, or a tool schema
+#
+# Do not edit golden outputs by hand to make a failure go away. Update them
+# with `make regression-record` and get the diff reviewed.
+# =============================================================================
+
+version: 1
+suite: golden_suite
+schema_ref: schemas/golden_suite.schema.json
+
+meta:
+  name: Prompt / Model / Tool-Schema Regression Suite
+  source_log:
+    dataset: obs.execution_spans
+    window: { from: "2025-01-01", to: "2025-03-31" }
+    spans: 1842607
+    selection: top 20 by span_count on normalized signature
+    coverage: 0.6123            # share of all spans covered by these 20 signatures
+    ranking_query: |
+      SELECT signature, count(*) AS n
+      FROM obs.execution_spans
+      WHERE ts >= '2025-01-01' AND ts < '2025-04-01' AND status = 'ok'
+      GROUP BY signature ORDER BY n DESC LIMIT 20
+  owner: platform-inference
+  last_recorded_at: "2025-04-02T09:14:22Z"
+  recorder: tools/regression/record.py@2f31c0b
+
+# -----------------------------------------------------------------------------
+# Tolerance registry. Cases reference these by name; inline overrides allowed.
+# -----------------------------------------------------------------------------
+tolerance_specs:
+
+  exact_match_v1:
+    mode: exact
+    description: Byte-for-byte equality after deterministic normalization.
+    normalize:
+      - strip_trailing_whitespace
+      - collapse_crlf_to_lf
+      - strip_single_trailing_newline
+      - unicode_nfc
+    compare: sha256
+    allow_fields: []            # no field may differ
+    on_mismatch: fail
+    report: full_unified_diff
+
+  semantic_similarity_v1:
+    mode: semantic
+    description: >
+      Free-form prose. Fails if the embedding cosine similarity to the golden
+      output drops below `threshold`, or if any `must_include

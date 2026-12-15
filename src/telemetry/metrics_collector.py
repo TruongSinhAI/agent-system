@@ -1,8 +1,8 @@
-```python
 """Structured per-task telemetry for the `system` CLI.
 
 The collector replaces the legacy binary success/failure counter with a
-record-per-task telemetry stream:
+record-per-task telemetry stream that keeps the *shape* of a run, not just its
+verdict:
 
     {
       "task_id":          str,
@@ -10,22 +10,35 @@ record-per-task telemetry stream:
       "duration_ms":      int,
       "tokens_in":        int,
       "tokens_out":       int,
+      "cost_usd":         float,
       "tool_calls":       [str, ...],
+      "tool_call_count":  int,
       "retry_count":      int,
       "validation_score": float, # 0.0 - 10.0
       "verifier_name":    str,
-      "error_class":      str
+      "error_class":      str,
+      "silent_failure":   bool,  # "success" with empty/invalid output
+      "silent_failure_reason": str
     }
 
-Records are appended to daily JSONL snapshots under
-``data/metrics/daily/YYYY-MM-DD.jsonl`` (UTC calendar day, one JSON object per
-line) so that trends can be analysed offline.
+Records are persisted two ways:
+
+* ``data/metrics/tasks.parquet`` -- one flat row per task, written through
+  ``pandas``/``pyarrow`` when available (a ``tasks.jsonl`` sidecar is always
+  kept so nothing is lost when the parquet engine is missing).
+* ``data/metrics/daily/YYYY-MM-DD.jsonl`` -- daily JSONL snapshots (UTC
+  calendar day, one JSON object per line) for offline trend analysis.
+* ``data/metrics/daily_summary.json`` -- per-day rollups (p50/p95/p99 latency,
+  token + cost totals, tool-call and retry counts, silent-failure rate,
+  top-5 ``error_class`` histogram) merged in place on every flush.
 
 Command line usage::
 
     system metrics --window 7d
+    system status --metrics-window 7d
 
-prints p50/p95 latency, retry rate, mean validation_score and the top-5
+Both print p50/p95/p99 latency, token and cost totals, mean tool-call and
+retry counts, silent-failure rate, mean validation_score and the top-5
 ``error_class`` histogram for the requested window.
 """
 
@@ -37,51 +50,5 @@ import math
 import os
 import sys
 import threading
-from collections import Counter
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
-
-__all__ = [
-    "SCHEMA_VERSION",
-    "TaskTelemetry",
-    "MetricsSummary",
-    "MetricsCollector",
-    "parse_window",
-    "percentile",
-    "add_arguments",
-    "register",
-    "run",
-    "main",
-]
-
-SCHEMA_VERSION = 1
-UNKNOWN_ERROR_CLASS = "none"
-NO_VERIFIER = "unspecified"
-VALIDATION_SCORE_MIN = 0.0
-VALIDATION_SCORE_MAX = 10.0
-TOP_N_ERROR_CLASSES = 5
-DEFAULT_WINDOW = "7d"
-DAILY_DIRNAME = "daily"
-METRICS_ROOT = Path(os.environ.get("SYSTEM_METRICS_DIR", "data/metrics"))
-
-_WINDOW_UNITS = {
-    "s": timedelta(seconds=1),
-    "m": timedelta(minutes=1),
-    "h": timedelta(hours=1),
-    "d": timedelta(days=1),
-    "w": timedelta(weeks=1),
-}
-
-
-# --------------------------------------------------------------------------- #
-# helpers
-# --------------------------------------------------------------------------- #
-def utcnow() -> datetime:
-    """Timezone-aware current UTC time."""
-    return datetime.now(timezone.utc)
-
-
-def parse_window(spec: str) -> timedelta:
-    """Parse a human window spec such as ``
+from collections import Counter, defaultdict
+from dataclasses import asdict,

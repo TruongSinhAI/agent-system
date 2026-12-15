@@ -1,0 +1,194 @@
+```markdown
+# Output Validation Rules
+
+## Purpose
+
+After every task completes, run a fixed set of output-validation checks. A check
+may downgrade a task's reported status from `success` to `degraded`. This
+document defines the rules, the downgrade behavior, and the logging contract.
+
+## When validation runs
+
+Validation runs **after every task**, immediately after the task's primary
+output has been produced and before the task result is handed to the caller or
+persisted to the run log.
+
+Ordering:
+
+1. Task executes and produces a result object.
+2. `output_validator.run(task_signature, declared_schema, result)` is invoked.
+3. Each rule below is evaluated independently; all results are collected.
+4. If any rule reports a violation, the task status is downgraded
+   `success` → `degraded`. Violations are logged as specified below.
+5. The (possibly downgraded) status is returned/persisted.
+
+Validation is non-fatal: an exception inside the validator is logged as a
+`validator_error` event and never blocks or fails the task itself.
+
+## Rules
+
+### (a) Empty-result rule — `empty_result`
+
+Flags tasks that produced no meaningful primary output.
+
+A violation is raised when the **primary output field** (the field named by
+`primary_output_field` for the task signature; default `result`) satisfies any
+of:
+
+- value is `null` or absent;
+- value is an empty string, empty array, or empty object;
+- value is a scalar whose trimmed string length is **under 20 characters**.
+
+```yaml
+empty_result:
+  primary_output_field: result
+  min_length: 20
+```
+
+Notes:
+- Length is measured on the trimmed string form of the value.
+- For structured values, length is measured on the canonical JSON serialization.
+- If the task signature declares no primary output field, the rule is skipped
+  and logged as `skipped`, not as a violation.
+
+### (b) Schema-conformance rule — `schema_violation`
+
+Validates the task output against the task's **declared output schema**
+(`output_schema` on the task definition).
+
+A violation is raised when the output does not validate, including:
+
+- missing required fields;
+- unknown fields when the schema forbids additional properties;
+- type mismatches;
+- failed format / enum / range / pattern constraints.
+
+```yaml
+schema_conformance:
+  source: task.output_schema
+  strict_unknown_fields: true
+```
+
+Notes:
+- If a task declares no output schema, the rule is skipped and logged as
+  `skipped`.
+- Schema resolution failures (invalid or unresolvable schema) are logged as
+  `validator_error`, not as a task violation.
+
+### (c) Anomaly rule — `duration_anomaly`
+
+Flags runs whose duration is implausibly long relative to historical behavior.
+
+A violation is raised when:
+
+```
+duration_ms > 5 * rolling_p95(task_signature)
+```
+
+where `rolling_p95(task_signature)` is the p95 of `duration_ms` observed over the
+rolling window for that task signature.
+
+```yaml
+duration_anomaly:
+  multiplier: 5.0
+  metric: duration_ms
+  group_by: task_signature
+  rolling_window: 200        # most recent N completed runs
+  min_samples: 20            # below this, rule is skipped
+  percentiles_exclude: [degraded]   # only successful runs feed the baseline
+```
+
+Notes:
+- The rule is **skipped** (logged as `skipped`) when the window has fewer than
+  `min_samples` observations, or when `rolling_p95` is zero/unknown.
+- The baseline is computed from completed runs only; `degraded` and `failed`
+  runs do not update the baseline.
+- The current run is added to the window after validation completes.
+
+## Downgrade semantics
+
+- Downgrade is `success` → `degraded` only. It never upgrades a status and never
+  applies to `failed`.
+- A task with multiple violations is downgraded once and logged once per
+  violated rule (see below).
+- `degraded` is a reporting status. It does **not** alter retries, side effects,
+  or downstream control flow unless a caller explicitly opts in.
+
+## Logging
+
+Every violation is appended as one JSON object per line to:
+
+```
+data/metrics/degraded_events.jsonl
+```
+
+Example record:
+
+```json
+{"ts":"2024-05-14T09:12:44.310Z","task_signature":"summarize_document","task_id":"t_8f2c1","rule":"empty_result","severity":"downgrade","primary_output_field":"result","detail":{"length":7,"threshold":20},"reported_status":"degraded","success_rate_impact":"none"}
+```
+
+Record fields:
+
+| Field | Description |
+| --- | --- |
+| `ts` | ISO-8601 UTC timestamp |
+| `task_signature` | Stable signature identifying the task type |
+| `task_id` | Identifier of the run that violated |
+| `rule` | `empty_result` \| `schema_violation` \| `duration_anomaly` \| `validator_error` |
+| `severity` | `downgrade` for violations; `info` for `skipped` / `validator_error` |
+| `detail` | Rule-specific evidence (length, schema path, duration vs. p95, …) |
+| `reported_status` | Status reported to the caller after downgrade |
+| `success_rate_impact` | Always `none` during rollout (see below) |
+
+## Success-rate reporting (rollout safety)
+
+During rollout, output-validation results are **observational only**:
+
+- The reported success rate continues to be computed from the pre-existing
+  definition (`success` / `failed` as before).
+- `degraded` events are written to `data/metrics/degraded_events.jsonl` and are
+  **excluded** from the success-rate numerator and denominator.
+- Existing dashboards therefore remain stable and unchanged.
+
+Dashboard and metric changes are a separate, later step. Before any change to
+success-rate definitions, verify that:
+
+1. `degraded_events.jsonl` volume has stabilized for at least one full reporting
+   cycle;
+2. per-rule violation rates are reviewed for false-positive noise (especially
+   `empty_result` on legitimately short outputs and `duration_anomaly` on cold
+   windows);
+3. the affected dashboards are identified and updated in the same change.
+
+## Configuration summary
+
+```yaml
+output_validation:
+  enabled: true
+  run_after: every_task
+  log_path: data/metrics/degraded_events.jsonl
+  downgrade:
+    from: success
+    to: degraded
+  rules:
+    empty_result:
+      enabled: true
+      primary_output_field: result
+      min_length: 20
+    schema_conformance:
+      enabled: true
+      source: task.output_schema
+      strict_unknown_fields: true
+    duration_anomaly:
+      enabled: true
+      metric: duration_ms
+      group_by: task_signature
+      multiplier: 5.0
+      rolling_window: 200
+      min_samples: 20
+  reporting:
+    success_rate_definition: unchanged
+    include_degraded_in_success_rate: false
+```
+```
