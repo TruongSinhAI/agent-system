@@ -76,3 +76,29 @@ Tasks that pass without an assertion are logged with `confidence: low` and are *
 ### 2.10.5 Daily `verify-audit` job
 
 A daily `verify-audit` job samples **5% of completed tasks** (rounded up, minimum one per task type with any completions that day) and **re-runs the full `strict_verify` assertion set** against each sampled task's recorded output and observed side-effects. Audit results are appended to the task's own record as `audit: pass|fail` and are counted separately from the original gate stages, so an audit failure never rewrites the original verdict but does decrement the task's verified-run tally toward the 3-run KB threshold. Audit failures are reported as their own line in the daily summary alongside `verified` and `assumed_success` counts.
+
+### 2.10.6 Post-condition verification rule and `unverified` threshold
+
+Every task must declare an **`expected_output_check`** at emit time, and the runner must evaluate that check **before** marking the task `success`. The declaration is mandatory and must take exactly one of three forms:
+
+- `non_empty_result` — the result payload is present and non-empty.
+- `schema_match` — the result re-validates against the task's declared output schema.
+- `explicit_assertion` — one or more named assertions, each with its own `expected` and `observed` value, evaluated independently.
+
+A task with no `expected_output_check` declaration is rejected at emit time; it cannot be run to `success`. If a task **produces an output but the declared check cannot be evaluated** — the check references a field that was never emitted, the side-effect target is unreachable, the assertion's observed value cannot be read, or the check itself errors — the task is recorded `outcome: unverified`, **not** `success`. An unevaluable check is never treated as a pass, and an uncheckable output is never promoted to success by inference.
+
+```yaml
+post_condition:
+  required_declaration: expected_output_check
+  allowed_forms:
+    - non_empty_result
+    - schema_match
+    - explicit_assertion
+  evaluate_before: success
+  missing_declaration: reject_at_emit
+  unevaluable_check:
+    outcome: unverified
+    never: success
+```
+
+**Threshold rule.** Any `task_type` whose `unverified` count exceeds **20% of its completions** in a rolling **24h window** is flagged. The flag is raised per `task_type`, not globally, and is reported in the daily summary as `unverified_threshold_breach` with the task type, its `unverified` count, its completion count, and the observed percentage. A flagged task type keeps running, but its outputs remain excluded from KB auto-capture and from `strict_success_rate` numerator credit until the 24h-window ratio falls back to 20% or below.

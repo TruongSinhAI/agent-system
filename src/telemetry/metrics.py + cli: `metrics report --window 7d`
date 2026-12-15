@@ -1,0 +1,255 @@
+"""Task-level telemetry: per-task timing/cost capture, aggregation, weekly digest, and
+persistent daily rollups at ``metrics/daily.jsonl``.
+
+Captured per task
+-----------------
+``duration_ms``, ``input_tokens``, ``output_tokens``, ``tool_call_count``,
+``retry_count``.
+
+Aggregations
+------------
+p50 / p95 / p99 latency and mean tokens, bucketed by ``task_type``.
+
+Digest
+------
+Weekly report with the 5 slowest task types, the 5 most expensive, and a
+retry-rate column.
+
+Persistence
+-----------
+One JSON object per line per day in ``metrics/daily.jsonl`` so week-over-week
+trends stay comparable (identical schema, identical rounding).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import threading
+import time
+from collections import defaultdict
+from contextlib import contextmanager
+from dataclasses import dataclass, field, asdict
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
+
+METRICS_DIR = Path(os.environ.get("TASK_METRICS_DIR", "metrics"))
+DAILY_FILE = METRICS_DIR / "daily.jsonl"
+DIGEST_FILE = METRICS_DIR / "weekly_digest.md"
+
+SCHEMA_VERSION = 1
+TOP_N = 5
+PERCENTILES = (50, 95, 99)
+
+# ---------------------------------------------------------------------------
+# Per-task record
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class TaskRecord:
+    """One completed task's timing and cost. Immutable once recorded."""
+
+    task_id: str
+    task_type: str
+    duration_ms: int
+    input_tokens: int
+    output_tokens: int
+    tool_call_count: int
+    retry_count: int
+    started_at: str
+    ended_at: str
+    day: str
+    week: str
+    ok: bool = True
+    error: Optional[str] = None
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+# ---------------------------------------------------------------------------
+# Collection
+# ---------------------------------------------------------------------------
+
+
+class TaskMetrics:
+    """Thread-safe in-memory collector with an optional JSONL sink."""
+
+    def __init__(
+        self,
+        daily_file: Path | str = DAILY_FILE,
+        clock=time.time,
+        auto_flush: bool = True,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._records: List[TaskRecord] = []
+        self._daily_file = Path(daily_file)
+        self._clock = clock
+        self._auto_flush = auto_flush
+
+    # -- capture ---------------------------------------------------------
+
+    @contextmanager
+    def track(
+        self,
+        task_id: str,
+        task_type: str,
+        *,
+        ok: bool = True,
+        error: Optional[str] = None,
+    ) -> Iterator["TaskHandle"]:
+        """Context manager that times a task and records it on exit."""
+        handle = TaskHandle(self, task_id, task_type, start=self._clock())
+        try:
+            with handle:
+                yield handle
+        except Exception as exc:  # failed tasks still count toward retry rate
+            handle.finish(ok=False, error=f"{type(exc).__name__}: {exc}")
+            raise
+
+    def record(
+        self,
+        *,
+        task_id: str,
+        task_type: str,
+        duration_ms: int,
+        input_tokens: int,
+        output_tokens: int,
+        tool_call_count: int = 0,
+        retry_count: int = 0,
+        started_at: Optional[float] = None,
+        ok: bool = True,
+        error: Optional[str] = None,
+    ) -> TaskRecord:
+        end = self._clock()
+        start = started_at if started_at is not None else end
+        rec = TaskRecord(
+            task_id=task_id,
+            task_type=task_type,
+            duration_ms=max(0, int(round((end - start) * 1000))),
+            input_tokens=int(input_tokens),
+            output_tokens=int(output_tokens),
+            tool_call_count=int(tool_call_count),
+            retry_count=int(retry_count),
+            started_at=_iso(start),
+            ended_at=_iso(end),
+            day=_day(start),
+            week=_week(start),
+            ok=ok,
+            error=error,
+        )
+        with self._lock:
+            self._records.append(rec)
+        if self._auto_flush:
+            self.append_daily(rec)
+        return rec
+
+    # -- read ------------------------------------------------------------
+
+    def records(self) -> List[TaskRecord]:
+        with self._lock:
+            return list(self._records)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._records)
+
+    # -- persistence -----------------------------------------------------
+
+    def append_daily(self, rec: TaskRecord) -> None:
+        """Append one task line; rollups are derived on read for idempotency."""
+        self._daily_file.parent.mkdir(parents=True, exist_ok=True)
+        line = {"schema": SCHEMA_VERSION, **rec.to_dict()}
+        with self._daily_file.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line, sort_keys=True) + "\n")
+
+    def flush(self, records: Optional[Iterable[TaskRecord]] = None) -> int:
+        recs = list(records) if records is not None else self.records()
+        self._daily_file.parent.mkdir(parents=True, exist_ok=True)
+        with self._daily_file.open("a", encoding="utf-8") as fh:
+            for rec in recs:
+                fh.write(json.dumps({"schema": SCHEMA_VERSION, **rec.to_dict()}, sort_keys=True) + "\n")
+        return len(recs)
+
+
+class TaskHandle:
+    """Mutable handle handed to callers so they can add tokens/tool calls."""
+
+    def __init__(self, collector: TaskMetrics, task_id: str, task_type: str, start: float) -> None:
+        self._collector = collector
+        self._task_id = task_id
+        self._task_type = task_type
+        self._start = start
+        self._end: Optional[float] = None
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.tool_call_count = 0
+        self.retry_count = 0
+
+    def add_tokens(self, input_tokens: int = 0, output_tokens: int = 0) -> None:
+        self.input_tokens += int(input_tokens)
+        self.output_tokens += int(output_tokens)
+
+    def add_tool_call(self) -> None:
+        self.tool_call_count += 1
+
+    def add_retry(self) -> None:
+        self.retry_count += 1
+
+    def __enter__(self) -> "TaskHandle":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if self._end is None:
+            self.finish(ok=exc_type is None, error=f"{exc_type.__name__}: {exc}" if exc else None)
+        return False
+
+    def finish(self, *, ok: bool = True, error: Optional[str] = None) -> TaskRecord:
+        if self._end is not None:
+            raise RuntimeError("task handle already finished")
+        self._end = self._collector._clock()
+        return self._collector.record(
+            task_id=self._task_id,
+            task_type=self._task_type,
+            duration_ms=int(round((self._end - self._start) * 1000)),
+            input_tokens=self.input_tokens,
+            output_tokens=self.output_tokens,
+            tool_call_count=self.tool_call_count,
+            retry_count=self.retry_count,
+            started_at=self._start,
+            ok=ok,
+            error=error,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Aggregation
+# ---------------------------------------------------------------------------
+
+
+def percentile(values: Sequence[float], pct: float) -> float:
+    """Nearest-rank-free linear interpolation; 0.0 for empty input."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return float(ordered[0])
+    pos = (len(ordered) - 1) * (pct / 100.0)
+    lo, hi = math.floor(pos), math.ceil(pos)
+    if lo == hi:
+        return float(ordered[int(pos)])
+    return float(ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo))
+
+
+@dataclass
+class TaskTypeAggregate:
+    task_type: str
+    task_count: int
+    p50_ms: float

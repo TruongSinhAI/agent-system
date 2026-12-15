@@ -1,0 +1,194 @@
+"""Retrieval layer for the task executor.
+
+Runs *before* task execution:
+
+1. tokenizes the incoming task description,
+2. scores every entry in ``knowledge/store.jsonl`` with BM25 plus an exact
+   ``task_signature`` match bonus,
+3. returns the top 5 entries,
+4. injects them into the system prompt under a ``## Prior successful approaches``
+   block,
+5. bumps ``hit_count`` / ``last_used_at`` on every returned entry so that
+   entries which are never retrieved decay out of the effective ranking.
+
+CLI:
+
+    kb stats          total entries, top-10 by hit_count, 50 least-used entries
+    kb prune [--dry-run] [--keep 200]
+    kb retrieve "..."  debug a single retrieval
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+import time
+from dataclasses import dataclass, field
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+# --------------------------------------------------------------------------- #
+# configuration
+# --------------------------------------------------------------------------- #
+
+STORE_PATH = os.environ.get("KB_STORE", "knowledge/store.jsonl")
+
+TOP_K = 5                 # entries injected into the prompt
+BM25_K1 = 1.5
+BM25_B = 0.75
+SIGNATURE_BONUS = 6.0     # exact task_signature match bonus, in BM25 units
+DECAY_HALF_LIFE_DAYS = 30.0
+MIN_SCORE = 0.5           # below this an entry is not worth injecting
+MAX_ENTRY_CHARS = 400     # per-entry truncation when building the prompt
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-_'][a-z0-9]+)*")
+_STOPWORDS = frozenset(
+    """a an and are as at be but by for from had has have i if in into is it its
+    of on or so that the their then there these they this to was were will with
+    you your""".split()
+)
+
+
+# --------------------------------------------------------------------------- #
+# tokenization
+# --------------------------------------------------------------------------- #
+
+def tokenize(text: str) -> List[str]:
+    """Lowercase word tokenization with stopword removal and light stemming."""
+    out: List[str] = []
+    for tok in _TOKEN_RE.findall(text.lower()):
+        if len(tok) < 2 or tok in _STOPWORDS:
+            continue
+        if len(tok) > 4 and tok.endswith("ing"):
+            tok = tok[:-3]
+        elif len(tok) > 3 and tok.endswith("es") and tok[-3] in "sxez":
+            tok = tok[:-2]
+        elif len(tok) > 3 and tok.endswith("s") and not tok.endswith("ss"):
+            tok = tok[:-1]
+        out.append(tok)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# store
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class Entry:
+    id: str
+    task_signature: str = ""
+    text: str = ""
+    tokens: List[str] = field(default_factory=list)
+    hit_count: int = 0
+    last_used_at: Optional[float] = None
+    created_at: float = field(default_factory=time.time)
+    raw: Dict = field(default_factory=dict)
+
+    @property
+    def age_days(self) -> float:
+        ref = self.last_used_at if self.last_used_at else self.created_at
+        return max(0.0, (time.time() - ref) / 86400.0)
+
+    def decayed_score(self, score: float) -> float:
+        """Exponential decay of an unused entry's effective score."""
+        half = DECAY_HALF_LIFE_DAYS
+        return score * math.pow(0.5, self.age_days / half)
+
+
+class KnowledgeStore:
+    def __init__(self, path: str = STORE_PATH) -> None:
+        self.path = path
+        self.entries: Dict[str, Entry] = {}
+        self.doc_len: Dict[str, int] = {}
+        self.avg_len: float = 0.0
+        self.df: Dict[str, int] = {}
+        self.n_docs: int = 0
+        self._dirty = False
+
+    # -- load / save ------------------------------------------------------ #
+
+    def load(self) -> "KnowledgeStore":
+        if not os.path.exists(self.path):
+            return self
+        with open(self.path, "r", encoding="utf-8") as fh:
+            for lineno, line in enumerate(fh, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    print(f"[kb] skipping malformed line {lineno}", file=sys.stderr)
+                    continue
+                eid = str(rec.get("id") or rec.get("task_signature") or f"e{lineno}")
+                text = rec.get("text") or rec.get("approach") or rec.get("notes") or ""
+                ent = Entry(
+                    id=eid,
+                    task_signature=str(rec.get("task_signature") or ""),
+                    text=text,
+                    tokens=tokenize(f"{rec.get('task_signature','')} {text}"),
+                    hit_count=int(rec.get("hit_count") or 0),
+                    last_used_at=rec.get("last_used_at"),
+                    created_at=float(rec.get("created_at") or time.time()),
+                    raw=rec,
+                )
+                self.entries[eid] = ent
+        self._index()
+        return self
+
+    def _index(self) -> None:
+        self.doc_len = {e.id: len(e.tokens) for e in self.entries.values()}
+        self.n_docs = len(self.doc_len)
+        self.avg_len = (sum(self.doc_len.values()) / self.n_docs) if self.n_docs else 0.0
+        df: Dict[str, int] = {}
+        for e in self.entries.values():
+            for t in set(e.tokens):
+                df[t] = df.get(t, 0) + 1
+        self.df = df
+
+    def save(self) -> None:
+        if not self._dirty:
+            return
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            for e in self.entries.values():
+                rec = dict(e.raw)
+                rec.update(
+                    id=e.id,
+                    task_signature=e.task_signature,
+                    text=e.text,
+                    hit_count=e.hit_count,
+                    last_used_at=e.last_used_at,
+                    created_at=e.created_at,
+                )
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        os.replace(tmp, self.path)
+        self._dirty = False
+
+    # -- scoring ---------------------------------------------------------- #
+
+    def _idf(self, term: str) -> float:
+        df = self.df.get(term, 0)
+        return math.log(1.0 + (self.n_docs - df + 0.5) / (df + 0.5))
+
+    def bm25(self, query: List[str], entry: Entry) -> float:
+        if not entry.tokens or not query:
+            return 0.0
+        tf: Dict[str, int] = {}
+        for t in query:
+            tf[t] = tf.get(t, 0) + 1
+        dl = self.doc_len.get(entry.id, 0) or 1
+        avg = self.avg_len or 1.0
+        score = 0.0
+        counts: Dict[str, int] = {}
+        for t in entry.tokens:
+            counts[t] = counts.get(t, 0) + 1
+        for t, q in tf.items():
+            f = counts.get(t, 0)
+            if f:
+                score += self._idf(t) * (f * (BM25_K1 + 1.0)) / (
+                    f + BM25_K1 * (1.0 - BM25_B + BM25_B

@@ -1,0 +1,253 @@
+"""A/B experiment runner for prompt / tool-sequence variants.
+
+For a given ``task_type`` the runner deterministically splits incoming tasks by
+``hash(task_id) % 2`` across two variants.  Both variants are drawn from the
+top-scoring knowledge entries for the task signature, so the experiment always
+compares the two most promising known patterns rather than arbitrary strings.
+
+Every task execution is logged with the ``variant_id`` that served it.  At day 3
+the runner aggregates win rate and mean duration per variant and promotes the
+winner back into the knowledge store as the new preferred pattern for that
+signature.
+
+CLI:
+    experiment list
+    experiment promote <id>
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import statistics
+import sys
+import time
+from dataclasses import dataclass, field, asdict
+from datetime import datetime, timezone
+from typing import Callable, Dict, Iterable, List, Optional, Sequence
+
+DEFAULT_DAY = 3
+VARIANT_COUNT = 2
+
+
+# --------------------------------------------------------------------------- #
+# Knowledge store
+# --------------------------------------------------------------------------- #
+@dataclass
+class KnowledgeEntry:
+    """A single reusable pattern (prompt template or tool sequence)."""
+
+    entry_id: str
+    signature: str
+    task_type: str
+    pattern: str
+    score: float = 0.0
+    preferred: bool = False
+    created_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+class KnowledgeStore:
+    """Minimal in-memory knowledge store keyed by task signature."""
+
+    def __init__(self) -> None:
+        self._entries: Dict[str, List[KnowledgeEntry]] = {}
+
+    def add(self, entry: KnowledgeEntry) -> None:
+        self._entries.setdefault(entry.signature, []).append(entry)
+
+    def top(self, signature: str, n: int = VARIANT_COUNT) -> List[KnowledgeEntry]:
+        entries = sorted(
+            self._entries.get(signature, []), key=lambda e: (-e.score, e.entry_id)
+        )
+        return entries[:n]
+
+    def preferred(self, signature: str) -> Optional[KnowledgeEntry]:
+        for entry in self._entries.get(signature, []):
+            if entry.preferred:
+                return entry
+        return None
+
+    def promote(self, entry: KnowledgeEntry) -> KnowledgeEntry:
+        """Mark ``entry`` as the preferred pattern for its signature."""
+        for other in self._entries.get(entry.signature, []):
+            other.preferred = False
+        entry.preferred = True
+        entry.score = max(entry.score, 1.0)
+        return entry
+
+    def all_entries(self) -> List[KnowledgeEntry]:
+        return [e for entries in self._entries.values() for e in entries]
+
+
+# --------------------------------------------------------------------------- #
+# Experiment model
+# --------------------------------------------------------------------------- #
+@dataclass
+class Variant:
+    variant_id: str
+    arm: int
+    entry_id: str
+    pattern: str
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class TaskRecord:
+    task_id: str
+    task_type: str
+    signature: str
+    experiment_id: str
+    variant_id: str
+    arm: int
+    won: bool
+    duration_s: float
+    started_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class Experiment:
+    experiment_id: str
+    task_type: str
+    signature: str
+    variants: List[Variant]
+    created_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+    day: int = DEFAULT_DAY
+    closed: bool = False
+    records: List[TaskRecord] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "experiment_id": self.experiment_id,
+            "task_type": self.task_type,
+            "signature": self.signature,
+            "created_at": self.created_at,
+            "day": self.day,
+            "closed": self.closed,
+            "variants": [v.to_dict() for v in self.variants],
+            "tasks": len(self.records),
+        }
+
+
+# --------------------------------------------------------------------------- #
+# Runner
+# --------------------------------------------------------------------------- #
+class ExperimentRunner:
+    """Splits tasks by ``hash(task_id) % 2`` and logs the serving variant."""
+
+    def __init__(
+        self,
+        store: Optional[KnowledgeStore] = None,
+        day: int = DEFAULT_DAY,
+    ) -> None:
+        self.store = store or KnowledgeStore()
+        self.day = day
+        self.experiments: Dict[str, Experiment] = {}
+        self._by_task_type: Dict[str, str] = {}
+
+    # -- variant selection ------------------------------------------------- #
+    @staticmethod
+    def arm_for(task_id: str) -> int:
+        """Deterministic 0/1 split derived from the task id."""
+        digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+        return int(digest, 16) % VARIANT_COUNT
+
+    def signature_for(self, task_type: str) -> str:
+        return f"{task_type}:pattern"
+
+    def start(self, task_type: str) -> Experiment:
+        existing = self._by_task_type.get(task_type)
+        if existing:
+            return self.experiments[existing]
+
+        signature = self.signature_for(task_type)
+        top = self.store.top(signature, VARIANT_COUNT)
+        if not top:
+            raise ValueError(f"no knowledge entries for signature {signature!r}")
+        while len(top) < VARIANT_COUNT:  # pad with the best known pattern
+            top.append(top[-1])
+
+        variants = [
+            Variant(
+                variant_id=f"{task_type}-v{arm}",
+                arm=arm,
+                entry_id=entry.entry_id,
+                pattern=entry.pattern,
+            )
+            for arm, entry in enumerate(top)
+        ]
+        experiment = Experiment(
+            experiment_id=f"exp-{task_type}-{int(time.time())}",
+            task_type=task_type,
+            signature=signature,
+            variants=variants,
+            day=self.day,
+        )
+        self.experiments[experiment.experiment_id] = experiment
+        self._by_task_type[task_type] = experiment.experiment_id
+        return experiment
+
+    # -- execution --------------------------------------------------------- #
+    def run(
+        self,
+        task_id: str,
+        task_type: str,
+        execute: Callable[[str], bool],
+        duration_s: float,
+    ) -> TaskRecord:
+        experiment = self.start(task_type)
+        arm = self.arm_for(task_id)
+        variant = experiment.variants[arm]
+        won = bool(execute(variant.pattern))
+        record = TaskRecord(
+            task_id=task_id,
+            task_type=task_type,
+            signature=experiment.signature,
+            experiment_id=experiment.experiment_id,
+            variant_id=variant.variant_id,
+            arm=arm,
+            won=won,
+            duration_s=duration_s,
+        )
+        experiment.records.append(record)
+        return record
+
+    # -- analysis ---------------------------------------------------------- #
+    def stats(self, experiment: Experiment) -> Dict[str, dict]:
+        out: Dict[str, dict] = {}
+        for variant in experiment.variants:
+            served = [r for r in experiment.records if r.variant_id == variant.variant_id]
+            durations = [r.duration_s for r in served]
+            out[variant.variant_id] = {
+                "variant_id": variant.variant_id,
+                "arm": variant.arm,
+                "entry_id": variant.entry_id,
+                "tasks": len(served),
+                "wins": sum(1 for r in served if r.won),
+                "win_rate": (
+                    sum(1 for r in served if r.won) / len(served) if served else 0.0
+                ),
+                "mean_duration_s": (
+                    statistics.fmean(durations) if durations else 0.0
+                ),
+            }
+        return out
+
+    def due(self, experiment: Experiment) -> bool:
+        return not experiment.closed
+
+    def evaluate(self, experiment: Experiment) ->
