@@ -88,6 +88,49 @@ verification:
   unverified_excluded_from_success_counts: true
   never_reclassify_unverified_as_success: true
 
+verification_gate:
+  enabled: true
+  applies_when_any:
+    - modified_executable_file_count_gte: 1
+    - touched_file_count_gte: 3
+    - dependency_added_gte: 1
+  required_commands:
+    - build
+    - test
+    - lint
+  required_command_source: project_configured_scripts
+  commands_must_all_be_run: true
+  raw_output_must_be_recorded: true
+  raw_output_destination: task_log
+  raw_output_inclusion: verbatim_untrimmed
+  record_before_success_marking: true
+  missing_raw_output_outcome: unverified
+  gate_not_run_outcome: unverified
+  all_commands_must_exit_zero: true
+  non_zero_exit_outcome: failed
+  failure_must_be_logged_with_taxonomy: true
+  failure_taxonomy:
+    - syntax
+    - dependency
+    - test_assertion
+    - environment
+    - unknown
+  taxonomy_field: failure_taxonomy_tag
+  taxonomy_required_on_non_zero_exit: true
+  unknown_tag_requires_note: true
+  gate_result_values:
+    - pass
+    - fail
+    - unverified
+  gate_record_fields:
+    - gate_applied
+    - gate_trigger_reason
+    - commands_run
+    - commands_exit_codes
+    - raw_output_recorded
+    - failure_taxonomy_tag
+    - gate_result
+
 success_criteria:
   evaluated_before_marking_successful: true
   all_conditions_required: true
@@ -215,7 +258,36 @@ reporting:
     - unverified_count
     - retries_to_success
     - partial_completion
+  per_task_telemetry:
+    logged_for_every_task: true
+    fields:
+      - task_id
+      - task_category
+      - latency_ms
+      - iteration_count
+      - retry_count
+      - touched_file_count
+      - modified_executable_file_count
+      - dependencies_added
+      - verification_gate_result
+      - failure_taxonomy_tag
+    latency_measurement: wall_clock_from_task_start_to_terminal_status
+    latency_required_unit: milliseconds
+    iteration_count_definition: total_agent_turns_consumed_including_failed_attempts
+    retry_count_definition: retries_consumed_before_terminal_status
+    task_category_values:
+      - feature
+      - bugfix
+      - refactor
+      - chore
+      - documentation
+      - investigation
+    missing_telemetry_outcome: unverified
+    telemetry_required_before_daily_report: true
   counters:
     retries_to_success:
       definition: attempts_consumed_before_the_first_success
       counted_when: task_reaches_success_after
+  daily_report:
+    required_sections:
+      -
