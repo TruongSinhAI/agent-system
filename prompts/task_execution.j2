@@ -1,0 +1,202 @@
+```python
+"""Task prompt template with conditional knowledge-base (KB) retrieval.
+
+Before a task is executed, the prompt builder performs a similarity search over
+the knowledge store for the *normalized task signature*.  If the best match
+clears the acceptance threshold, a `## Prior Successful Approach` section is
+injected into the prompt (blessed recipe + grounding requirement), capped so it
+cannot crowd out the actual task.  Retrieval misses are marked with an explicit
+`<!-- no prior recipe found -->` comment so that misses and hits are
+distinguishable in the telemetry.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable, Sequence
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+KB_MATCH_THRESHOLD = 0.85
+KB_INJECTED_BLOCK_TOKEN_CAP = 400
+NO_RECIPE_MARKER = "<!-- no prior recipe found -->"
+TRUNCATION_MARKER = "<!-- kb recipe truncated to fit token cap -->"
+
+# Rough heuristic: ~4 characters per token.  Swap in a real tokenizer if one is
+# available in the environment; the cap only needs to be conservative.
+CHARS_PER_TOKEN = 4
+
+
+# ---------------------------------------------------------------------------
+# Data model
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class KBEntry:
+    kb_entry_id: str
+    signature: str
+    score: float
+    tool_call_order: Sequence[str] = ()
+    arguments_that_worked: Sequence[str] = ()
+    known_pitfalls: Sequence[str] = ()
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class RetrievalOutcome:
+    """Result of the pre-execution KB lookup, recorded for telemetry."""
+
+    kb_entry_id: str | None
+    score: float | None
+    hit: bool
+    injected_tokens: int
+    truncated: bool
+    reason: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Signature normalization
+# ---------------------------------------------------------------------------
+
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "the", "to", "for", "of", "on", "in", "with", "and", "or",
+        "please", "task", "do", "make", "run", "we", "i", "need", "want",
+    }
+)
+
+
+def normalize_task_signature(task_text: str) -> str:
+    """Reduce free-form task text to a comparable signature string.
+
+    Lowercases, strips punctuation, drops stopwords and boilerplate, and
+    collapses whitespace so that semantically equivalent task phrasings map to
+    the same retrieval key.
+    """
+    text = task_text.lower()
+    text = re.sub(r"\{[^{}]*\}", " ", text)          # drop template slots
+    text = re.sub(r"[^a-z0-9\s-]", " ", text)        # drop punctuation
+    tokens = [t for t in text.split() if t not in _STOPWORDS]
+    return " ".join(tokens).strip()
+
+
+# ---------------------------------------------------------------------------
+# Knowledge store (interface + in-memory reference implementation)
+# ---------------------------------------------------------------------------
+
+
+class KnowledgeStore:
+    """Similarity search over blessed recipes.
+
+    Implementations must provide `search(signature) -> list[KBEntry]` ordered by
+    descending similarity score in the range [0.0, 1.0].
+    """
+
+    def search(self, signature: str, k: int = 1) -> list[KBEntry]:  # pragma: no cover
+        raise NotImplementedError
+
+
+def _jaccard_similarity(a: str, b: str) -> float:
+    sa, sb = set(a.split()), set(b.split())
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / len(sa | sb)
+
+
+class InMemoryKnowledgeStore(KnowledgeStore):
+    """Reference implementation using token-set Jaccard similarity."""
+
+    def __init__(self, entries: Iterable[KBEntry] = ()) -> None:
+        self._entries: list[KBEntry] = list(entries)
+
+    def add(self, entry: KBEntry) -> None:
+        self._entries.append(entry)
+
+    def search(self, signature: str, k: int = 1) -> list[KBEntry]:
+        scored = [
+            KBEntry(
+                kb_entry_id=e.kb_entry_id,
+                signature=e.signature,
+                score=_jaccard_similarity(signature, e.signature),
+                tool_call_order=e.tool_call_order,
+                arguments_that_worked=e.arguments_that_worked,
+                known_pitfalls=e.known_pitfalls,
+                payload=e.payload,
+            )
+            for e in self._entries
+        ]
+        scored.sort(key=lambda e: e.score, reverse=True)
+        return scored[:k]
+
+
+# ---------------------------------------------------------------------------
+# Token accounting
+# ---------------------------------------------------------------------------
+
+
+def count_tokens(text: str) -> int:
+    """Conservative token estimate used to enforce the injection cap."""
+    return max(1, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN)
+
+
+def cap_to_tokens(text: str, cap: int = KB_INJECTED_BLOCK_TOKEN_CAP) -> tuple[str, bool]:
+    """Truncate `text` so it fits within `cap` tokens.
+
+    Returns the (possibly truncated) text and whether truncation occurred.
+    Truncation happens on a line boundary where possible so a half-written
+    instruction is never injected.
+    """
+    if count_tokens(text) <= cap:
+        return text, False
+
+    budget = max(0, cap - count_tokens(TRUNCATION_MARKER))
+    limit_chars = budget * CHARS_PER_TOKEN
+
+    head = text[:limit_chars]
+    newline = head.rfind("\n")
+    if newline > limit_chars // 2:          # prefer a clean line cut
+        head = head[:newline]
+
+    return head.rstrip() + "\n\n" + TRUNCATION_MARKER, True
+
+
+# ---------------------------------------------------------------------------
+# Recipe rendering
+# ---------------------------------------------------------------------------
+
+
+def _bullet_list(items: Sequence[str]) -> str:
+    if not items:
+        return "- (none recorded)\n"
+    return "".join(f"- {item}\n" for item in items)
+
+
+def render_prior_approach(entry: KBEntry) -> str:
+    """Render the capped `## Prior Successful Approach` block for a hit."""
+    body = (
+        "## Prior Successful Approach\n"
+        "\n"
+        "A blessed recipe for this task signature exists in the knowledge base\n"
+        f"(kb_entry_id: `{entry.kb_entry_id}`, similarity {entry.score:.2f}).\n"
+        "\n"
+        "### Tool call order\n"
+        f"{_bullet_list(entry.tool_call_order)}"
+        "\n"
+        "### Arguments that worked\n"
+        f"{_bullet_list(entry.arguments_that_worked)}"
+        "\n"
+        "### Known pitfalls\n"
+        f"{_bullet_list(entry.known_pitfalls)}"
+        "\n"
+        "## Grounding Requirement\n"
+        "\n"
+        "Follow the recipe above unless observed state contradicts it. If the\n"
+        "current environment, file contents, or tool output disagree with the\n"
+        "recipe, deviate and state explicitly which observation forced the\n"
+        "deviation.\n"
+        "\n"
+        f"Log `kb_entry_id = {entry.kb

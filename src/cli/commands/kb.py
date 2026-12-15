@@ -5,12 +5,25 @@ Command groups
 ``init``    scaffold a new workspace
 ``run``     execute a task with knowledge-base assistance
 ``status``  show workspace / index state
-``kb``      knowledge-base maintenance:
-            ``kb stats``            entry count, growth rate, top tags, staleness
-            ``kb search <query>``   matching rules with usage counts
-            ``kb lint``             duplicate / contradictory / low-confidence entries
-            ``kb distill --since``  cluster recent entries and promote recurring
-                                    patterns into high-confidence rules
+``kb``      knowledge-base maintenance and curation:
+            ``kb stats``               total entries, entries by category,
+                                       reuse_count distribution, avg entries/day,
+                                       oldest / newest entry
+            ``kb search <query>``      top-5 semantic matches with their recipes
+                                       and reuse counts
+            ``kb promote --min-reuse 3``  mark high-reuse recipes as "blessed" so
+                                       they can be auto-injected into prompts
+            ``kb export --format md``  generate a human-readable runbook from the
+                                       blessed recipes, e.g.
+                                       ``kb export --format md > docs/runbook.md``
+
+Every ``kb`` subcommand accepts ``--json`` so the dashboard can consume the
+output programmatically:
+
+    python -m src.cli kb stats --json
+    python -m src.cli kb search "flaky http retry"
+    python -m src.cli kb promote --min-reuse 3
+    python -m src.cli kb export --format md > docs/runbook.md
 
 The ``kb`` group is registered in :func:`build_parser` alongside the existing
 command groups via :func:`register_kb_commands`.
@@ -38,26 +51,4 @@ EMBEDDING_DIM = 256
 _STOPWORDS = frozenset(
     """a an the and or but if then else of for to in on at by with without from into
     is are was were be been being do does did doing have has had it its this that
-    these those as when while not no yes should would could will can may might must""".split()
-)
-
-
-# --------------------------------------------------------------------------- #
-# Data model
-# --------------------------------------------------------------------------- #
-@dataclass
-class KbEntry:
-    """A single knowledge-base rule / observation."""
-
-    id: str
-    text: str
-    tags: List[str] = field(default_factory=list)
-    confidence: float = 0.5
-    usage_count: int = 0
-    created_at: str = ""
-    updated_at: str = ""
-    archived: bool = False
-    archived_at: Optional[str] = None
-    distilled_from: List[str] = field(default_factory=list)
-
-    #
+    these those as when while
