@@ -1,0 +1,149 @@
+```yaml
+# dispatcher_validation_contract.yaml
+version: 1
+description: >
+  Per-task-type output validation contract. Makes `success` falsifiable by
+  requiring schema conformance, type checks, and a semantic self-check for
+  every task type observed in the corpus. A task is only `success=true`
+  when structural validation AND semantic self-check both pass, and no
+  latency/soft-failure tripwire fired.
+
+task_types:
+
+  summarize:
+    required_fields:
+      - summary
+      - source_id
+      - coverage_ratio
+    type_constraints:
+      summary: {type: string, min_chars: 40, max_chars: 1200}
+      source_id: {type: string, pattern: "^[a-z0-9_\\-]{3,64}$"}
+      coverage_ratio: {type: number, min: 0.0, max: 1.0}
+    semantic_self_check_prompt: >
+      Compare `summary` against the source document. Does it state only
+      claims present in the source, preserve all key entities and numbers,
+      and omit no section with coverage_ratio >= 0.5? Answer PASS or FAIL
+      plus one sentence naming the first defect.
+    on_fail: retry
+
+  extract:
+    required_fields:
+      - entities
+      - schema_version
+    type_constraints:
+      entities: {type: array, min_items: 0, item_type: object,
+                 item_required: [name, type, span]}
+      schema_version: {type: string, enum: ["1.0"]}
+      entities[].name: {type: string, min_chars: 1}
+      entities[].type: {type: string, enum: [person, org, date, money, location, product, other]}
+      entities[].span: {type: object, required: [start, end], start: {type: integer, min: 0},
+                        end: {type: integer, min: 0}}
+    semantic_self_check_prompt: >
+      For each entity, verify the span indices land on the literal text of
+      that entity in the source and that the type label is correct. Any
+      hallucinated entity or off-by-one span is FAIL.
+    on_fail: retry
+
+  classify:
+    required_fields:
+      - label
+      - confidence
+    type_constraints:
+      label: {type: string, enum_from: taxonomy.labels}
+      confidence: {type: number, min: 0.0, max: 1.0}
+    semantic_self_check_prompt: >
+      Restate the input in one clause, then confirm `label` is the single
+      best fit from taxonomy.labels and that confidence reflects actual
+      ambiguity. If a second label is equally plausible and confidence > 0.8,
+      answer FAIL.
+    on_fail: retry
+
+  translate:
+    required_fields:
+      - translation
+      - source_lang
+      - target_lang
+    type_constraints:
+      translation: {type: string, min_chars: 1}
+      source_lang: {type: string, pattern: "^[a-z]{2,3}(-[A-Z]{2})?$"}
+      target_lang: {type: string, pattern: "^[a-z]{2,3}(-[A-Z]{2})?$"}
+    semantic_self_check_prompt: >
+      Back-translate `translation` to `source_lang` and compare meaning unit
+      by unit. Missing negations, numbers, or proper nouns are FAIL.
+    on_fail: retry
+
+  code_generate:
+    required_fields:
+      - code
+      - language
+      - tests
+    type_constraints:
+      code: {type: string, min_chars: 20}
+      language: {type: string, enum: [python, javascript, typescript, go, sql, bash]}
+      tests: {type: array, min_items: 1, item_type: string}
+    semantic_self_check_prompt: >
+      Execute or trace `tests` against `code`. Does every assertion hold,
+      and does the code handle the stated edge cases without exception?
+      Any failing trace is FAIL.
+    on_fail: retry
+
+  qa_answer:
+    required_fields:
+      - answer
+      - citations
+      - abstained
+    type_constraints:
+      answer: {type: string, min_chars: 1}
+      citations: {type: array, item_type: string, min_items: 0}
+      abstained: {type: boolean}
+    semantic_self_check_prompt: >
+      Is every factual claim in `answer` supported by a cited passage? If
+      unsupported and abstained is false, answer FAIL.
+    on_fail: retry
+
+  rewrite:
+    required_fields:
+      - rewritten
+      - preserved_facts
+    type_constraints:
+      rewritten: {type: string, min_chars: 1}
+      preserved_facts: {type: array, item_type: string, min_items: 0}
+    semantic_self_check_prompt: >
+      Check that `rewritten` keeps every item in preserved_facts and adds no
+      new claims. Any drift is FAIL.
+    on_fail: retry
+
+  sql_generate:
+    required_fields:
+      - sql
+      - dialect
+      - expected_columns
+    type_constraints:
+      sql: {type: string, min_chars: 10, must_contain: [select]}
+      dialect: {type: string, enum: [postgres, mysql, sqlite, bigquery]}
+      expected_columns: {type: array, min_items: 1, item_type: string}
+    semantic_self_check_prompt: >
+      Does the SQL return exactly `expected_columns` and match the stated
+      intent without cartesian products or unfiltered full scans?
+    on_fail: retry
+
+dispatcher:
+  validation:
+    order: [required_fields, type_constraints, semantic_self_check]
+    fail_fast: true
+  on_validation_fail: retry(max=2) then mark soft_failure
+  rules:
+    - if: retry_count > 0
+      then: {success: false, soft_failure: true}
+    - if: duration_ms > 3 * p95(task_type)
+      then: {soft_failure: true}
+  success_definition: >
+    success == true only when all three validation stages pass,
+    retry_count == 0, and no latency tripwire fired. Otherwise
+    success == false, with soft_failure == true when the failure is
+    recoverable or latency-driven.
+  metrics:
+    p95_window: 7d
+    p95_source: dispatcher.latency.task_type
+    emit: [success, soft_failure, retry_count, duration_ms, validation_stage_failed]
+```
