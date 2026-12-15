@@ -1,0 +1,17 @@
+# Post-Task Hooks
+
+## Rule: `task_record`
+- `on: task_completed`
+- `action: emit_record`
+- `schema: task_record_v1`
+- `write_to: knowledge/entries/raw/`
+- `on_error: log_and_continue` (never fail the parent task)
+
+## Rule: `task_record_retry`
+- `on: task_completed where retry_count > 0`
+- `action: emit_record` with flag `soft_failure=true` and attach the error text from each retry
+
+## Raw Store Bounds
+- Cap raw writes at **5000 records**.
+- Eviction: **FIFO** (oldest record evicted first) so the raw store cannot grow unbounded.
+- The **nightly distill job** must consume and archive raw records.

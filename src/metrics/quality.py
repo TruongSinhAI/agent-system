@@ -47,6 +47,22 @@ Each record is appended to metrics/quality.jsonl and
     metrics summary --window 7d
 
 returns p50/p95 latency, mean quality and cost per task type.
+
+The last layer is the saturation-aware metrics layer.  Once a task type runs
+cleanly its success_rate pins at 100.0% and stops discriminating, so four
+graded signals are computed per task instead:
+
+    latency_p50/p95/max   per task_type, over the report window
+    soft_failure          retry_count > 0 even when the task ultimately succeeds
+    tokens_per_successful_task   cost-efficiency score
+    first_attempt_success_rate  successes with retry_count == 0 / total
+
+They are published by
+
+    metrics report --window 7d --by task_type
+
+and `--alert` fires when p95 latency rises more than 25% week-over-week or
+when soft_failure_rate exceeds 5% for any task_type with volume >= 20.
 """
 
 from __future__ import annotations
@@ -158,6 +174,32 @@ QUALITY_LOG = Path(os.environ.get("METRICS_QUALITY_LOG", "metrics/quality.jsonl"
 # Default lookback window for `metrics summary`.
 SUMMARY_WINDOW_DAYS = 7
 
+# --------------------------------------------------------------------------- #
+# Saturation-aware metrics layer
+# --------------------------------------------------------------------------- #
+
+# success_rate stops discriminating once it pins at this value; the graded
+# signals below are what remain informative.
+SATURATION_SUCCESS_RATE = 100.0
+
+# Latency statistics published per task_type.
+LATENCY_STATS = ("p50", "p95", "max")
+
+# A task that retried at least this often counts as a soft failure even when
+# it eventually succeeds.
+SOFT_FAILURE_RETRY_THRESHOLD = 1
+
+# Alert thresholds for `metrics report --alert`.
+P95_WEEK_OVER_WEEK_LIMIT = 0.25      # +25% week-over-week
+SOFT_FAILURE_RATE_LIMIT = 0.05       # 5%
+ALERT_MIN_VOLUME = 20                # task_types below this are not alerted on
+
+# Default window for `metrics report`.
+REPORT_WINDOW_DAYS = 7
+
+# Grouping keys accepted by `--by`.
+REPORT_GROUPINGS = ("task_type",)
+
 
 def _step_table(value: float, table: Sequence[tuple], floor: float) -> float:
     retained = floor
@@ -176,37 +218,4 @@ def score_completeness(expected: Sequence[str], produced: Sequence[str]) -> floa
     return hits / len(expected)
 
 
-def score_rework(retries: int) -> float:
-    """1.0 when the task succeeded first try, decaying with retries."""
-    retries = max(0, int(retries))
-    if retries in REWORK_TABLE:
-        return REWORK_TABLE[retries]
-    return max(REWORK_FLOOR, REWORK_TABLE[3] * (0.5 ** (retries - 3)))
-
-
-def score_human_correction(edit_ratio: float, rewritten: bool = False) -> float:
-    """1.0 when nobody touched the output, decaying with how much was changed."""
-    if rewritten:
-        return EDIT_FLOOR
-    return _step_table(max(0.0, min(1.0, edit_ratio)), EDIT_TABLE, EDIT_FLOOR)
-
-
-@dataclass
-class QualityBreakdown:
-    completeness: float
-    rework: float
-    human_correction: float
-    quality_score: int
-    soft_failure: bool
-    reasons: List[str] = field(default_factory=list)
-
-
-@dataclass
-class TaskMetrics:
-    """Per-task quality + latency record written to the daily log."""
-    task_id: str
-    input_signature: str
-    success: bool
-    quality_score: float          # 0..1
-    latency_ms: int
-   
+def score_re

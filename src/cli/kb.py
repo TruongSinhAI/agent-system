@@ -124,6 +124,4 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
 Subcommand group added for the operator surface:
 
     python -m src.cli kb add --text "..." [--tags a,b] [--source <task_id>]
-        Write one entry from a free-text body. `--text` is the rule body,
-        `--tags` a comma-separated tag list, and `--source <task_id>` the
-        originating task; the entry lands as `candidate` with
+        Write one entry from
