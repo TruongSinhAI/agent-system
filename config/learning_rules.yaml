@@ -28,4 +28,14 @@ no_signal_fallback:
       on_breach: log as 'latent_failure'
       schema: same schema as real failures
       purpose: so the existing analysis pipeline still consumes it
+
+success_sampling:
+  sample_rate: 0.10
+  always_capture:
+    - new_task_type
+    - duration > p95
+    - cost > 2x median
+    - retry_count > 0
+  retention: 90d
+  promote_after_hits: 5
 ```

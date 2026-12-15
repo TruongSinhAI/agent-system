@@ -20,8 +20,30 @@ Entry schema:
         "seen_count":     int   # dedupe counter, incremented on repeat inputs_hash
     }
 
+Auto-ingest schema (written after *every* completed task):
+    {
+        "task_id":           str,
+        "prompt_hash":       str (sha256 hex of the canonicalised prompt/inputs),
+        "task_type":         str,
+        "tools_used":        [str],
+        "duration_ms":       int,
+        "token_cost":        int,
+        "retry_count":       int,
+        "output_signature":  str,
+        "hit_count":         int,   # how many task shapes collapsed here
+        "avg_duration":      int,   # running mean duration in ms
+        "total_duration":    int,
+        "total_token_cost":  int,
+        "first_seen":        str (ISO-8601, UTC),
+        "last_seen":         str (ISO-8601, UTC)
+    }
+
 Dedupe: entries are keyed by ``inputs_hash``. A repeated identical task
 increments ``seen_count`` instead of appending a duplicate entry.
+
+Auto-ingest dedupe: entries are keyed by ``prompt_hash``. Repeated task
+shapes collapse into a single aggregated entry carrying ``hit_count`` and
+``avg_duration`` instead of one row per run.
 """
 
 from __future__ import annotations
@@ -37,6 +59,18 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 KB_PATH = Path(os.environ.get("KB_PATH", ".kb/entries.json"))
 MAX_SUMMARY_LEN = 200
 _LOCK = threading.RLock()
+
+# Keys emitted by the auto-ingest hook, in schema order.
+INGEST_FIELDS = (
+    "task_id",
+    "prompt_hash",
+    "task_type",
+    "tools_used",
+    "duration_ms",
+    "token_cost",
+    "retry_count",
+    "output_signature",
+)
 
 
 # --------------------------------------------------------------------------
@@ -55,6 +89,26 @@ def inputs_hash(inputs: Any) -> str:
     return hashlib.sha256(_canonical(inputs).encode("utf-8")).hexdigest()
 
 
+def prompt_hash(result: Mapping[str, Any]) -> str:
+    """
+    Stable sha256 over the task's prompt/inputs.
+
+    This is the dedupe key for the auto-ingest hook: two tasks that share a
+    prompt shape collapse into one aggregated entry.
+    """
+    payload = result.get("inputs")
+    if payload is None:
+        payload = result.get("prompt", result.get("task_prompt"))
+    return inputs_hash(payload)
+
+
+def _output_signature(result: Mapping[str, Any]) -> str:
+    """Short stable signature of the task's output payload."""
+    payload = result.get("output", result.get("output_summary"))
+    digest = hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest()
+    return digest[:16]
+
+
 def _clip(summary: Any) -> str:
     s = "" if summary is None else str(summary).strip()
     return s if len(s) <= MAX_SUMMARY_LEN else s[: MAX_SUMMARY_LEN - 1] + "…"
@@ -66,6 +120,13 @@ def _as_list(value: Any) -> List[str]:
     if isinstance(value, (str, bytes)):
         return [value.decode() if isinstance(value, bytes) else value]
     return [str(v) for v in value]
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 # --------------------------------------------------------------------------
@@ -85,73 +146,3 @@ def _load() -> Dict[str, Any]:
 
 
 def _save(data: Dict[str, Any]) -> None:
-    KB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = KB_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=False), encoding="utf-8")
-    tmp.replace(KB_PATH)
-
-
-def entry_count() -> int:
-    """Number of KB entries currently stored (0 on an empty KB)."""
-    with _LOCK:
-        return len(_load()["entries"])
-
-
-# --------------------------------------------------------------------------
-# the hook
-# --------------------------------------------------------------------------
-def record_task(result: Mapping[str, Any]) -> Dict[str, Any]:
-    """
-    Write (or merge) one structured entry for a completed task.
-
-    ``result`` is the task-completion payload; recognised keys:
-        task_id, task_type, inputs, tools_invoked, steps,
-        duration_ms, token_cost, output_summary, tags
-    """
-    ihash = result.get("inputs_hash") or inputs_hash(result.get("inputs"))
-
-    entry: Dict[str, Any] = {
-        "task_id": str(result.get("task_id", "")),
-        "task_type": str(result.get("task_type", "unknown")),
-        "timestamp": _now(),
-        "inputs_hash": ihash,
-        "tools_invoked": _as_list(result.get("tools_invoked")),
-        "steps": _as_list(result.get("steps")),
-        "duration_ms": int(result.get("duration_ms", 0) or 0),
-        "token_cost": int(result.get("token_cost", 0) or 0),
-        "output_summary": _clip(result.get("output_summary")),
-        "tags": _as_list(result.get("tags")),
-        "seen_count": 1,
-    }
-
-    with _LOCK:
-        data = _load()
-        for existing in data["entries"]:
-            if existing.get("inputs_hash") == ihash:
-                existing["seen_count"] = int(existing.get("seen_count", 1)) + 1
-                existing["last_seen"] = entry["timestamp"]
-                existing["last_task_id"] = entry["task_id"]
-                _save(data)
-                return existing
-        data["entries"].append(entry)
-        _save(data)
-        return entry
-
-
-# --------------------------------------------------------------------------
-# task completion callback
-# --------------------------------------------------------------------------
-def on_task_complete(result: Mapping[str, Any]) -> Dict[str, Any]:
-    """
-    Trigger point for the hook. Called on *every* completed task,
-    successful or failed, so the KB grows on every run.
-    """
-    try:
-        return record_task(result)
-    except Exception as exc:  # never break the task pipeline
-        return {"error": f"kb_hook_failed: {exc}"}
-
-
-# Backwards/alias name used by the runner.
-post_task_hook = on_task_complete
-```
