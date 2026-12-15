@@ -110,6 +110,39 @@ outcome_schema:
       log_to: null
 
 # -----------------------------------------------------------------------------
+# RETRIEVAL-FIRST EXECUTION
+# Before any task runs, the knowledge base is consulted by task_signature so
+# that prior strategy notes are available to the planner. Tasks that exhaust
+# the retry/tool budgets are treated as novel patterns and queued for
+# summarization by the curation pipeline.
+# -----------------------------------------------------------------------------
+retrieval_first:
+  enabled: true
+  lookup:
+    before: execution                # runs after classification, before dispatch
+    key: task_signature
+    match: exact                     # signature must match a stored entry
+    min_hit_count: 3                 # only established entries are injected
+  injection:
+    field: strategy_notes
+    target: planner_prompt
+    on_no_match: skip                # planner runs without injected notes
+  telemetry:
+    record_kb_hit: true
+    format: kb_hit: <id>             # entry id recorded on every hit
+    on_miss: kb_miss
+
+  novel_pattern:
+    applies_when: retries_used > 2 OR tool_calls > 12
+    flag: novel_pattern
+    action: queue_for_curation
+    priority: high                   # curation pipeline summarizes first
+    record:
+      - retries_used
+      - tool_calls
+      - kb_hit                       # null when the lookup missed
+
+# -----------------------------------------------------------------------------
 # ROUTING
 # Per-task-type success thresholds and retry budgets. A task is counted as a
 # success only if it completes within `expected_duration_ms` and passes the
@@ -211,11 +244,4 @@ weekly_quality_review:
   thresholds:
     avg_retries: 0.5                        # strictly greater than -> flag
     success_degraded_rate: 0.10             # > 10% of attempts -> flag
-  condition: avg_retries > 0.5 OR success_degraded_rate > 0.10
-  action:
-    - append_task_type_to_report
-    - include_sample_of_degraded_outcomes   # up to 5 per task_type
-    - include_avg_retries_and_degraded_rate
-  excludes:
-    - unclassified
-```
+  condition: avg_retries > 0.
