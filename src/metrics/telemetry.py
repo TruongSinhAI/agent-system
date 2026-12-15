@@ -37,6 +37,36 @@ per line, to `metrics/daily.jsonl`:
     checker; ``None`` means the checker did not run. This is the quality
     dimension that sits alongside the binary ``success`` flag.
 
+Telemetry collector
+-------------------
+A telemetry collector records, per task, the four fields that the success-rate
+counter alone never captured: ``latency_ms``, a token/cost estimate,
+``tool_call_count``, and ``retry_count``. Each completed task appends one JSON
+object per line to ``metrics/telemetry.jsonl``:
+
+  * ``ts`` (ISO-8601 UTC), ``task_id``, ``task_type``
+  * ``latency_ms`` (int): wall-clock duration of the task, one raw sample per
+    task; the full distribution is kept so p50/p95/p99 can be computed at
+    query time rather than pre-baked
+  * ``tokens_in`` / ``tokens_out`` (int) and ``cost_usd`` (float): the raw
+    token counts plus the cost estimate derived from them at write time
+  * ``tool_call_count`` (int)
+  * ``retry_count`` (int)
+  * ``outcome`` and ``success`` (bool), so that aggregates can be restricted to
+    completed tasks without re-reading the rollup
+
+The collector is append-only and never recomputes a rate or a percentile; it
+writes raw samples only. It writes in the same transaction as the
+``metrics/daily.jsonl`` append and the ``task_metrics`` insert, so the JSONL
+collector, the SQLite store, and the legacy daily file cannot diverge.
+
+``src/core/executor.py`` is extended at the completion path: the existing
+success-rate counter now emits these fields on completion. The counter keeps
+its current increment-on-outcome behaviour and additionally calls the
+collector with ``latency_ms``, the token/cost estimate accumulated for the
+task, ``tool_call_count``, and ``retry_count``. No other call site changes;
+tasks that fail before completion emit only ``outcome``/``success``.
+
 Per-task telemetry store
 ------------------------
 Every record above is also written to a SQLite table ``task_metrics`` in
@@ -54,66 +84,4 @@ JSONL append so the two stores cannot diverge:
   * ``token_in`` INTEGER NOT NULL, ``token_out`` INTEGER NOT NULL
   * ``cost_usd`` REAL NOT NULL
   * ``retry_count`` INTEGER NOT NULL
-  * ``tool_call_count`` INTEGER NOT NULL
-  * ``soft_failure`` INTEGER NOT NULL (0/1)
-
-Indexes: ``(task_type, duration_ms)`` for latency queries, ``(task_type,
-soft_failure)`` for soft-failure rates, and ``day`` for window scans. The
-table is append-only; retention is the same window as the rollup, after which
-rows are deleted by the rollup job.
-
-Quality and latency dimensions
-------------------------------
-``success`` alone is a binary signal: it says whether a task finished, not how
-long it took or how good the output was. The record therefore carries three
-extra dimensions that are collected per task and aggregated at query time:
-
-  * **latency** -- ``duration_ms`` / ``latency_ms`` plus ``queue_wait_ms``,
-    aggregated per ``task_type`` into p50 / p95 / p99 so that tail behaviour is
-    visible instead of an average that hides it.
-  * **cost** -- ``cost_usd`` per task, aggregated into cost-per-task
-    (total cost / completed tasks) per ``task_type`` and per day.
-  * **quality** -- ``quality_score`` and ``validation_score`` alongside the
-    binary ``success`` flag, plus the ``soft_failure`` flag which catches the
-    cases where a task "succeeded" but produced nothing useful.
-
-Daily rollup table
-------------------
-The raw per-task rows in ``metrics/daily.jsonl`` and in ``task_metrics`` are
-rolled up once per day into a daily rollup table keyed by ``(day, task_type)``.
-Each rollup row persists:
-
-  * ``tasks`` -- total tasks executed for that type on that day
-  * ``completed`` / ``failed`` / ``timeout`` / ``skipped`` -- outcome counts
-  * ``success_rate`` -- completed / tasks (derived, stored for convenience)
-  * ``p50_latency_ms`` / ``p95_latency_ms`` / ``p99_latency_ms`` -- latency
-    percentiles computed from the raw ``duration_ms`` samples
-  * ``p95_queue_wait_ms`` -- tail queueing delay for the same day
-  * ``total_cost_usd`` -- sum of ``cost_usd``
-  * ``cost_per_task`` -- ``total_cost_usd`` / ``completed``
-  * ``total_tokens_in`` / ``total_tokens_out``
-  * ``total_tool_calls`` / ``total_retries``
-  * ``soft_failures`` -- count of rows with ``soft_failure = 1``, and
-    ``soft_failure_rate`` = ``soft_failures`` / ``completed``
-
-The rollup is append-only and idempotent per ``(day, task_type)``: re-running
-the rollup for a day replaces that day's rows rather than duplicating them, so
-backfills are safe. Raw per-task rows are retained for the rollup window and
-are never the source of the daily report once a rollup exists.
-
-CLI: ``metrics report --window 7d``
------------------------------------
-``metrics report --window 7d`` reads the daily rollup table for the requested
-window (default: the last 7 days, ending yesterday) and prints:
-
-  * ``p50 latency`` / ``p95 latency`` / ``p99 latency`` -- the p50, p95 and p99
-    of ``duration_ms`` across all task types in the window
-  * ``token cost per task_type`` -- ``total_cost_usd`` and
-    ``total_tokens_in`` / ``total_tokens_out`` broken down by ``task_type``,
-    with cost-per-task for each type
-  * ``top-10 slowest task types`` -- the ten ``task_type`` values with the
-    highest ``p95_latency_ms``, each with its p95, task count, and
-    cost-per-task
-  * ``top-5 soft-failure task types`` -- the five ``task_type`` values with the
-    highest ``soft_failure_rate`` in the window, each with its rate,
-    ``soft_failures`` / ``completed``
+  * ``tool

@@ -64,6 +64,18 @@ kb_retrieve_and_cite:
             OR emit plan_divergence: <reason>
         if plan_divergence absent AND prefix not followed: reject plan
 
+kb_retrieve_and_cite_indexed:
+  before_task:
+    query knowledge/entries.jsonl for matching task_type AND input_signature
+    if match AND match.seen_count >= 3:
+        apply match.winning_approach
+        record knowledge_id in the result
+  after_task:
+    if duration_ms > match.recorded_duration * 1.5:
+        flag result with stale_knowledge=true
+  result_contract:
+    never emit a result without a task_type classification   # so every task is indexable
+
 kb_non_failure_lesson:
   after_grading:
     if task.graded_outcome in [success_with_retry, partial, degraded]:
@@ -112,9 +124,8 @@ monthly_job: kb_prune
 - A writeback rule fires after any task that took more than 3 tool calls, used a fallback, or matched a task type absent from the index; it appends a structured entry to `data/kb/entries.jsonl` recording the trigger, the resolved approach, and the parameters that worked, with `confidence=0.5`.
 - The companion retrieval rule requires a top-3 KB lookup before every task starts, injecting matching entries as a `prior art` block and proceeding without injection when nothing matches.
 - A retrieval-and-cite rule runs before planning and queries the knowledge base by `task_signature`; if a matching entry with `hit_count >= 3` exists, its `winning_plan` is injected as a preferred plan prefix, and the agent must either follow that prefix or emit an explicit `plan_divergence: <reason>` field — a plan that does neither is rejected.
+- An indexed retrieval-and-cite rule runs before every task: it queries `knowledge/entries.jsonl` for a matching `task_type` and `input_signature`, and when a match with `seen_count >= 3` exists, applies its `winning_approach` and records the `knowledge_id` in the result; after completion, if `duration_ms` exceeds the entry's recorded duration by more than 50%, the result is flagged `stale_knowledge=true`.
+- The same rule fixes a result contract: never emit a result without a `task_type` classification, so every task is indexable in the knowledge base.
 - A playbook-precedence rule set runs before planning and queries the knowledge base by signature: if a playbook with `seen_count >= 5` matches at `similarity >= 0.85`, its step sequence is reused and re-derivation is skipped; if the task deviates from that playbook — extra tool calls, retries, or `quality_score < 0.6` — a `deviation` note is appended to the entry; if no playbook matches, the task runs normally and `auto_capture` records the new trace. Injected playbook text is capped at 800 tokens to bound prompt growth.
 - A non-failure lesson rule fires after grading whenever the outcome is `success_with_retry`, `partial`, or `degraded`: it appends a lesson entry to the KB recording the outcome and what the task recovered from or degraded, even though the task did not fail.
-- A mandatory post-task reflection rule fires after every task at a minimum interval of 10, prompting the agent to state one thing that made the task slower or more expensive than necessary and one rule that would prevent it next time; the answer is routed into `knowledge/reflections.md` and deduplicated by semantic similarity at a `0.85` threshold so repeated insights merge into an existing reflection rather than accumulating.
-- A weekly `promote_reflections` cron promotes any reflection appearing 3 or more times into `config/agent_rules.yaml` as a standing rule, turning recurring observations into enforced behavior.
-- A novelty-capture rule fires after any task whose tool-call sequence, task type, or input shape has no match in `knowledge/base.jsonl` (similarity < 0.75): the agent must emit a one-sentence `note` describing what was novel and how it was resolved, and notes with `novelty_score > 0.8` are routed to a review queue for promotion into `knowledge/base.jsonl`.
-- A monthly `kb_prune` job decays the confidence of entries with `hit_count=0` over 60 days by `0.1`, moving any entry that falls to `0.1` or below into `knowledge/archive.jsonl`.
+- A mandatory post-task reflection rule fires after every task at a minimum interval of 10, prompting the agent to state one

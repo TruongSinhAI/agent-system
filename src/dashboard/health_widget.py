@@ -10,6 +10,8 @@ exposes them through five surfaces:
   * CLI  -- ``system dashboard show``, the four-panel operator dashboard
     (trust / trend / learning / friction), with ``--json`` and
     ``--alert-threshold`` for CI and cron.
+  * CLI  -- ``system health dashboard``, the four-panel health dashboard
+    described below, with ``--json`` and ``--coverage-floor`` for CI.
   * CLI  -- ``system dashboard``, the terminal health widget described below,
     with ``--json`` for piping into monitoring.
   * CLI  -- ``agent dashboard``, the agent-facing health widget described
@@ -143,3 +145,12 @@ without disturbing the metrics pipeline.
 ``--json`` emits the same payload as a single object (``throughput``,
 ``degradation``, ``kb_growth``, ``top_task_types``) for piping into
 monitoring.
+
+System health dashboard
+-----------------------
+
+``system health dashboard`` renders the health dashboard as four panels,
+followed by a single signal-coverage line:
+
+  1. Throughput sparkline -- tasks per hour over the trailing 24 hours, drawn
+     with eight-level braille blocks and annotated with the 2
