@@ -7,10 +7,11 @@ parameters used, the cost of the run, and a usefulness score that grows as later
 later tasks can start from a proven recipe instead of re-deriving one. No user action is required: the
 extractor is attached to the task executor's completion path and fires on every finish.
 
-Today that signal is being thrown away. Roughly 578 tasks run per day and the knowledge base holds 0
+Today that signal is being thrown away. Roughly 753 tasks run per day and the knowledge base holds 0
 entries, so every run re-pays the cost of discovery. The pipeline below closes that gap: one normalized
 JSON file per completed task under ``knowledge/entries/``, plus a merge path that folds near-duplicates
-into the entry they resemble instead of appending a new one.
+into the entry they resemble -- and, for exact intent matches, a dedupe step that increments
+``hit_count`` on the existing entry instead of inserting a new one.
 
 Trigger point
 ^^^^^^^^^^^^^
@@ -19,7 +20,7 @@ The capture call is wired to the *end of the task runner's success path* -- the 
 task reports completion, immediately before the runner returns its result to the caller. It is not
 attached only to the failure branch: failures are the smaller and less reusable signal, and the entries
 that pay off later are the ones describing how a task that worked was actually accomplished. Because
-the hook sits on the shared finish path, it fires for every one of the ~578 tasks the runner completes
+the hook sits on the shared finish path, it fires for every one of the ~753 tasks the runner completes
 per day, regardless of which executor produced them.
 
 Concretely, the hook runs only when ``status == "success"``; a task that finishes with any other status
@@ -85,28 +86,4 @@ six-field projection of the record above::
       "output_summary": "scoped edit to python-module, tests green on first re-run"
     }
 
-``task_type`` is the leading token of ``task_signature``; ``inputs_hash`` is the same digest as
-``prompt_hash``; ``tool_chain`` is the ordered tool names stripped of their parameters;
-``duration_ms`` and ``token_cost`` are lifted straight from ``durations_ms.total`` and
-``token_count``; and ``output_summary`` is the one-line condensation of ``output_schema`` plus
-``successful_approach``. Each line is appended with a trailing newline and flushed before the runner
-returns, so a crash after the write still leaves the record on disk.
-
-The same hook then indexes the line in ``knowledge/index.sqlite``, an FTS5 table over
-``task_type`` and ``output_summary``::
-
-    CREATE VIRTUAL TABLE entries_fts USING fts5(task_type, output_summary, content='');
-
-The insert runs in the same transaction as the append, keyed by the record id, so the index and the
-JSONL file cannot drift apart. Retrieval is a plain FTS5 match on those two columns; the similarity
-embedding described above remains the fallback when the keyword match returns nothing.
-
-Backfill
-^^^^^^^^
-
-The store starts empty, so the hook is paired with a one-time backfill over existing run logs. It walks
-the last 7 days of run logs, applies the same ``status=success`` and duration filters, and appends one
-JSONL line per qualifying run to ``knowledge/entries/*.jsonl`` while inserting it into
-``entries_fts``. At the observed rate that seeds roughly 4,800 records before the next task runs, so
-the first live capture finds a populated store to merge against instead of appending to an empty one.
-The backfill is idempotent on record id and is skipped once ``knowledge/entries/`` is non-empty.
+``task_type`` is the leading token of ``task_signature

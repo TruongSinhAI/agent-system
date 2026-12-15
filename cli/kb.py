@@ -102,3 +102,10 @@ existing command groups, in cli/main.py, and exposes five verbs:
   `--stale-days` (default 30) and its `success_count` is below `--min-success`
   (default 3). Archived entries are moved out of knowledge/entries/ rather than
   deleted,
+
+## Scriptable `kb` group: search, add, stats, prune
+
+A second, scripting-oriented `kb` command group is registered in the same main
+CLI entrypoint (cli/main.py) alongside the existing command groups, and every
+one of its subcommands accepts `--json` so the output can be piped into
+`jq`, a cron wrapper or a test assertion without parsing the human-readable
