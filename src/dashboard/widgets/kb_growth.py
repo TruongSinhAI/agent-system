@@ -1,5 +1,5 @@
 ```tsx
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 
 /**
  * KB Growth & Reuse dashboard widget.
@@ -11,6 +11,10 @@ import React, { useMemo, useState } from "react";
  *     entries, each with a one-click "promote to playbook" action.
  *  4. Knowledge Compounding: paired 30-day sparklines for KB entry count
  *     (with day-over-day delta) and reuse rate (with a 60% target line).
+ *  5. KB Growth: entry-count sparkline for knowledge/base.jsonl with a
+ *     day-over-day delta, a top-10 task-type volume bar chart with an
+ *     overlaid "KB coverage %" marker, and a coverage-gap list of
+ *     zero-retrieval task types whose rows open `kb ingest` pre-filled.
  *
  * Routing: mounted at /dashboard#kb (see DASHBOARD_KB_ANCHOR).
  * Digest:  rendered into the daily digest email via buildKbDigestSection().
@@ -78,6 +82,72 @@ export const REUSE_LIMIT = 10;
 export const REUSE_TARGET_RATE = 0.6;
 
 /* ------------------------------------------------------------------ */
+/* KB Growth                                                           */
+/* ------------------------------------------------------------------ */
+
+/** Anchor used by the dashboard router to deep-link the KB Growth panel. */
+export const KB_GROWTH_ANCHOR = "kb-growth";
+
+/** Path of the JSONL corpus whose entry count is sparklined. */
+export const KB_BASE_PATH = "knowledge/base.jsonl";
+
+/** Path of the index the KB Growth widget polls for fresh counts. */
+export const KB_INDEX_PATH = "knowledge/index.json";
+
+/** Poll interval for the KB Growth widget: every 5 minutes. */
+export const KB_GROWTH_REFRESH_MS = 5 * 60 * 1000;
+
+/** Task-type bar chart is capped to this many rows. */
+export const TASK_TYPE_LIMIT = 10;
+
+/** Task types below this volume are not considered for the gap list. */
+export const GAP_MIN_VOLUME = 5;
+
+/** One day of the KB Growth panel. */
+export interface KbGrowthPoint {
+  /** ISO date (YYYY-MM-DD) */
+  date: string;
+  /** Lines in knowledge/base.jsonl at end of this day */
+  entryCount: number;
+}
+
+/** One task type in the volume bar chart. */
+export interface TaskTypeVolume {
+  /** Task type slug, e.g. "refund_triage" */
+  taskType: string;
+  /** Number of tasks of this type in the window */
+  volume: number;
+  /** Share of those tasks that retrieved >=1 KB entry, in [0, 1] */
+  coverageRate: number;
+}
+
+export interface KbGrowthWidgetProps {
+  /** 30 daily entry counts for knowledge/base.jsonl, oldest first */
+  series: KbGrowthPoint[];
+  /** Top task types by volume, with per-type retrieval coverage */
+  taskTypes: TaskTypeVolume[];
+  /** Optional override of the rendered window (defaults to KB_WINDOW_DAYS) */
+  windowDays?: number;
+  /** Optional override of the poll interval (defaults to KB_GROWTH_REFRESH_MS) */
+  refreshMs?: number;
+  /** Optional override of the index that is polled (defaults to KB_INDEX_PATH) */
+  indexPath?: string;
+  /** Invoked when a zero-coverage row is clicked to open `kb ingest` */
+  onIngest?: (taskType: string) => void;
+}
+
+/** Builds the `kb ingest` invocation pre-filled for a task type. */
+export function buildKbIngestCommand(taskType: string): string {
+  return `kb ingest --task-type ${taskType} --source ${KB_INDEX_PATH}`;
+}
+
+/** Day-over-day delta of the trailing entry count; null when undefined. */
+function kbGrowthDelta(points: KbGrowthPoint[]): number | null {
+  if (points.length < 2) return null;
+  return points[points.length - 1].entryCount - points[points.length - 2].entryCount;
+}
+
+/* ------------------------------------------------------------------ */
 /* Knowledge Compounding                                              */
 /* ------------------------------------------------------------------ */
 
@@ -99,71 +169,4 @@ export interface KnowledgeCompoundingPoint {
   hitMedianTokens: number;
   /** Series 3b — median prompt tokens for KB-miss tasks */
   missMedianTokens: number;
-  /** Series 3c — median wall-clock duration (ms) for KB-hit tasks */
-  hitMedianDurationMs: number;
-  /** Series 3d — median wall-clock duration (ms) for KB-miss tasks */
-  missMedianDurationMs: number;
-  /** Series 4 — soft-failure rate for the day */
-  softFailureRate: number;
-  /** KB-hit tasks executed this day (denominator for tokens saved) */
-  hitTasks: number;
-}
-
-export interface KnowledgeCompoundingWidgetProps {
-  /** 30 daily points, oldest first */
-  points: KnowledgeCompoundingPoint[];
-  /** Optional override of the rendered window (defaults to KB_WINDOW_DAYS) */
-  windowDays?: number;
-  /** Optional target line for the hit-rate series (defaults to REUSE_TARGET_RATE) */
-  hitRateTarget?: number;
-}
-
-/**
- * tokens saved = sum over KB-hit tasks of (miss_median_tokens - hit_tokens).
- *
- * Computed per day as hitTasks * (missMedianTokens - hitMedianTokens), clamped
- * at zero per day so that days where hits were larger than misses do not
- * cancel out genuinely saved tokens on other days.
- */
-export function computeTokensSaved(points: KnowledgeCompoundingPoint[]): number {
-  return points.reduce((total, p) => {
-    const perTask = p.missMedianTokens - p.hitMedianTokens;
-    return total + Math.max(0, perTask) * p.hitTasks;
-  }, 0);
-}
-
-/** Percent change of the last point's entryCount vs. the prior day. */
-function lastDeltaPct(points: KnowledgeCompoundingPoint[]): number | null {
-  if (points.length < 2) return null;
-  const prev = points[points.length - 2].entryCount;
-  if (prev === 0) return null;
-  return (points[points.length - 1].entryCount - prev) / prev;
-}
-
-function pct(v: number): string {
-  return `${(v * 100).toFixed(1)}%`;
-}
-
-function compact(n: number): string {
-  return new Intl.NumberFormat("en-US", { notation: "compact" }).format(n);
-}
-
-/** Minimal inline sparkline; keeps the widget free of chart dependencies. */
-function Sparkline({
-  values,
-  target,
-  stroke = "#2f6fed",
-}: {
-  values: number[];
-  target?: number;
-  stroke?: string;
-}) {
-  if (values.length === 0) return null;
-  const w = 240;
-  const h = 40;
-  const max = Math.max(...values, target ?? -Infinity, 1);
-  const min = Math.min(...values, 0);
-  const span = max - min || 1;
-  const x = (i: number) => (i / Math.max(1, values.length - 1)) * w;
-  const y = (v: number) => h - ((v - min) / span) * h;
-  const path = values.map((v, i) => `${i === 0 ? "M
+  /** Series 

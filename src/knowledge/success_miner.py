@@ -20,11 +20,18 @@ extract:
 Entries are keyed by signature. Re-seeing a signature merges into the
 existing entry (sample counts add, averages stay weighted) instead of
 appending a duplicate line.
+
+``SuccessPatternMiner`` is the post-task hook variant: it runs on *every*
+completed task (successes are the only signal available, there are no
+failures to learn from) and upserts a normalized record into
+``knowledge/base.jsonl``, capped at one entry per ``(task_type, intent)``
+pair with ``seen_count`` / ``last_seen`` so frequency is preserved.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -37,6 +44,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 KNOWLEDGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "knowledge")
 ENTRIES_PATH = os.path.join(KNOWLEDGE_DIR, "entries.jsonl")
+BASE_PATH = os.path.join(KNOWLEDGE_DIR, "base.jsonl")
 
 QUALITY_THRESHOLD = 0.72
 MIN_SAMPLES = 3
@@ -164,4 +172,24 @@ def merge(existing: Entry, incoming: Entry) -> Entry:
     existing.confidence = confidence_for(existing.confidence, incoming.confidence, total)
     if incoming.winning_recipe.get("quality_score", 0.0) >= existing.winning_recipe.get(
         "quality_score", 0.0
-   
+    ):
+        existing.winning_recipe = incoming.winning_recipe
+    if incoming.tool_order and incoming.tool_order != existing.tool_order:
+        existing.tool_order = incoming.tool_order
+    existing.last_seen = incoming.last_seen or existing.last_seen
+    return existing
+
+
+def confidence_for(a: float, b: float, total: int) -> float:
+    """Blend two confidence estimates, nudging toward the ceiling with volume."""
+    blended = (a + b) / 2.0
+    boost = min(0.15, 0.02 * total)
+    return max(CONFIDENCE_FLOOR, min(CONFIDENCE_CEILING, blended + boost))
+
+
+# --------------------------------------------------------------------------
+# Post-task success miner
+# --------------------------------------------------------------------------
+
+
+def _args_schema(args: Any) -> Dict[str
