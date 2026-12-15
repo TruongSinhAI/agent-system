@@ -1,0 +1,19 @@
+```yaml
+# Post-task reflection rules
+reflection:
+  max_entries_per_day: 50
+
+  rules:
+    - id: hard_task_knowledge_capture
+      when: task.completed AND (tool_calls > 8 OR duration_s > 120 OR retries > 0 OR task_type not in known_playbooks)
+      action: emit_knowledge_entry
+      requires:
+        - summary_of_what_made_task_hard
+        - sequence_that_resolved_it
+
+    - id: playbook_usage_and_divergence
+      when: task.completed AND matching_playbook_exists
+      actions:
+        - increment_entry_usage(id)
+        - if actual_tool_sequence != playbook.tool_sequence then append divergence_note
+```

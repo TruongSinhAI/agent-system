@@ -88,34 +88,54 @@ agent kb stats
 
     agent kb stats
 
+Playbook surface
+----------------
+The `kb` group also exposes a four-verb playbook surface for inspecting and
+elevating entries that have earned a fixed place in the prompt:
+
+agent kb list [--task-type X] [--sort by success_count|last_used_at]
+    List the store as a table, one row per entry, with its id, task_type,
+    status, success_count and last_used_at. `--task-type X` narrows the list
+    to the entries bound to one task type, and `--sort` orders the rows by
+    `success_count` -- how often the entry's tool sequence has actually
+    completed a task -- or by `last_used_at`, so the operator can read either
+    the most proven playbooks or the most recently touched ones. The default
+    ordering is by `last_used_at`, descending.
+
+    agent kb list --task-type retry --sort by success_count
+
+agent kb show <id>
+    Print one entry in full: its tag set, status and confidence, and -- the
+    part `list` deliberately truncates -- the stored tool sequence and the
+    params bound to each step, rendered in execution order so the shape of
+    the playbook can be read without opening `knowledge/base.jsonl`.
+
+    agent kb show kb-0142
+
+agent kb promote <id>
+    Mark one entry as a first-class playbook. Once promoted, the entry is
+    always injected into prompts for its own `task_type` rather than being
+    surfaced only when retrieval scores it highly, which is how a sequence
+    that is known to work stops depending on the matcher finding it. The
+    promotion is recorded on the entry itself, so `kb list` and `kb stats`
+    show which entries are standing playbooks and the planner's injection
+    path can tell an always-injected playbook from a merely matched entry.
+
+    agent kb promote kb-0142
+
+agent kb digest --since 7d
+    Print a markdown report over a window, defaulting to `--since 7d`, made
+    of three sections: new entries, i.e. everything added to the store in
+    the window; top-performing playbooks, i.e. the entries ranked by
+    success_count over the window with their task_type and hit rate; and
+    duplicate clusters, i.e. groups of entries whose bodies or tool
+    sequences are near enough to be the same playbook written twice, listed
+    with the member ids so the operator can merge or demote them. The output
+    is markdown so it can be pasted into a report or a ticket without
+    reformatting.
+
+    agent kb digest --since 7d
+
 Daily report integration
 ------------------------
-`agent kb stats` is called by the daily report, and its output is rendered
-alongside the task counts for the same window: entries added, the current
-status split, and the stale-entry count appear next to tasks run and tasks
-succeeded, so KB growth is visible in the same place as throughput rather than
-in a separate command an operator has to remember to run.
-
-Planner integration
--------------------
-The planner reads the store before each task executes and injects matching
-entries as a `RELEVANT PRIOR WORK` block placed ahead of the task body,
-carrying the `<!-- from KB:<id> -->` markers written by `agent kb promote`.
-Only `verified` entries are injected; `candidate` entries are eligible for
-search results but not for injection, and `deprecated` entries are excluded
-from both. The entry IDs that were actually injected are logged to the task's
-outcome record, so access recency is measured rather than guessed: those
-records are what `hit_count`, `last_used` and the per-entry hit rate are
-computed over, what `agent kb search` scores against, what the stale-entry
-count in `agent kb stats` is computed from, and what the daily report renders.
-
-Registration
-------------
-The `kb` group is registered in the main argparse tree in `src/cli/main.py` via
-subparsers, alongside the existing command groups, so it is discoverable with
-`--help` and reachable from the top-level parser as `agent kb <subcommand>`,
-with `search`, `harvest`, `add`, `promote`, `demote` and `stats` as its verbs.
-The same registration is mirrored in the click entrypoint so both front doors
-expose the group. The default output is a human-readable compact table;
-`--json` is accepted on every subcommand for scripting.
-"""
+`agent kb stats` is called by the daily report,

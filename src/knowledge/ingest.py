@@ -120,45 +120,4 @@ Nine responsibilities live in this module:
 
 7. **Automatic post-task writer + nightly compaction** -- ``kb_writer.record(task)``
    is registered as a post-task hook and runs on **every** task completion.
-   It extracts a five-field projection of the finished task::
-
-       {
-         task_type, input_signature, winning_strategy, duration, tool_sequence
-       }
-
-   and **upserts** it into the knowledge base keyed by a *normalized
-   task-type hash* -- the lowercased, punctuation-stripped, stop-word-trimmed
-   ``task_type`` collapsed to a stable digest, so cosmetic variations of the
-   same task type land on one row.  If an entry already exists under that key
-   the writer **increments ``hit_count``** and **overwrites ``winning_strategy``
-   with the latest one** (the strategy that actually produced the winning
-   outcome), refreshing ``last_seen`` and the ``duration`` aggregate; if no
-   entry exists it **creates** one with ``hit_count: 1``.  The write is a
-   single read-modify-write guarded by the store's key lock, so concurrent
-   tasks of the same type cannot lose an increment.
-
-   A **nightly compaction job** (``python scripts/compact_kb.py``, scheduled at
-   03:00 local) then walks the store and applies two rules:
-
-   * entries with ``hit
-
-8. **End-of-day auto-ingest pipeline** -- ``AutoIngestPipeline.run()`` fires at
-   **end-of-day** (03:00 local, alongside compaction) *or* as soon as **50**
-   completed tasks have accumulated since the last run, whichever comes first.
-   It drains the pending trace buffer and converts every **successful** task
-   trace into a knowledge entry; failed / cancelled traces are skipped and
-   left in the buffer for the next run.  For each task the pipeline extracts::
-
-       (task_signature, tool_call_sequence, args_that_succeeded,
-        latency, token_cost, outcome)
-
-   and emits one JSON entry per task into ``knowledge/entries/*.json`` using
-   the canonical
-
-9. **Automatic post-task ingestion hook** -- ``kb_hook.ingest_success(task)``
-   is registered as a callback on the task executor's **success path** and runs
-   after every task that completes without error.  It serializes a seven-field
-   record of the finished task::
-
-       {
-         task_type, prompt
+   It extracts a five-field projection of the finished task
