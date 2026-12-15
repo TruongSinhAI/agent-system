@@ -165,4 +165,4 @@ Nine responsibilities live in this module:
     signature matches an existing entry above that threshold the record is
     *not* appended -- instead the existing entry's ``seen_count`` is
     incremented and its ``avg_duration_ms`` / ``avg_tokens`` aggregates are
-    updated in place, so near-duplicate traces collapse onto
+    updated in place, so near-duplicate

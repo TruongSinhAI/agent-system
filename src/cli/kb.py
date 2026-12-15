@@ -132,13 +132,4 @@ Operator knowledge-base group (SQLite/JSON backed):
 
     python -m src.cli kb search <query> --limit 5
         Rank the store against `<query>` and print the top-N entries,
-        highest score first. `--limit` (alias `--top-k`) caps the result
-        set and defaults to 5. Each hit is stamped with a bumped
-        `hit_count` and a fresh `last_hit_at` so reuse is visible.
-
-    python -m src.cli kb list --tag <tag
-
-New CLI command group `kb` with four subcommands, registered in the main
-argparse/click entrypoint alongside the existing command groups:
-
-    python -
+        highest score first

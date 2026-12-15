@@ -1,0 +1,20 @@
+# Knowledge Base Injection Rules
+
+## 1. Injection budget and ranking
+Inject at most 3 KB of entries and 400 tokens total into the prompt. Rank candidate entries by:
+
+```
+score = confidence * 0.6 + use_count_norm * 0.4
+```
+
+Take entries in descending `score` order until either the 3 KB or the 400-token budget is exhausted.
+
+## 2. Zero-match fallback
+If zero entries match, log a `kb_gap` event carrying the `task_type` so the nightly job knows which categories to seed first.
+
+## 3. Post-task self-correction
+After task completion:
+- Increment `use_count` on every injected entry.
+- If `validation_score < 0.6`, decrement that entry's `confidence` by 0.05.
+
+This makes relevance self-correcting: frequently used entries stay ranked up, and entries that repeatedly fail validation decay out of the injection window.
