@@ -6,6 +6,7 @@ mod agents;
 mod llm;
 mod utils;
 mod telegram;
+mod dashboard;
 mod cli;
 
 fn main() -> Result<()> {
@@ -13,10 +14,19 @@ fn main() -> Result<()> {
     
     if args.len() > 1 && args[1] == "telegram" {
         run_telegram_bot()?;
+    } else if args.len() > 1 && args[1] == "dashboard" {
+        run_dashboard()?;
     } else {
         cli::commands::run_cli()?;
     }
     
+    Ok(())
+}
+
+fn run_dashboard() -> Result<()> {
+    println!("Starting dashboard server on port 8080...");
+    let server = dashboard::server::DashboardServer::new("logs/tasks.db", 9090);
+    server.start()?;
     Ok(())
 }
 

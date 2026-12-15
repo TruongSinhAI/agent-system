@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agent System Dashboard</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; padding: 20px; }
+        .container { max-width: 1400px; margin: 0 auto; }
+        h1 { color: #60a5fa; margin-bottom: 20px; font-size: 2em; }
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 30px; }
+        .stat-card { background: #1e293b; padding: 20px; border-radius: 8px; border-left: 4px solid #60a5fa; }
+        .stat-card h3 { color: #94a3b8; font-size: 0.9em; margin-bottom: 8px; text-transform: uppercase; }
+        .stat-card .value { font-size: 2em; font-weight: bold; color: #60a5fa; }
+        .section { background: #1e293b; padding: 20px; border-radius: 8px; margin-bottom: 20px; }
+        .section h2 { color: #60a5fa; margin-bottom: 15px; font-size: 1.3em; }
+        table { width: 100%; border-collapse: collapse; }
+        th { text-align: left; padding: 12px; background: #334155; color: #94a3b8; font-weight: 600; text-transform: uppercase; font-size: 0.85em; }
+        td { padding: 12px; border-bottom: 1px solid #334155; }
+        tr:hover { background: #334155; }
+        .badge { display: inline-block; padding: 4px 12px; border-radius: 12px; font-size: 0.85em; font-weight: 600; }
+        .badge-pending { background: #fbbf24; color: #000; }
+        .badge-approved { background: #60a5fa; color: #000; }
+        .badge-completed { background: #34d399; color: #000; }
+        .badge-failed { background: #f87171; color: #000; }
+        .badge-rejected { background: #a78bfa; color: #000; }
+        .refresh-info { color: #64748b; font-size: 0.9em; margin-top: 10px; }
+        .score { font-weight: bold; }
+        .score-high { color: #34d399; }
+        .score-med { color: #fbbf24; }
+        .score-low { color: #f87171; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🤖 Agent System Dashboard</h1>
+        
+        <div class="stats-grid" id="stats"></div>
+        
+        <div class="section">
+            <h2>📋 Tasks</h2>
+            <table id="tasks-table">
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>Description</th>
+                        <th>Source</th>
+                        <th>Priority</th>
+                        <th>Status</th>
+                        <th>Created</th>
+                        <th>Score</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </div>
+        
+        <div class="section">
+            <h2>⚡ Recent Actions</h2>
+            <table id="actions-table">
+                <thead>
+                    <tr>
+                        <th>Time</th>
+                        <th>Task ID</th>
+                        <th>Agent</th>
+                        <th>Action</th>
+                        <th>Outcome</th>
+                        <th>Duration</th>
+                        <th>Score</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </div>
+        
+        <div class="refresh-info">Auto-refreshes every 5 seconds</div>
+    </div>
+
+    <script>
+        async function fetchStats() {
+            const res = await fetch('/api/stats');
+            const stats = await res.json();
+            document.getElementById('stats').innerHTML = ;
+        }
+
+        async function fetchTasks() {
+            const res = await fetch('/api/tasks');
+            const tasks = await res.json();
+            const tbody = document.querySelector('#tasks-table tbody');
+            tbody.innerHTML = tasks.map(t => ).join('');
+        }
+
+        async function fetchActions() {
+            const res = await fetch('/api/actions');
+            const actions = await res.json();
+            const tbody = document.querySelector('#actions-table tbody');
+            tbody.innerHTML = actions.slice(0, 50).map(a => ).join('');
+        }
+
+        async function refresh() {
+            await Promise.all([fetchStats(), fetchTasks(), fetchActions()]);
+        }
+
+        refresh();
+        setInterval(refresh, 5000);
+    </script>
+</body>
+</html>
