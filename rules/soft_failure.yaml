@@ -1,0 +1,208 @@
+```python
+"""Task outcome classification.
+
+Adds a "soft failure" class: tasks that report success but exhibit a warning
+signal. Soft failures are routed to a ``review_queue`` and counted separately
+from hard failures in the daily report.
+
+Warning signals
+---------------
+1. ``retries > 0``
+2. ``validation_score < VALIDATION_SCORE_THRESHOLD``
+3. ``duration > 3 * p95(duration)`` for that task type
+4. empty or degenerate output
+"""
+
+from __future__ import annotations
+
+import statistics
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import date
+from enum import Enum
+from typing import Iterable, Mapping, MutableMapping, Sequence
+
+VALIDATION_SCORE_THRESHOLD = 0.75
+DURATION_P95_MULTIPLIER = 3.0
+MIN_MEANINGFUL_OUTPUT_CHARS = 20
+DEGENERATE_OUTPUT_PATTERNS = ("n/a", "none", "null", "todo", "tbd", "...")
+
+
+class Outcome(str, Enum):
+    SUCCESS = "success"
+    SOFT_FAILURE = "soft_failure"
+    HARD_FAILURE = "hard_failure"
+
+
+@dataclass(frozen=True)
+class Signal:
+    """A single warning signal that fired for a task."""
+
+    name: str
+    detail: str
+
+
+@dataclass
+class TaskResult:
+    task_id: str
+    task_type: str
+    reported_success: bool
+    retries: int = 0
+    validation_score: float | None = None
+    duration_seconds: float = 0.0
+    output: str = ""
+    error: str | None = None
+
+
+@dataclass
+class Classification:
+    task_id: str
+    task_type: str
+    outcome: Outcome
+    signals: list[Signal] = field(default_factory=list)
+
+    @property
+    def is_soft_failure(self) -> bool:
+        return self.outcome is Outcome.SOFT_FAILURE
+
+
+class P95Tracker:
+    """Rolling p95 of durations per task type."""
+
+    def __init__(self, multiplier: float = DURATION_P95_MULTIPLIER) -> None:
+        self._multiplier = multiplier
+        self._durations: dict[str, list[float]] = defaultdict(list)
+
+    def observe(self, task_type: str, duration_seconds: float) -> None:
+        self._durations[task_type].append(duration_seconds)
+
+    def p95(self, task_type: str) -> float | None:
+        samples = self._durations.get(task_type)
+        if not samples:
+            return None
+        return statistics.quantiles(samples, n=20, method="inclusive")[-1]
+
+    def threshold(self, task_type: str) -> float | None:
+        p95 = self.p95(task_type)
+        if p95 is None:
+            return None
+        return p95 * self._multiplier
+
+
+def is_degenerate_output(output: str) -> bool:
+    text = (output or "").strip()
+    if len(text) < MIN_MEANINGFUL_OUTPUT_CHARS:
+        return True
+    return text.lower() in DEGENERATE_OUTPUT_PATTERNS
+
+
+def classify(
+    result: TaskResult,
+    p95_tracker: P95Tracker,
+    validation_threshold: float = VALIDATION_SCORE_THRESHOLD,
+) -> Classification:
+    """Classify a task result into success / soft_failure / hard_failure."""
+    if not result.reported_success:
+        return Classification(
+            task_id=result.task_id,
+            task_type=result.task_type,
+            outcome=Outcome.HARD_FAILURE,
+            signals=[Signal("reported_failure", result.error or "reported_success=False")],
+        )
+
+    signals: list[Signal] = []
+
+    if result.retries > 0:
+        signals.append(Signal("retries", f"retries={result.retries}"))
+
+    if result.validation_score is not None and result.validation_score < validation_threshold:
+        signals.append(
+            Signal(
+                "validation_score",
+                f"validation_score={result.validation_score:.3f} < {validation_threshold}",
+            )
+        )
+
+    threshold = p95_tracker.threshold(result.task_type)
+    if threshold is not None and result.duration_seconds > threshold:
+        signals.append(
+            Signal(
+                "duration",
+                f"duration={result.duration_seconds:.1f}s > 3x p95 ({threshold:.1f}s)",
+            )
+        )
+
+    if is_degenerate_output(result.output):
+        signals.append(Signal("degenerate_output", repr(result.output[:40])))
+
+    outcome = Outcome.SOFT_FAILURE if signals else Outcome.SUCCESS
+    return Classification(
+        task_id=result.task_id,
+        task_type=result.task_type,
+        outcome=outcome,
+        signals=signals,
+    )
+
+
+class ReviewQueue:
+    """Sink for soft failures awaiting human review."""
+
+    def __init__(self) -> None:
+        self._items: list[Classification] = []
+
+    def push(self, classification: Classification) -> None:
+        self._items.append(classification)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def drain(self) -> list[Classification]:
+        items, self._items = self._items, []
+        return items
+
+
+def route(
+    results: Iterable[TaskResult],
+    p95_tracker: P95Tracker,
+    review_queue: ReviewQueue,
+    validation_threshold: float = VALIDATION_SCORE_THRESHOLD,
+) -> list[Classification]:
+    """Classify every result, sending soft failures to ``review_queue``."""
+    classifications: list[Classification] = []
+    for result in results:
+        classification = classify(result, p95_tracker, validation_threshold)
+        if classification.is_soft_failure:
+            review_queue.push(classification)
+        classifications.append(classification)
+    return classifications
+
+
+def daily_report(
+    classifications: Sequence[Classification],
+    report_date: date | None = None,
+) -> str:
+    """Daily report with soft failures counted separately from hard failures."""
+    counts: Counter[Outcome] = Counter(c.outcome for c in classifications)
+    by_signal: Counter[str] = Counter(s.name for c in classifications for s in c.signals)
+    by_type: Counter[str] = Counter(c.task_type for c in classifications if c.is_soft_failure)
+
+    total = sum(counts.values())
+    lines = [
+        f"Daily task report — {report_date or date.today().isoformat()}",
+        f"  total tasks:    {total}",
+        f"  successes:      {counts[Outcome.SUCCESS]}",
+        f"  soft failures:  {counts[Outcome.SOFT_FAILURE]}  (routed to review_queue)",
+        f"  hard failures:  {counts[Outcome.HARD_FAILURE]}",
+        "  soft failure signals:",
+    ]
+    if by_signal:
+        lines += [f"    {name}: {count}" for name, count in by_signal.most_common()]
+    else:
+        lines.append("    none")
+    lines.append("  soft failures by task type:")
+    if by_type:
+        lines += [f"    {name}: {count}" for name, count in by_type.most_common()]
+    else:
+        lines.append("    none")
+    return "\n".join(lines)
+```
