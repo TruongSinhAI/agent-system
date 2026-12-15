@@ -2,27 +2,58 @@
 
 ## 1. Success Criterion (tightened)
 
-A task is counted as **success** only when it clears every gate in the `verification` block below. A bare "the model produced something" is no longer sufficient; 100% must be a meaningful number, so any task that produces output but cannot be substantiated is not a success.
+A task is counted as **success** only when it clears every gate in the `verification` block below. A bare "the model produced something" is no longer sufficient; 100% must be a meaningful number, so any task that produces output but cannot be substantiated is not a success. In particular, a task that finishes cleanly but declared no machine-checkable acceptance criterion is recorded as `unverified_success`, and a task that only got there by retrying, timing out, returning an empty-but-valid result, or stopping partway through is recorded as `soft_failure` — neither counts toward `success_rate`.
 
 ```yaml
 success_criterion:
-  version: 3
+  version: 4
   definition: >
-    A task counts as success only if it produces non-empty output that
-    validates against the declared output schema AND passes at least one
-    LLM-free deterministic check (when one is available) AND does not
+    A task counts as success only if it declared at least one
+    machine-checkable acceptance criterion AND produced non-empty output
+    that validates against the declared output schema AND passes at least
+    one LLM-free deterministic check (when one is available) AND does not
     self-critique below the soft-fail threshold AND emits a pre-completion
     verification block naming the specific check performed.
   counts_toward: success_rate
-  excludes: [soft_fail, retry_succeeded, success_unverified, failed]
+  excludes:
+    - unverified_success
+    - soft_failure
+    - failed
+  soft_failure_subcategories:
+    - retry_succeeded
+    - timeout
+    - empty_but_valid
+    - partial_completion
 ```
 
 ## 2. Verification Block
 
-Every task carries a `verification` object. All three stages run in order; the first hard failure terminates the stage chain and records the task's status.
+Every task carries a `verification` object. Gates and stages run in order; the first hard failure terminates the chain and records the task's status. A gate failure never destroys the task's output — it only prevents the task from being promoted to `success`.
 
 ```yaml
 verification:
+  gates:
+    - id: acceptance_criteria
+      name: machine_checkable_acceptance_criteria
+      applies_to: all_task_types
+      required: true
+      check: >
+        The task must declare at least one machine-checkable acceptance
+        criterion before it may be marked `success`. Acceptance criteria
+        are declared on the task, not inferred from the transcript, and
+        must be evaluable without a model call.
+      accepted_criterion_types:
+        - exit_code            # e.g. tool returns 0
+        - output_schema_match  # e.g. output parses against output_schema
+        - assertion            # e.g. row_count > 0, sum == expected
+        - file_or_state_diff   # e.g. file written, DB row / repo diff present
+      on_failure: unverified_success   # completed, but never counted as success
+      note: >
+        This gate fires on every task type. There is no exemption for
+        exploratory, conversational, or "free-form" tasks: if none of the
+        four criterion types can be expressed, the task is uncheckable by
+        construction and must be recorded as `unverified_success`.
+
   stages:
     - id: schema
       name: output_schema_conformance
@@ -60,23 +91,10 @@ verification:
         soft_fail but can never promote a task that already failed an
         earlier hard stage.
 
-  ordering: [schema, deterministic, self_critique]
+  ordering: [acceptance_criteria, schema, deterministic, self_critique]
   fail_fast: true
 ```
 
 ### 2.1 Stage details
 
-**Stage 1 — Output schema conformance (hard).**
-The output must be non-empty and must parse against the schema declared on the task (`output_schema`). Missing, empty, malformed, or schema-violating output ends the task as `failed`.
-
-**Stage 2 — LLM-free deterministic check (hard, when available).**
-No model call is permitted in this stage. Use the first registered probe that applies:
-
-| Probe | Assertion |
-|---|---|
-| `tool_exit_code` | `exit_code == 0` |
-| `http_status` | `200 <= status <= 299` |
-| `row_count` | `row_count > 0` |
-| `file_exists` | path exists and size > 0 |
-
-If no probe is registered for the task type, the stage is skipped and the row is flagged `
+**Gate

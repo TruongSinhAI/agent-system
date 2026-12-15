@@ -1,4 +1,3 @@
-```python
 #!/usr/bin/env python3
 """kb -- knowledge-base CLI.
 
@@ -153,4 +152,28 @@ kb <subcommand>
         the store.
 
         kb prune --unused-days 60 --dry-run --format json
-```
+
+kb <subcommand>
+    Knowledge-base command group: five subcommands for searching,
+    curating, and pruning the heuristics store. Retrieval is hybrid --
+    lexical BM25 blended with embedding similarity -- so short queries
+    still match entries that phrase things differently.
+
+    kb search "<query>" --top-k 5
+        Hybrid BM25 + embedding retrieval over the KB. Prints the top
+        entries with their confidence and use_count so it is obvious
+        which heuristics are both well-validated and well-worn.
+
+        kb search "how do I rotate credentials safely" --top-k 5
+
+    kb add --text "..." --tags a,b
+        Add a new heuristic by hand. `--tags` accepts a comma-separated
+        list that is stored on the entry for later filtering.
+
+        kb add --text "Re-run the migration once before failing" --tags db,migrations
+
+    kb stats
+        Entry count, growth rate, the top-10 most-reused heuristics, and
+        the stale entries that have gone unused for more than 30 days.
+
+       
