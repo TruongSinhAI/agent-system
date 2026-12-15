@@ -1,0 +1,92 @@
+```yaml
+# KB-lookup routing rule
+# Executes BEFORE task dispatch. Resolves planning_mode and injects proven
+# approaches into the agent's system prompt when a confident KB match exists.
+
+routing:
+  - id: kb_lookup
+    stage: pre_dispatch          # runs before task dispatch
+    order: 10                    # earliest rule in the chain
+    enabled: true
+    description: >
+      Hash the incoming task signature, query the knowledge base, and either
+      inject a proven plan or mark the task for post-run KB extraction.
+
+    steps:
+      - name: signature_hash
+        action: hash_task_signature
+        input: task
+        fields: [goal, tools, constraints, environment]
+        algorithm: sha256
+        output: task_signature
+
+      - name: kb_query
+        action: kb_lookup
+        key: task_signature
+        output: kb_entry          # null when no match
+
+      - name: branch
+        action: switch
+        on: kb_entry
+        cases:
+          - when: "kb_entry is not None and kb_entry.success_count >= 5 and kb_entry.quality_score >= 0.8"
+            then:
+              - inject_system_prompt_block:
+                  block_id: proven_approach
+                  position: system_prompt
+                  anchor: after_base_persona
+                  template: |
+                    ## Proven approach (retrieved from knowledge base)
+                    The following plan has been validated across
+                    {{ kb_entry.success_count }} successful runs
+                    (quality_score: {{ kb_entry.quality_score }}).
+                    Treat it as a strong default; deviate only with reason.
+
+                    {{ kb_entry.stored_plan }}
+
+                    If a step fails, fall back to first-principles planning.
+                  variables:
+                    kb_entry.success_count: kb_entry.success_count
+                    kb_entry.quality_score: kb_entry.quality_score
+                    kb_entry.stored_plan: kb_entry.stored_plan
+              - set:
+                  planning_mode: short
+                  kb_match: true
+                  kb_candidate: false
+
+          - when: "otherwise"
+            then:
+              - set:
+                  planning_mode: full
+                  kb_match: false
+                  kb_candidate: true   # flag for post-run extraction
+
+      - name: record_metrics
+        action: metrics_increment
+        target: metrics.kb_hit_rate
+        dimension: outcome
+        value: "kb_match ? 'hit' : 'miss'"
+        also_increment:
+          - metrics.kb_queries_total
+
+    post_run:
+      - id: kb_extract_candidate
+        when: task.kb_candidate == true
+        action: kb_extract
+        source: task.trace
+        write_to: knowledge_base
+        key: task_signature
+        fields: [stored_plan, success_count, quality_score]
+        note: >
+          On success, seed the new entry with success_count=1 and a measured
+          quality_score so it must earn >= 5 successes and >= 0.8 quality
+          before it can be injected as a proven approach.
+
+    failure_policy:
+      on_kb_error:
+        planning_mode: full
+        kb_candidate: true
+        kb_match: false
+        log: metrics.kb_lookup_errors
+        continue_dispatch: true    # never block dispatch on KB failure
+```

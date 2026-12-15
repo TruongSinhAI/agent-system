@@ -24,6 +24,11 @@ verdict:
       "error_class":      str,
       "success_reason":   str,
       "failure_stage":    str,
+      "self_reported_success": bool,  # the task said "done"
+      "verified_success":      bool,  # an independent post-condition agreed
+      "verifier_name":    str,
+      "output_bytes":     int,
+      "artifact_count":   int,
       "silent_failure":   bool,  # "success" with empty/invalid output
       "silent_failure_reason": str
     }
@@ -82,10 +87,50 @@ computed from ``metrics/history.db`` over the trailing window:
 ``--window`` accepts ``Nd``/``Nh`` durations (``7d``, ``24h``, ...) and
 ``--json`` emits the same rows as JSON for scripting.
 
-Daily digest
+Silent failure detection
 
-The daily digest gains a 7-day trend line showing cost and latency drift, so
-regressions are visible without opening the metrics table:
+A 100.0% success rate with 0 failures over 7 days is statistically
+suspicious: it is far more likely to mean the success criterion is
+under-specified than that every task was perfect. The collector therefore
+never trusts the task's own verdict and instruments three additional signals
+alongside the binary success flag:
 
-    Cost (7d):    0.018 0.021 0.019 0.027 0.031 0.029 0.041   +96% vs prior 7d
-    Latency p95:  18.2k 17.9k 19.4k 20.1k 22.6k 21.3k 24.8k   +36% vs prior 7d
+* **self_reported_success vs. verified_success.** `self_reported_success` is
+  what the task claims when it returns; `verified_success` is decided
+  independently by a post-condition check named in `verifier_name` (the
+  artifact exists, the tests pass, the schema validates, ...). A task can be
+  `self_reported_success=true` and `verified_success=false`, which is the
+  canonical silent failure and is tagged `silent_failure=true` with a
+  `silent_failure_reason`.
+* **retry_count per task.** Retries are recorded per task (not just summed at
+  the end of a run), so a run that only "succeeds" on attempt 4 is visible.
+  `metrics.retry_total` is the window sum and the daily rollup also carries a
+  retry rate.
+* **empty_output_rate.** Tasks that report success but produced zero bytes or
+  no artifacts are counted separately. `output_bytes` and `artifact_count`
+  are stamped on every record, and `empty_output_rate` is the share of
+  successful tasks in the window that produced nothing.
+
+These are exposed as metrics and rolled up per day and per window:
+
+    metrics.success_verified     float   verified_success / tasks in window
+    metrics.retry_total          int     sum of retry_count over the window
+    metrics.empty_output_rate    float   successful tasks with 0 bytes / successes
+
+`system metrics` prints them next to the reported figures:
+
+    $ system metrics --window 7d --show-success
+    reported_success_rate   100.00%
+    verified_success_rate    97.85%   (725/741 verified)
+    divergence                2.15%   > 2% threshold
+    retry_total               63      (8.5% of tasks retried)
+    empty_output_rate         4.1%    (30 successful tasks produced nothing)
+
+Alerting
+
+If `verified_success_rate` diverges from `reported_success_rate` by more than
+2%, the collector raises an alert rather than reporting a clean run:
+
+    ALERT success_verification_drift: reported 100.00% vs verified 97.85%
+        (divergence 2.15% > 2.00% over 7d, n=741)
+        30 silent failures:
