@@ -53,3 +53,29 @@ kb system kb <subcommand>
 
     kb system kb search <query> [--top-k N]
         Retrieval-only view of the normal
+
+kb <subcommand>
+    Knowledge-base command group, registered in the main CLI entrypoint
+    alongside the existing commands. Every subcommand accepts `--json`
+    so it can be scripted; the default output is human-readable.
+
+    kb stats [--json]
+        Entry count, growth per day, coverage broken down by task_type,
+        the top-N most-reused patterns, and a staleness report.
+
+    kb search "<query>" [--limit 10] [--json]
+        Semantic search over the KB. Prints a relevance score per hit and
+        the full trajectory (steps, observations, and outcome) for each
+        match.
+
+    kb ingest --file <path> [--tags a,b] [--json]
+        Manual curation of external documents or notes into the KB.
+        Markdown files are split on headings; JSON files may hold a list
+        of entries or an `{"entries": [...]}` mapping. Tags are applied
+        to every entry created from the file.
+
+    kb prune [--below-success 0.5] [--older-than 30d]
+             [--dry-run] [--apply] [--json]
+        Retire low-performing or stale entries. `--dry-run` previews what
+        would be retired; `--apply` commits the retirement to the store.
+```
