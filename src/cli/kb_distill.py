@@ -1,30 +1,46 @@
 `kb distill` — candidate playbook promotion
 --------------------------------------------
 
-``kb distill [--days 7] [--limit 200] [--dry-run]`` batch-reads historical
-successful task logs, clusters them by ``task_signature`` using
-normalized-token similarity, and emits a distilled natural-language
-*playbook* entry for every cluster whose ``seen_count`` is at least 3.
+``kb distill [--since 7d] [--limit 200] [--min-occurrences 2] [--dry-run]``
+batch-reads successful task traces from the run log, extracts
+*(input pattern -> action sequence -> outcome)* triples via an LLM
+summarization pass, and promotes every pattern observed at least
+``--min-occurrences`` times into a ranked knowledge-base entry.
 
-Each playbook entry contains:
+Each distilled entry contains:
 
-* the **goal**,
-* the **required tools**,
-* the **ordered steps**,
-* the **known pitfalls**,
-* the **average duration**.
+* ``id``,
+* ``trigger_pattern`` — the normalized input pattern,
+* ``procedure`` — the ordered action sequence,
+* ``provenance_task_ids`` — the run-log ids the entry was induced from,
+* ``hit_count``,
+* ``last_used``,
+* ``confidence``.
 
-Entries are written to ``knowledge/playbooks/*.md`` with frontmatter
-``{signature, seen_count, avg_duration_ms, last_validated}``. With
-``--dry-run`` the clusters and entries are computed and reported but nothing
-is written to disk.
+Entries are deduplicated against existing entries by embedding cosine
+similarity: a candidate whose ``trigger_pattern`` embedding scores
+>0.92 against an existing entry is merged into it and that entry's
+``hit_count`` is incremented rather than a duplicate being written.
+Entries are ranked by ``hit_count`` and ``confidence`` before being
+written to the knowledge base.
 
-``kb distill --apply`` injects the promoted playbooks into the system prompt for
-their matching task types.
+With ``--dry-run`` the triples, clusters, merges and ranked entries are
+computed and reported but nothing is written to disk.
 
-``kb stats`` prints the playbook entry count, coverage % (share of logged tasks
-matched by a playbook), and the top-10 uncovered task signatures.
+``kb distill --apply`` injects the promoted entries into the system
+prompt for their matching task types.
 
-    kb distill [--days 7] [--limit 200] [--dry-run]
+The command is registered as a nightly cron job:
+
+    kb distill --since 1d
+
+so the currently-empty knowledge base accrues entries automatically
+instead of requiring manual authoring.
+
+``kb stats`` prints the entry count, coverage % (share of logged tasks
+matched by an entry), and the top-10 uncovered task signatures.
+
+    kb distill [--since 7d] [--limit 200] [--min-occurrences 2] [--dry-run]
     kb distill --apply
+    kb distill --since 1d          # nightly cron
     kb stats

@@ -6,3 +6,34 @@ Before executing any task, query the knowledge base for the top 3 entries matchi
 - **No match:** tag the run as `novel` so it is prioritized for capture.
 
 Log the retrieval decision to every task record — either the matched entry ids or `none`.
+
+## kb_bootstrap
+
+```yaml
+kb_bootstrap:
+  trigger:
+    - condition: kb_empty            # knowledge base contains zero entries
+      action: log_gap
+    - condition: no_match_above      # task embedding has no match above min_similarity
+      threshold: 0.75
+      action: log_gap
+  gap_log:
+    path: metrics/kb_gaps.jsonl
+    record:
+      query: <task embedding query>
+      task_type: <task_type>
+      best_similarity: <float|null>
+      ts: <iso8601>
+  trace_tag:
+    on_gap: kb_miss=true             # applied to the trace for every gap event
+  draft_queue:
+    when: kb_miss_events_for_task_type >= 5
+    action: auto_queue_draft_entry
+    target: human_review
+    dedupe: one draft per task_type until reviewed
+  retrieval_config:
+    inject_top_k: 3
+    min_similarity: 0.75
+```
+
+Once entries exist, retrieval stays silent rather than noisy: only the top 3 matches above `min_similarity: 0.75` are injected, and gap logging plus `kb_miss=true` tagging fire only while the KB is empty or below that threshold.
