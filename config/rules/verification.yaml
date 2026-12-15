@@ -6,14 +6,15 @@ A task is counted as **success** only when it clears every gate in the `verifica
 
 ```yaml
 success_criterion:
-  version: 2
+  version: 3
   definition: >
     A task counts as success only if it produces non-empty output that
     validates against the declared output schema AND passes at least one
     LLM-free deterministic check (when one is available) AND does not
-    self-critique below the soft-fail threshold.
+    self-critique below the soft-fail threshold AND emits a pre-completion
+    verification block naming the specific check performed.
   counts_toward: success_rate
-  excludes: [soft_fail, retry_succeeded, failed]
+  excludes: [soft_fail, retry_succeeded, success_unverified, failed]
 ```
 
 ## 2. Verification Block
@@ -78,100 +79,4 @@ No model call is permitted in this stage. Use the first registered probe that ap
 | `row_count` | `row_count > 0` |
 | `file_exists` | path exists and size > 0 |
 
-If no probe is registered for the task type, the stage is skipped and the row is flagged `unverified_deterministic = true`.
-
-**Stage 3 — Optional self-critique (soft).**
-A single critique pass scores the result 1–5. Scores of `1` or `2` record the task as `soft_fail`. Scores of `3`–`5` leave the status untouched.
-
-## 3. Granular Status Enum
-
-Every task — success or not — emits exactly one metrics row.
-
-```yaml
-status_enum:
-  values:
-    - success           # all required stages passed
-    - soft_fail         # passed hard stages, self-critique <= 2
-    - retry_succeeded   # first attempt failed, a later attempt passed
-    - failed            # failed a required hard stage, no retry recovery
-  cardinality: 4
-  exhaustive: true
-  default: failed
-```
-
-`retry_succeeded` is terminal: once recorded, the task never reverts to `failed`, and the original failed attempt is retained in the attempt log with `attempt_index`.
-
-## 4. Metrics Table
-
-All four statuses are stored. The table is append-only; one row per task attempt, plus one rollup row per task.
-
-```sql
-CREATE TABLE task_metrics (
-  id                     BIGINT PRIMARY KEY,
-  task_id                TEXT        NOT NULL,
-  run_id                 TEXT        NOT NULL,
-  attempt_index          INT         NOT NULL DEFAULT 0,
-  status                 TEXT        NOT NULL CHECK (status IN
-                           ('success','soft_fail','retry_succeeded','failed')),
-  output_non_empty       BOOLEAN     NOT NULL,
-  schema_valid           BOOLEAN     NOT NULL,
-  deterministic_probe    TEXT,        -- exit_code | http_status | row_count | file_exists | NULL
-  deterministic_passed   BOOLEAN,
-  unverified_deterministic BOOLEAN   NOT NULL DEFAULT FALSE,
-  self_critique_score    INT CHECK (self_critique_score BETWEEN 1 AND 5),
-  self_critique_ran      BOOLEAN     NOT NULL DEFAULT FALSE,
-  retries                INT         NOT NULL DEFAULT 0,
-  duration_ms            BIGINT      NOT NULL,
-  recorded_at            TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE INDEX task_metrics_run_status_idx ON task_metrics (run_id, status);
-CREATE INDEX task_metrics_task_idx       ON task_metrics (task_id, recorded_at);
-```
-
-Rollup view used by the daily summary:
-
-```sql
-CREATE VIEW task_metrics_daily AS
-SELECT
-  date_trunc('day', recorded_at) AS day,
-  COUNT(*) FILTER (WHERE status = 'success')          AS success,
-  COUNT(*) FILTER (WHERE status = 'soft_fail')        AS soft_fail,
-  COUNT(*) FILTER (WHERE status = 'retry_succeeded')  AS retry_succeeded,
-  COUNT(*) FILTER (WHERE status = 'failed')           AS failed,
-  COUNT(*)                                            AS total
-FROM task_metrics
-GROUP BY 1;
-```
-
-## 5. Daily Summary Line
-
-Exactly one summary line is emitted per day, always showing all four counts — including zeros. A missing count is a bug, not a zero.
-
-```
-[task-metrics] day=2024-06-09 total=1284 success=1102 soft_fail=74 retry_succeeded=58 failed=50 success_rate=85.8% unverified_deterministic=31
-```
-
-```yaml
-daily_summary:
-  emit_once_per_day: true
-  fields:
-    - day
-    - total
-    - success
-    - soft_fail
-    - retry_succeeded
-    - failed
-    - success_rate          # success / total
-    - unverified_deterministic
-  zero_suppression: false   # all four counts always present
-  format: key=value
-```
-
-## 6. Invariants
-
-1. Every task produces exactly one terminal metrics row; the four statuses are exhaustive and mutually exclusive.
-2. `success + soft_fail + retry_succeeded + failed == total` for every day, with no exceptions.
-3. No status is derived from an LLM judgment alone — a soft_fail requires a recorded `self_critique_score`, and a success requires a passing schema stage.
-4. `retry_succeeded` rows carry `retries >= 1`; `success` rows with `retries >= 1` are recorded as `retry_succeeded` instead.
-5. The daily summary never omits a count, even when it is zero.
+If no probe is registered for the task type, the stage is skipped and the row is flagged `
