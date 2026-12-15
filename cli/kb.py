@@ -4,16 +4,18 @@ A `kb` CLI subcommand group is registered in the main argparse entrypoint
 (cli/main.py) alongside the existing command groups, and exposes the following
 four verbs:
 
-- `kb stats` — prints the entry count, the growth rate over the trailing 7 and
-  30 days, the top 10 `task_type` values by `seen_count`, and the median
-  latency per `task_type`.
-- `kb search <query>` — the retrieval verb of the group: runs a substring plus
-  token-overlap search over `entries.jsonl` and returns the 5 best matching
-  lessons, most recent first.
-- `kb promote <entry_id>` — manually promotes the entry with the given id into
-  `playbook.md`, appending it with its tags and tool sequence intact.
-- `kb export --format markdown` — renders `playbook.md` for human review; the
-  only supported value is `markdown`.
+- `kb add <kind> <key> <value> [--source-task-id=X]` — appends a new entry to
+  `entries.jsonl`, recording the kind, key and value, and linking it to the
+  originating trace when `--source-task-id` is given.
+- `kb query <text> [--k=5] [--min-confidence=0.3]` — the retrieval verb of the
+  group: runs a substring plus token-overlap search over `entries.jsonl` and
+  prints the ranked hits, most confident first, each with its score, up to `--k`
+  results and dropping anything below `--min-confidence`.
+- `kb stats` — prints the total entry count, the breakdown by `kind`, the top 10
+  entries by `hit_count`, and the zero-hit entries older than 14 days.
+- `kb prune [--older-than=90d] [--min-hits=0]` — garbage collection: drops
+  entries older than `--older-than` whose `hit_count` is at or below
+  `--min-hits`, rewriting `entries.jsonl` without them.
 
 Every verb accepts `--json`, which suppresses the human-readable table and emits
 the same payload as a single JSON document on stdout, so all four verbs can be
@@ -28,23 +30,21 @@ schema:
 ```json
 {
   "id": "ent_01J...",
-  "title": "string",
-  "body": "string",
-  "task_type": "string",
-  "tags": ["string"],
-  "tool_sequence": ["string"],
+  "kind": "string",
+  "key": "string",
+  "value": "string",
   "source_task_ids": ["string"],
-  "seen_count": 0,
-  "latency_ms": 0,
+  "hit_count": 0,
+  "confidence": 0.0,
   "created_at": "2024-01-01T00:00:00Z",
   "last_hit_at": null
 }
 ```
 
-`kb stats` only reads `entries.jsonl`; `kb search` reads it and bumps
-`seen_count`/`last_hit_at` on the entries it returns; `kb promote` reads the
-store and appends to `playbook.md`; `kb export` only reads `playbook.md`.
+`kb add` only appends to `entries.jsonl`; `kb query` reads it and bumps
+`hit_count`/`last_hit_at` on the entries it returns; `kb stats` only reads it;
+`kb prune` reads it and rewrites it in place.
 
-Each promoted entry also carries a canonical prompt template with `{{slots}}`
+Each stored entry also carries a canonical prompt template with `{{slots}}`
 derived from the observed args of the traces it was mined from, so retrieval can
 inject it directly into the planner prompt for matching intents.

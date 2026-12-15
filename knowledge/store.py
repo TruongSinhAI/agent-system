@@ -8,26 +8,24 @@ prior tasks.
 Storage layout
 --------------
 
-``~/.system/kb.sqlite``
+``.system/kb.db``
     SQLite database holding one row per entry (the authoritative record).
-    ``steps`` and ``tools_used`` are stored as JSON arrays; ``embeddings`` is
-    stored as a packed little-endian float32 blob.
+    ``embedding`` is stored as a packed little-endian float32 blob.
 
-``~/.system/kb.jsonl``
+``knowledge/entries.jsonl``
     Mirror export rewritten after every mutation.  One JSON object per line::
 
         {
-          "id":             str,        # uuid4 hex, unique
-          "task_signature": str,        # normalised task fingerprint (dedup key)
-          "intent":         str,        # free-text description of the task
-          "steps":          [str],      # ordered step descriptions
-          "tools_used":     [str],      # tool names, in call order
-          "duration_ms":    int,
-          "outcome":        str,        # "success" | "failure" | ...
-          "created_at":     str,        # ISO-8601 UTC
-          "hits":           int,
-          "last_hit_at":    str | None, # ISO-8601 UTC
-          "embeddings":     [float],    # L2-normalised, length EMBEDDING_DIM
+          "id":              str,        # uuid4 hex, unique
+          "created_at":      str,        # ISO-8601 UTC
+          "source_task_id":  str,        # task run that produced this entry
+          "kind":            str,        # "fact" | "procedure" | "gotcha" | "preference"
+          "key":             str,        # normalised lookup key (dedup key)
+          "value":           str,        # payload: text, or JSON for procedures
+          "embedding":       [float],    # L2-normalised, length EMBEDDING_DIM
+          "hit_count":       int,
+          "last_used_at":    str | None, # ISO-8601 UTC
+          "confidence":      float,      # 0.0 - 1.0
         }
 
 ``knowledge/store.json``
@@ -38,13 +36,29 @@ Storage layout
 Public interface
 ----------------
 
-``add(entry)``
-    Persist a new entry and return its id.  ``embeddings`` may be omitted; it
-    is then derived from ``intent`` with a deterministic hashing embedder, so
-    the store never needs a network or a model download to work.
+``upsert(entry)``
+    Insert or update an entry keyed by ``(kind, key)`` and return its id.
+    ``embedding`` may be omitted; it is then derived from ``key`` and ``value``
+    with a deterministic hashing embedder, so the store never needs a network
+    or a model download to work.  On update, ``confidence`` is raised toward
+    1.0 and ``created_at`` is preserved.
 
-``search(query, k=5)``
-    Cosine similarity over the cached embeddings, highest first.
+``query(text, k=5)``
+    Cosine similarity over the cached embeddings, highest first, with
+    recency (``last_used_at``) and ``hit_count`` used as tiebreakers.
 
-``record_hit(id)``
-    Bump the hit counter and stamp ``last_hit
+``decay()``
+    Downgrade ``confidence`` by 0.05 for every entry with ``hit_count == 0``
+    whose ``last_used_at`` (or ``created_at``) is older than 30 days.  Entries
+    that fall to 0.0 are evicted.  Returns the number of entries touched.
+
+Bootstrap seeding
+-----------------
+
+On first open, the store runs a bootstrap job that ingests the last 30 days of
+successful task traces and extracts two families of pairs:
+
+* ``("procedure", task_type)`` -> winning tool sequence,
+* ``("fact", task_type)`` -> validated parameters.
+
+This means the currently-empty KB starts at ~50+ entries instead of 0.

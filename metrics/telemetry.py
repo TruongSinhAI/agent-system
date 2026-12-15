@@ -14,6 +14,16 @@ plus a *silent degradation* alert that fires when p95 latency rises by more
 than 25% or average retries rise by more than 0.5 while the success rate is
 still pinned at 100%.
 
+On top of the scorecard, a trace layer records one JSON object per task in
+`metrics/traces.jsonl` carrying the richer per-call detail:
+
+    task_id, timestamp, task_type, duration_ms, token_in, token_out,
+    tool_calls, retry_count, cache_hit, kb_hits
+
+Tracing is wired into the task executor through a single `@traced` decorator,
+so call sites need no manual instrumentation, and `kb query` pushes the KB ids
+it returned into the active trace automatically.
+
 Only the standard library is used.
 """
 
@@ -27,9 +37,10 @@ import sqlite3
 import sys
 import threading
 import time
+import functools
 from dataclasses import dataclass, field, asdict
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 __all__ = [
     "TaskScorecard",
@@ -43,10 +54,17 @@ __all__ = [
     "percentile",
     "render_dashboard",
     "main",
+    "TraceRecord",
+    "TraceLog",
+    "traced",
+    "trace_context",
+    "record_kb_hits",
+    "summary",
 ]
 
 DEFAULT_DB_PATH = os.environ.get("METRICS_DB_PATH", os.path.join("metrics", "timeseries.db"))
 DEFAULT_JSONL_PATH = os.environ.get("METRICS_JSONL_PATH", os.path.join("metrics", "daily.jsonl"))
+DEFAULT_TRACE_PATH = os.environ.get("METRICS_TRACE_PATH", os.path.join("metrics", "traces.jsonl"))
 
 #: Days rendered by the dashboard grid.
 DASHBOARD_WINDOW_DAYS = 7
@@ -59,6 +77,30 @@ RETRY_RISE_ABSOLUTE = 0.5
 SPARKLINE_RAMP = "▁▂▃▄▅▆▇█"
 
 DIMENSIONS: Tuple[str, ...] = ("success", "latency_ms", "token_cost", "retry_count", "human_correction_count")
+
+#: Trace fields written to metrics/traces.jsonl, in column order.
+TRACE_FIELDS: Tuple[str, ...] = (
+    "task_id",
+    "timestamp",
+    "task_type",
+    "duration_ms",
+    "token_in",
+    "token_out",
+    "tool_calls",
+    "retry_count",
+    "cache_hit",
+    "kb_hits",
+)
+
+#: Accepted window spellings for `summary()` and their second-count.
+TRACE_WINDOWS: Mapping[str, float] = {
+    "1h": 3600.0,
+    "6h": 6 * 3600.0,
+    "24h": 24 * 3600.0,
+    "1d": 24 * 3600.0,
+    "7d": 7 * 24 * 3600.0,
+    "30d": 30 * 24 * 3600.0,
+}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS task_events (
@@ -129,8 +171,4 @@ def sparkline(values: Sequence[float], width: Optional[int] = None) -> str:
     ramp = SPARKLINE_RAMP
     last = len(ramp) - 1
     if span <= 0:
-        # Flat series: render as a mid-line so it is visibly not "empty".
-        return ramp[last // 2] * len(values)
-    out: List[str] = []
-    for v in values:
-        idx = int(round((v - lo) / span * last))
+        # Flat
