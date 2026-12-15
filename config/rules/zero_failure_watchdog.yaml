@@ -1,0 +1,60 @@
+# Distribution-Shift Watchdog
+
+Replaces the previous failure-count alert. The failure-count alert only fired on absolute
+errors and stayed silent during volume collapse, latency creep, and silent-telemetry
+conditions. This watchdog instead monitors the *shape* of daily traffic and flags
+divergence from established baselines.
+
+## Baselines
+
+| Metric | Baseline | Window |
+|---|---|---|
+| Daily task volume | 1290 tasks/day | 14-day mean |
+| p95 latency | trailing 7-day p95 | rolling 7 days |
+| Success rate | observed | rolling 14 days |
+| Signature share | 30% of daily volume | per day |
+
+## Rules
+
+### Rule 1 — Volume deviation
+Alert when daily task volume deviates from the 14-day mean (baseline 1290/day) by more
+than 40% in either direction.
+
+- Threshold: `|daily_volume - 14d_mean| / 14d_mean > 0.40`
+- Both directions alert: a drop indicates upstream starvation or a broken producer; a
+  spike indicates a retry storm or runaway loop.
+- Severity: warning at 40–60% deviation, critical above 60%.
+
+### Rule 2 — Latency creep
+Alert when p95 latency rises more than 25% over the trailing 7-day p95.
+
+- Threshold: `p95_today / p95_trailing_7d > 1.25`
+- Measured against the trailing 7-day p95, not a fixed absolute, so the rule tracks
+  whatever the current normal is.
+- Severity: warning. Escalate to critical if the rise persists 3 consecutive days.
+
+### Rule 3 — Suspiciously perfect success rate
+Alert when success rate is exactly 100% for 14 consecutive days **and** there are zero
+KB entries in that period.
+
+- Threshold: `success_rate == 1.00 for 14 consecutive days AND kb_entries == 0`
+- Flag text: **"telemetry may be under-reporting"** — not "system is healthy".
+- Rationale: a genuinely healthy system still produces some KB entries and some non-100%
+  days. A flat 100% with an empty KB is the signature of a reporting path that has stopped
+  emitting, so the correct conclusion is that observation is broken, not that the system
+  is fine.
+- Severity: critical. Do not auto-resolve.
+
+### Rule 4 — Runaway loop detection
+Alert when any single signature exceeds 30% of daily volume.
+
+- Threshold: `signature_share > 0.30` of that day's total task volume
+- A single signature dominating a third of traffic indicates a loop, a stuck retry, or a
+  misrouted producer rather than organic load.
+- Severity: critical. Include the offending signature name and its share in the alert.
+
+## Evaluation
+
+Rules are evaluated once per day after the daily rollup completes. Rule 3 requires a
+14-day history and is skipped until that history exists. Rules 1, 2, and 4 evaluate
+against the current day's rollup only.

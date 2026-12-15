@@ -64,6 +64,28 @@ Any task scoring below :data:`NEAR_MISS_THRESHOLD` (70) is flagged
 SQLite table). Near misses are surfaced with:
 
     metrics near-misses --last 7d
+
+Task quality dimension (0-100)
+------------------------------
+
+Binary ``success`` cannot express *how* a task was performed, so
+:func:`score_task` grades every trace 0-100 on four weighted axes:
+
+    latency_vs_p50         wall-clock vs. the task-class p50 (25 pts)
+    token_cost_vs_p50      token spend vs. the task-class p50 (25 pts)
+    retry_count            self-corrections before settling (20 pts)
+    human_correction_flag  a human had to correct the output (30 pts)
+
+    score = latency_vs_p50 + token_cost_vs_p50 + retry_count
+            + human_correction_flag
+
+The human-correction axis is wired through the task CLI: passing
+``--was-correct`` to a task run records a correction even when the task
+reports ``success``, so a corrected-but-green task still loses the full 30
+points. Scores are appended to ``metrics/quality_daily.jsonl`` and surfaced
+with:
+
+    metrics quality --window 7d --top-worst 20
 """
 
 from __future__ import annotations
@@ -93,48 +115,4 @@ COMPOSITE_WEIGHTS = {
     "revision": 0.25,
 }
 
-EFFICIENCY_WEIGHTS = {"tokens": 0.40, "latency": 0.35, "tool_calls": 0.25}
-
-REVISION_PENALTY = 0.12
-
-# Weights for the per-task quality score (independent of the binary flag).
-QUALITY_WEIGHTS = {
-    "first_attempt_success": 0.40,
-    "latency_percentile": 0.20,
-    "token_efficiency": 0.20,
-    "output_verification": 0.20,
-}
-
-DEFAULT_QUALITY_THRESHOLD = 0.7
-
-# Rolling window used by the TaskQualityTrend widget.
-QUALITY_TREND_WINDOW = timedelta(hours=24)
-
-# --------------------------------------------------------------------------- #
-# Near-miss detector
-# --------------------------------------------------------------------------- #
-
-NEAR_MISS_WEIGHTS = {
-    "output_validation": 0.35,
-    "retries": 0.15,
-    "latency": 0.20,
-    "tool_calls": 0.15,
-    "output_integrity": 0.15,
-}
-
-# Tasks scoring below this (0-100) are degraded, successful or not.
-NEAR_MISS_THRESHOLD = 70.0
-
-# Per-retry deduction applied to the retries axis.
-NEAR_MISS_RETRY_PENALTY = 0.25
-
-# Truncated output loses this fraction of the output_integrity axis.
-NEAR_MISS_TRUNCATION_PENALTY = 0.5
-
-NEAR_MISS_LOG = os.path.join("metrics", "near_misses.jsonl")
-
-_WINDOW_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhdw])\s*$", re.IGNORECASE)
-
-_WINDOW_UNITS = {
-    "s": "seconds",
-    "m": "
+EFFICIENCY_WEIGHTS = {"tokens": 

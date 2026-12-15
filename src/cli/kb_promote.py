@@ -123,19 +123,4 @@ Supporting flags for the windowed form:
 
 `kb promote` has a sixth, recurring-signature form that scans
 `knowledge/entries`, normalizes each entry's task signature (lowercased
-intent, tool sequence with arguments and ids stripped, order preserved), and
-groups entries by that normalized signature.  Any signature seen at least
-`--min-count` times is promoted into a curated `knowledge/promoted.md` rule
-carrying the canonical winning procedure — the highest-confidence variant of
-the group's plan steps, with ties broken by most recent `promoted_at` — plus
-the occurrence count and the median duration across the grouped entries.
-`--task-type` restricts the scan to a single `task_type` so a noisy family of
-traces cannot crowd out the rest.
-
-    agent kb promote --min-count 10
-    agent kb promote --min-count 10 --task-type refactor
-    agent kb promote --min-count 25 --task-type refactor --dry-run
-
-Supporting flags for the recurring-signature form:
-
-    --min-count <n>  minimum occurrences
+intent, tool sequence with arguments and ids stripped
