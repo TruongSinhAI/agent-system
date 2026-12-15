@@ -15,6 +15,124 @@ silent_failure:
     count_as: unverified          # not a clean success
     route_to: data/review/pending.jsonl
 
+  # ---------------------------------------------------------------------------
+  # Explicit per-task-type success criteria.
+  # A task is only "clean" if it satisfies the criteria for its declared type;
+  # otherwise the 100% success figure is tautological (status == success only).
+  # ---------------------------------------------------------------------------
+  success_criteria:
+    default:
+      gates: [output_nonempty, schema_valid, required_fields_present, no_truncation]
+    extraction:
+      gates: [output_nonempty, schema_valid, required_fields_present, no_truncation]
+      required_fields: [records, source_document_id]
+      min_records: 1
+    summarization:
+      gates: [output_nonempty, schema_valid, required_fields_present, no_truncation]
+      required_fields: [summary, source_document_id]
+      min_chars: 40
+    classification:
+      gates: [output_nonempty, schema_valid, required_fields_present]
+      required_fields: [label, confidence]
+      confidence_min: 0.0
+    code_generation:
+      gates: [output_nonempty, schema_valid, required_fields_present, no_truncation]
+      required_fields: [code, language]
+      must_compile: true
+    tool_use:
+      gates: [output_nonempty, schema_valid, required_fields_present, no_truncation, tool_exit_code_zero]
+      required_fields: [result, tool_calls]
+    transformation:
+      gates: [output_nonempty, schema_valid, required_fields_present, no_truncation]
+      required_fields: [output, input_hash]
+
+  # ---------------------------------------------------------------------------
+  # Gates. Every gate is evaluated for every task; a gate that does not apply
+  # to a task type is skipped, never silently passed.
+  # ---------------------------------------------------------------------------
+  gates:
+    - id: output_nonempty
+      description: Output payload is present and has non-zero length.
+      assert: len(output) > 0
+      category: soft_fail
+      on_fail: empty_output
+
+    - id: schema_valid
+      description: Output parses against the task's declared output_schema.
+      assert: parse(output, schema=task.output_schema) is not None
+      category: soft_fail
+      on_fail: schema_parse_failure
+
+    - id: required_fields_present
+      description: All fields required by the task type's success criteria exist.
+      assert: all(f in output for f in success_criteria[task.type].required_fields)
+      category: soft_fail
+      on_fail: missing_required_field
+
+    - id: no_truncation
+      description: Output is not truncated (no truncation marker, length within limit).
+      assert: >
+        not output.endswith("...")
+        and len(output) <= success_criteria[task.type].max_chars
+      category: soft_fail
+      on_fail: truncated_output
+
+    - id: tool_exit_code_zero
+      description: >
+        For tool-using tasks, every tool call exited 0 and any non-zero exit
+        code is surfaced in the task result.
+      applies_when: task.type == "tool_use" or len(task.tool_calls) > 0
+      assert: >
+        all(tc.exit_code == 0 for tc in task.tool_calls)
+        or all(tc.error in task.result.errors for tc in task.tool_calls if tc.exit_code != 0)
+      category: soft_fail
+      on_fail: tool_exit_code_nonzero
+
+  # ---------------------------------------------------------------------------
+  # Failure categories.
+  # hard_fail  : task did not actually complete (crash, timeout, no result).
+  # soft_fail  : task completed but tripped one or more quality gates; it is
+  #              tracked separately and is NOT counted in the clean-success set.
+  # ---------------------------------------------------------------------------
+  failure_categories:
+    hard_fail:
+      definition: task.status != "success" or task.result is None
+      counted_in: failures
+    soft_fail:
+      definition: task.status == "success" and any(gate.failed for gate in gates)
+      counted_in: soft_failures
+      route_to: data/review/pending.jsonl
+      status: success_unverified
+
+  # ---------------------------------------------------------------------------
+  # Metrics and alerting.
+  # ---------------------------------------------------------------------------
+  metrics:
+    quality_rate:
+      formula: passes_all_gates / total
+      definition: >
+        passes_all_gates = tasks whose status is "success" AND that passed every
+        applicable gate; total = all tasks attempted in the window.
+      window: rolling_24h
+      emit: [quality_rate, passes_all_gates, total, soft_failures, hard_failures]
+    clean_success_rate:
+      formula: (total - soft_failures - hard_failures) / total
+      window: rolling_24h
+
+  alerts:
+    - id: quality_rate_below_threshold
+      condition: quality_rate < 0.95
+      severity: warning
+      message: "quality_rate {quality_rate:.3f} below 0.95 threshold"
+      notify: [review-queue, ops-channel]
+      window: rolling_24h
+    - id: soft_fail_spike
+      condition: soft_failures > 0.10 * total
+      severity: warning
+      message: "soft_fail share {soft_failures}/{total} exceeds 10%"
+      notify: [review-queue]
+      window: rolling_24h
+
   rules:
     - id: output_non_empty_and_schema_valid
       description: >
@@ -45,5 +163,14 @@ silent_failure:
       checks:
         - assert: duration <= 3 * moving_average(task.type, window=50)
           on_fail: duration_outlier
+      violation_status: success_unverified
+
+    - id: success_criteria_satisfied
+      description: >
+        Assert the task satisfies the explicit success criteria registered for its
+        type; any unmet criterion is a soft_fail, not a clean success.
+      checks:
+        - assert: all(gate.passed for gate in gates_for(task.type))
+          on_fail: quality_gate_failed
       violation_status: success_unverified
 ```

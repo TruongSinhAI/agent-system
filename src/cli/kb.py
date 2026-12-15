@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """kb -- knowledge-base CLI (search / add / list / promote / retire / stats /
-prune / export / distill / query / ingest / harvest).
+prune / export / distill / query / ingest / harvest / consolidate).
 
 The `kb` group exposes the subcommands used both by operators and by the
 agent runtime, all over the entry tree in `kb/entries/`, one JSON file per
@@ -132,16 +132,4 @@ Operator knowledge-base group (SQLite/JSON backed):
 census), wired to grow the store on its own:
 
     python -m src.cli kb ingest <file> [--from-log N]
-        Batch-load results into `kb/base.jsonl`. `<file>` is a JSONL file
-        of result records; `--from-log N` instead reads the last `N` lines
-        of the run log. Records are deduped on their signature before
-        append, so re-running ingest over the same window is a no-op and
-        the index never accumulates duplicates.
-
-        `kb ingest --from-log` is wired to run automatically at the end of
-        each daily batch, so the KB grows without manual effort.
-
-    python -m src.cli kb query "<text>" [--top-k 5]
-        Semantic retrieval over the store. Prints one line per hit with
-        its `id`, `resolution`, and `confidence`, best match first, capped
-        at `--top
+        Batch-load results into `kb/base
