@@ -75,6 +75,15 @@ pub enum Commands {
     /// Test GitHub search functionality  
     TestGithubSearch,
 
+    /// Run Harness2-style refinement on a task with contrastive evaluation
+    HarnessRefine {
+        /// Task description to refine harness for
+        task: String,
+        /// Base harness to start from
+        #[arg(long, default_value = "You are a coding agent. Write code, test it, report success.")]
+        base: String,
+    },
+
     /// Approve a pending task
     Approve {
         /// Task ID to approve
@@ -219,6 +228,18 @@ pub fn run_cli() -> Result<()> {
         Some(Commands::TestGithubSearch) => {
             test_github_search()
         }
+        Some(Commands::HarnessRefine { task, base }) => {
+            let llm_client = crate::llm::providers::get_default_provider()
+                .unwrap_or_else(|| crate::llm::client::LlmClient::new_ollama("http://localhost:11434"));
+            
+            let mut agent = crate::core::real_enhancement_agent::RealEnhancementAgent::new(".", llm_client)?;
+            let refined = agent.run_harness_refinement(&task, &base)?;
+            
+            println!("
+=== REFINED HARNESS ===");
+            println!("{}", refined);
+            Ok(())
+        }
         Some(Commands::Approve { task_id }) => {
             let mut store = core::task_store::TaskStore::new("logs/tasks.db")?;
             store.approve_task(task_id, "cli")?;
@@ -321,6 +342,18 @@ pub fn run_cli_with_command(command: Commands) -> Result<()> {
         }
         Commands::TestGithubSearch => {
             test_github_search()
+        }
+        Commands::HarnessRefine { task, base } => {
+            let llm_client = crate::llm::providers::get_default_provider()
+                .unwrap_or_else(|| crate::llm::client::LlmClient::new_ollama("http://localhost:11434"));
+            
+            let mut agent = crate::core::real_enhancement_agent::RealEnhancementAgent::new(".", llm_client)?;
+            let refined = agent.run_harness_refinement(&task, &base)?;
+            
+            println!("
+=== REFINED HARNESS ===");
+            println!("{}", refined);
+            Ok(())
         }
     }
 }
