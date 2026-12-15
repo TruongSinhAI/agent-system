@@ -89,11 +89,19 @@ pub fn run_cli() -> Result<()> {
             Ok(())
         }
         Some(Commands::AddTask { description, source, priority }) => {
-            println!("Adding task: {} (source: {}, priority: {})", description, source, priority);
+            let mut store = core::task_store::TaskStore::new("logs/tasks.db")?;
+            let task_id = store.add_task(&description, &source, &priority)?;
+            println!("✅ Task added! ID: {}", task_id);
             Ok(())
         }
         Some(Commands::ListTasks { status }) => {
-            println!("Listing tasks with status: {}", status);
+            let store = core::task_store::TaskStore::new("logs/tasks.db")?;
+            let tasks = store.get_pending_tasks()?;
+            
+            println!("📋 Pending Tasks:");
+            for task in tasks {
+                println!("  #{} [{}] {} - {}", task.id, task.status, task.priority, task.description);
+            }
             Ok(())
         }
         Some(Commands::Status) => {
