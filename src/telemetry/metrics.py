@@ -5,13 +5,15 @@ Every completed task appends exactly one JSON line to
 ``logs/metrics.jsonl`` (override with ``$TASK_METRICS_PATH``)::
 
     {
-      "schema_version": 3,
+      "schema_version": 4,
       "task_id": "task-0187",
       "task_type": "refactor",
       "started_at": "2024-05-17T09:12:43.228090Z",
       "finished_at": "2024-05-17T09:12:44.512310Z",
       "latency_ms": 1284,
       "duration_ms": 1284,
+      "prompt_tokens": 3120,
+      "completion_tokens": 842,
       "tokens_in": 3120,
       "tokens_out": 842,
       "estimated_cost_usd": 0.0418,
@@ -20,6 +22,7 @@ Every completed task appends exactly one JSON line to
       "status": "success",
       "retry_count": 1,
       "tool_calls": 6,
+      "tool_call_count": 6,
       "tool_calls_count": 6,
       "cache_hit": false,
       "task_signature": "9f2c1a7b4e",
@@ -35,6 +38,17 @@ Every completed task appends exactly one JSON line to
       "schema_valid": true,
       "error_class": null
     }
+
+The record is deliberately wider than the old boolean.  Alongside the
+outcome label it now carries ``duration_ms``, ``prompt_tokens``,
+``completion_tokens``, ``tool_call_count``, ``retry_count`` and
+``cache_hit``, so that "did it work", "how long did it take", "what did it
+cost" and "how much machinery did it burn" are all answerable from one row.
+``prompt_tokens`` and ``completion_tokens`` are the canonical names;
+``tokens_in`` / ``tokens_out`` are retained as aliases for existing readers,
+and ``tool_call_count`` aliases ``tool_calls`` / ``tool_calls_count``.  All
+six new fields are copied from values already computed during the task; none
+is re-derived at write time.
 
 Timing is captured as two timestamps, ``started_at`` and ``finished_at``
 (both UTC, ISO-8601), with ``latency_ms`` derived as their difference and
@@ -56,11 +70,15 @@ streamed, grepped, and loaded by the rollup without parsing the richer
       "task_id": "task-0187",
       "task_type": "refactor",
       "duration_ms": 1284,
+      "prompt_tokens": 3120,
+      "completion_tokens": 842,
       "token_in": 3120,
       "token_out": 842,
       "token_cost": 0.0418,
+      "tool_call_count": 6,
       "tool_calls": 6,
       "retry_count": 1,
+      "cache_hit": false,
       "outcome": "unverified_success",
       "first_attempt": false
     }
@@ -71,11 +89,18 @@ Field notes:
   in completion order, so the file is append-only and time-ordered.
 * ``duration_ms`` — the same wall-clock value written to ``duration_ms`` in
   ``logs/metrics.jsonl``; the collector never recomputes it.
-* ``token_in`` / ``token_out`` — prompt and completion tokens for the task.
+* ``prompt_tokens`` / ``completion_tokens`` — prompt and completion tokens for
+  the task; ``token_in`` / ``token_out`` are the same quantities under the
+  short names used by the narrow row.
 * ``token_cost`` — priced cost of the task in USD, the same quantity as
   ``estimated_cost_usd`` above, renamed for the narrow row.
-* ``tool_calls`` — total tool invocations, including failed ones.
+* ``tool_call_count`` — total tool invocations, including failed ones;
+  ``tool_calls`` is its alias.
 * ``retry_count`` — retries beyond the first attempt (``0`` means clean).
+* ``cache_hit`` — boolean, true when the task was served from the task cache
+  and no model call was made.  Cached tasks still emit a row, with
+  ``duration_ms`` near zero and both token counts ``0``; the rollup reports
+  them separately so a cache-heavy day does not read as a cheap-and-fast day.
 * ``outcome`` — the task's outcome label, copied verbatim from
   ``outcome`` in ``logs/metrics.jsonl`` (``success``,
   ``unverified_success``, ``degraded_success``, ``failure``, ``cancelled``).
@@ -92,40 +117,11 @@ into the task result, so telemetry can never fail a task.
 
 ## MetricsCollector
 
-``MetricsCollector`` is the collector proper: it records four dimensions per
-task, not just pass/fail, so that "did it work" and "what did it cost" can be
-answered from the same row.  The four dimensions are:
+``MetricsCollector`` is the collector proper: it records six dimensions per
+task, not just pass/fail, so that "did it work", "what did it cost" and "how
+hard did it try" can be answered from the same row.  The dimensions are:
 
 * ``duration_ms`` — wall-clock duration of the task, copied from the
   authoritative value already computed for ``logs/metrics.jsonl``.
-* ``token_cost`` — priced cost of the task in USD, derived from
-  ``tokens_in`` / ``tokens_out`` and the per-model price table; this is the
-  same quantity as ``estimated_cost_usd`` above, renamed for the narrow row.
-* ``tool_call_count`` — total tool invocations, including failed ones, so a
-  task that "succeeded" with forty calls is distinguishable from one that
-  succeeded with four.
-* ``retry_count`` — retries beyond the first attempt; ``0`` means the task
-  succeeded on its first attempt.
-
-Rows are persisted to a per-day file, ``metrics/daily/YYYY-MM-DD.jsonl``
-(override the directory with ``$TASK_METRICS_DAILY_DIR``), where the date is
-the UTC day of the task's ``finished_at``.  One file per day keeps the write
-path append-only and makes a window read a bounded set of file opens::
-
-    metrics/daily/2024-05-17.jsonl
-
-    {"ts":"2024-05-17T09:12:44.512310Z
-
-## Metrics collector: per-task fields
-
-The collector that feeds the rollup and the report records six dimensions per
-completed task.  Every field is copied from the row already written to
-``logs/metrics.jsonl``; nothing is recomputed at collection time, so the
-narrow row, the daily file, and the rollup can never disagree::
-
-*
-
-## Non-binary outcome telemetry
-
-The old counter could only say whether a task ended in ``true`` or ``false``.
-That is
+* ``prompt_tokens`` / ``completion_tokens`` — the two token counts for the
+  task, copied from
