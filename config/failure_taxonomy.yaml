@@ -1,0 +1,66 @@
+# Failure Taxonomy & Outcome Recording Specification
+
+## 1. Failure Taxonomy (Closed Set)
+
+The outcome recorder **must** classify every non-success outcome into exactly one of the following classes. This set is closed: no additional values may be introduced without a versioned revision of this specification.
+
+| `failure_class` | Definition | Recorder signal |
+|---|---|---|
+| `tool_error` | The invoked tool returned an explicit error, exception, or non-zero exit status. | Tool exit code / error payload |
+| `timeout` | The task exceeded its declared wall-clock or per-step budget and was aborted. | Scheduler watchdog |
+| `permission_denied` | Execution was blocked by authorization, sandboxing, quota, or credential failure. | 401/403, ACL rejection |
+| `bad_input` | The task was rejected or mis-executed due to malformed, missing, or contradictory inputs. | Validation layer |
+| `postcondition_unmet` | The task returned without error but its declared postcondition/assertion did not hold. | Postcondition checker |
+| `silent_noop` | The task reported completion but produced no observable state change or artifact. | Diff/artifact comparison |
+| `partial_completion` | Some but not all declared sub-steps or outputs were produced. | Sub-step checklist |
+| `hallucinated_output` | The task claimed an output, reference, or result that cannot be verified to exist. | Verification/assertion layer |
+| `rate_limited` | Execution was throttled by upstream rate limits or backpressure. | 429, backpressure signal |
+| `unknown` | The outcome is non-success but no other class is defensible from available evidence. Must be treated as a defect signal, not a neutral bucket. | Fallback |
+
+### Classification rules
+
+1. Every record whose `status` is not `success` must carry a `failure_class` from the closed set above.
+2. Classification is single-valued. If multiple classes appear applicable, choose the **earliest causal** class along the execution path (input → authorization → execution → postcondition → verification).
+3. `unknown` may not be used as a convenience fallback for classes that are inferable. Weekly reporting tracks the `unknown` ratio separately; a rising `unknown` ratio is itself a reportable defect.
+
+## 2. Write-Time Validation Rule
+
+**Rule V-1 (non-empty failure class):**
+Any record with `status ∈ {success, failed}` and an empty, null, or whitespace-only `failure_class` is **rejected at write time**. The write is refused; the record is never persisted to the outcome store.
+
+```
+validate(record):
+  if record.status in {"success", "failed"}:
+      if is_empty(record.failure_class):
+          REJECT("V-1: status=failed requires non-empty failure_class")
+      elif record.failure_class not in FAILURE_TAXONOMY:
+          REJECT("V-2: failure_class not in closed taxonomy")
+  if record.status == "success" and is_empty(record.failure_class):
+      ACCEPT   # success records carry no failure class
+  return ACCEPT
+```
+
+Notes:
+- Rejection is synchronous and hard. Callers receive a validation error, not a silently dropped write.
+- Rejected writes are counted and surfaced in the weekly report; a rising rejection count indicates an upstream recorder bug.
+- The same rule applies on update/patch paths, not only on initial insert.
+
+## 3. Weekly Optimism Assertion
+
+**Rule A-1 (optimism flag):**
+
+```
+optimistic_ratio = (silent_noop + partial_completion + postcondition_unmet) / total_tasks
+```
+
+computed over the reporting week, where `total_tasks` is the count of all recorded tasks in the window (successes and non-successes alike).
+
+- **If `optimistic_ratio > 0.02` (2% of total tasks)**, then the reported success rate for that week is flagged **`optimistic`**.
+- The flag is applied **everywhere** the success rate is surfaced: all reports, all dashboards, all API responses, and any exported artifact. It is not optional or per-consumer.
+- The flag is rendered as a first-class annotation adjacent to the success-rate figure, e.g. `success_rate: 0.94 [optimistic]`, and is machine-readable so downstream consumers can filter or suppress it.
+- The flag is computed centrally by the outcome store and propagated; individual dashboards must not recompute or override it.
+- When `optimistic_ratio <= 0.02`, the success rate is reported without the flag.
+
+### Rationale
+
+`silent_noop`, `partial_completion`, and `postcondition_unmet` are outcomes that inflate apparent success: they return without an error but do not deliver the intended result. When they exceed 2% of total tasks, a headline success rate overstates real task completion and must be qualified as optimistic wherever it appears.
