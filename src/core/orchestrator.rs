@@ -61,24 +61,24 @@ impl AgentOrchestrator {
     }
 
     pub fn process_next_task(&mut self) -> Result<()> {
+        // First, try to auto-approve pending tasks
         let pending_tasks = self.task_store.get_pending_tasks()?;
 
-        if pending_tasks.is_empty() {
-            return Ok(());
+        if !pending_tasks.is_empty() {
+            let task = &pending_tasks[0];
+            
+            // Assess priority
+            let priority_score = self.prioritizer.assess(&task.source, &task.priority, &task.description);
+
+            // Auto-approve if needed
+            if priority_score.should_auto_approve && task.status == "pending" {
+                self.task_store.approve_task(task.id, "auto")?;
+                println!("Auto-approved task {}: {}...", task.id, &task.description.chars().take(50).collect::<String>());
+            }
         }
 
-        let task = &pending_tasks[0];
+        // Then execute all approved tasks (regardless of pending)
 
-        // Assess priority
-        let priority_score = self.prioritizer.assess(&task.source, &task.priority, &task.description);
-
-        // Auto-approve if needed
-        if priority_score.should_auto_approve && task.status == "pending" {
-            self.task_store.approve_task(task.id, "auto")?;
-            println!("Auto-approved task {}: {}...", task.id, &task.description.chars().take(50).collect::<String>());
-        }
-
-        // Execute approved tasks
         let approved_tasks = self.task_store.get_approved_tasks()?;
 
         for task in approved_tasks {
