@@ -88,3 +88,32 @@ Eight responsibilities live in this module:
    logs (``python scripts/backfill_playbooks.py --days 7``), which replays the
    same serialization + cosine-similarity upsert path so historical traces
    populate ``occurrences`` counts consistently with live captures.
+
+6. **Novel-signal post-task ingestion hook** -- ``ingest_on_novelty(task_record)``
+   writes exactly one knowledge entry per completed task, but only when the
+   task carries a *novel* signal.  The entry uses the schema::
+
+       {
+         id, task_id, timestamp, task_type, prompt_hash, tools_used[],
+         latency_ms, token_cost, outcome, extracted_rule
+       }
+
+   Ingestion is triggered when **any** of the following holds:
+
+   * **(a)** ``task_type`` has not been seen in the last **50** entries;
+   * **(b)** ``latency_ms`` exceeds **2x** the rolling **p95** latency for that
+     ``task_type``;
+   * **(c)** ``token_cost`` exceeds **3x** the rolling **median** token cost for
+     that ``task_type``;
+   * **(d)** the task required more than **2** tool retries.
+
+   ``extracted_rule`` is the single distilled heuristic produced for the task
+   (LLM-compressed when a model is wired in, otherwise a deterministic
+   ``"when task_type==X and <trigger>, do Y"`` fallback built from the trigger
+   that fired).  Entries are **deduplicated on ``prompt_hash``**: a repeat of an
+   identical task updates nothing and never bloats the store.
+
+   The hook is registered as a callback in the task executor's ``finally``
+   block, so it runs after every task regardless of success or failure and
+   **never blocks or fails the task** -- exceptions are swallowed and logged at
+   WARNING level (``kb.novelty.ingest.error``).

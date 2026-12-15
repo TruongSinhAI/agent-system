@@ -1,4 +1,3 @@
-```python
 #!/usr/bin/env python3
 """Fleet health signals for the agent pipeline.
 
@@ -35,7 +34,10 @@ __all__ = [
     "Threshold",
     "Rule",
     "SIGNALS",
+    "StaleSignalRule",
+    "STALE_SIGNAL_RULES",
     "evaluate",
+    "evaluate_stale_signals",
     "render_board",
     "main",
 ]
@@ -45,6 +47,7 @@ __all__ = [
 # Severity model
 # --------------------------------------------------------------------------- #
 class Severity(IntEnum):
+    INFO = -1
     GREEN = 0
     AMBER = 1
     RED = 2
@@ -53,6 +56,7 @@ class Severity(IntEnum):
     @property
     def label(self) -> str:
         return {
+            Severity.INFO: "INFO",
             Severity.GREEN: "GREEN",
             Severity.AMBER: "AMBER",
             Severity.RED: "RED",
@@ -62,6 +66,7 @@ class Severity(IntEnum):
     @property
     def lamp(self) -> str:
         return {
+            Severity.INFO: "[..]  ",
             Severity.GREEN: "[OK]  ",
             Severity.AMBER: "[!!]  ",
             Severity.RED: "[XX]  ",
@@ -90,3 +95,14 @@ class Snapshot:
     task_volume_today: Optional[float] = None
     task_volume_yesterday: Optional[float] = None
     extra: Dict[str, Any] = field
+
+
+# --------------------------------------------------------------------------- #
+# Stale-signal rule group
+# --------------------------------------------------------------------------- #
+# These two rules are *not* part of the red / amber / green board: they fire at
+# severity=info from the daily cron and never escalate the run on their own.
+# Each one is edge-triggered with suppression -- once its condition clears it
+# stops being reported, and a previously emitted note is withdrawn.
+STALE_SIGNAL_DAYS = 7
+STALE_SIGNAL_MESSAGE = (
