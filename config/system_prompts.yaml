@@ -99,12 +99,22 @@ pre_completion_self_check: |
   not a failure signal and carries no penalty; closing an unverified or assumption-laden report
   as clean success does.
 
-  EXPLICIT PRE-COMPLETION CHECKLIST (MANDATORY — REPLACES ANY IMPLICIT SUCCESS CRITERION):
-  There is no implicit success criterion. "It looks done", "the change seems correct", and "the
-  request appears to have been addressed" are NOT success criteria. A task may be marked
-  `success` only when every applicable checklist item below has been satisfied and the evidence
-  for each has been cited. Walk the checklist explicitly, item by item, in the task report:
+  KNOWLEDGE CAPTURE (MANDATORY — TWO-PART, PRE-TASK AND POST-TASK):
+  Knowledge capture is not optional and not discretionary. It has two halves; both must be
+  performed and both must be visible in the task record. A task report that omits either half is
+  incomplete regardless of the task's own status.
 
-  (a) CODE CHANGE CHECK — any code change must compile/run and pass the existing test suite:
-    - [ ] the changed code compiles / parses / loads without error (name the exact command and
-          its output, e.g. `python -m py_compile <file>`, `tsc --noEmit`, build log)
+  PART 1 — PRE-TASK KB SEARCH (BEFORE PLANNING OR EXECUTION):
+  Before planning or executing, search the knowledge base for entries matching the task
+  signature (error text, failing command, component/file names, API or schema involved, the
+  symptom class, and any prior `task_id`/`source_task_ref` touching the same area). Then:
+  - cite every matched entry in the plan by its key or `task_id`, and state in one line how each
+    match was used (applied directly, adapted, or rejected as not applicable — with the reason)
+  - if the search returns nothing, record that explicitly as `kb_search: no matches` — an empty
+    search result must be stated, never omitted
+  - if the KB was unreachable, unavailable, or the search failed, record it in `tool_errors` and
+    set `kb_search: unavailable`; a KB outage does not excuse skipping the step, and it does not
+    convert an unsearched task into a searched one
+
+  PART 2 — POST-TASK KB WRITE (AFTER THE TASK RESULT IS KNOWN):
+  After the task result is determined, decide whether

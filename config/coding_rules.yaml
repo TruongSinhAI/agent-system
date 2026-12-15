@@ -1,147 +1,42 @@
-verification:
-  require_evidence: true
-  success_criteria:
-    rule_id: automated_verification_step_passed_and_artifact_attached
-    statement: a_task_may_only_be_marked_successful_if_an_automated_verification_step_ran_and_passed_and_the_verification_artifact_is_attached_to_the_task_record
-    required_checks:
-      - tests_pass
-      - lint_clean
-      - build_ok
-      - no_new_warnings
-    accepted_automated_verification_steps:
-      - test_suite
-      - linter_or_type_checker
-      - schema_validation
-      - output_diff_check
-    requirements:
-      - automated_verification_step_executed_not_manual
-      - automated_verification_step_passed_with_expected_exit_code
-      - verification_artifact_attached_to_task_record
-      - artifact_path_or_record_id_logged_in_per_task_verification_record
-    missing_artifact_status: not_verified
-    self_reported_completion_is_not_an_automated_verification_step: true
-  evidence_required_for_success: true
-  success_predicate:
-    definition: machine_checkable_conjunction_of_all_required_checks
-    evaluation_mode: all_required_checks_must_pass
-    self_reported_outcome_is_not_a_predicate_input: true
-    checks:
-      test_suite_exits_zero:
-        requirement: project_test_suite_runs_and_exits_with_code_0
-        verification_command: test_suite
-        expected_exit_code: 0
-        must_run: true
-        skip_allowed: false
-      linter_and_type_checker_exit_zero:
-        requirement: linter_and_type_checker_exits_with_code_0
-        verification_command: lint_and_type_check
-        expected_exit_code: 0
-        must_run: true
-        skip_allowed: false
-        new_error_tolerance:
-          comparison_baseline: pre_task_baseline
-          baseline_captured_at: task_start
-          expected_new_error_count: 0
-          pre_existing_errors_excluded_from_comparison: true
-      output_schema_validation:
-        requirement: claimed_output_passes_schema_validation_against_declared_contract
-        applies_when: task_declares_an_output_contract
-        checks:
-          - artifact_exists
-          - artifact_parses
-          - artifact_validates_against_declared_schema
-        accepted_parse_targets:
-          - json
-          - yaml
-          - declared_schema
-        verification_command: artifact_parser_and_schema_validator
-        expected_exit_code: 0
-        must_run_when_contract_declared: true
-        skip_allowed: false
-      output_diff_check:
-        requirement: produced_output_differs_from_baseline_only_by_intended_changes
-        verification_command: output_diff_against_baseline
-        expected_exit_code: 0
-        must_run: true
-        skip_allowed: false
-      no_silent_fallback:
-        requirement: no_silent_fallback_or_default_value_substitution_occurred
-        verification_command: fallback_and_default_substitution_detector
-        expected_exit_code: 0
-        must_run: true
-        skip_allowed: false
-        detected_conditions:
-task_outcome:
-  allowed_values:
-    - success
-    - unverified
-    - partial
-    - failed
-  success_requires_all:
-    - automated_tests_pass
-    - lint_and_typecheck_clean
-    - stated_acceptance_criteria_met
-  default_when_unverifiable: unverified
-  failures_feed_includes:
-    - failed
-    - partial
-    - unverified
-  rule: "A task with no executable verification step may not be counted toward success_rate; report it as 'unverified' instead."
-  outcome_must_be_explicitly_assigned: true
-  silent_success_default_is_not_allowed: true
-  unverified_tasks_reported_separately: true
-  outcome_mapping:
-    automated_checks_passed_and_acceptance_criteria_met: success
-    automated_checks_passed_but_acceptance_criteria_unmet: partial
-    automated_checks_ran_and_failed: failed
-    no_executable_verification_step_or_missing_artifact: unverified
-  unverified_outcome_requires_follow_up:
-    reason_must_be_recorded: true
-    follow_up_or_explicit_acceptance_required: true
-metrics:
-  tracked_together:
-    - success_rate
-    - verification_coverage
-  success_rate:
-    definition: tasks_marked_success / total_tasks
-    numerator_requires: automated_verification_step_passed
-    denominator: total_tasks
-    unverified_tasks_excluded_from_numerator: true
-    unverified_tasks_reported_separately: true
-    partial_tasks_excluded_from_numerator: true
-  verification_coverage:
-    definition: tasks_with_automated_checks / total_tasks
-    numerator: tasks_with_automated_checks
-    denominator: total_tasks
-    automated_check_sources:
-      - test_suite
-      - linter_or_type_checker
-      - schema_validation
-      - output_diff_check
-    measurement_window: rolling_7_days
-    measured_at: weekly_review
-    reported_alongside: success_rate
-    a_task_counts_as_covered_only_if_an_automated_check_ran_and_its_artifact_is_attached: true
-    self_reported_completion_does_not_count_as_coverage: true
-    zero_coverage_status: alert
-    coverage_gap_status: reported_not_silently_dropped
-    below_target_action: flag_for_review_and_record_reason
-knowledge_capture:
+failure_taxonomy:
   enabled: true
-  require_evidence: true
-  store:
-    location: knowledge_base
-    append_only: true
-    format: structured_entry_matching_entry_schema
-  entry_schema:
-    fields:
-      id: unique_stable_identifier_for_the_entry
-      trigger_pattern: machine_matchable_description_of_the_condition_that_recur
-      context: where_and_why_the_condition_arose_including_relevant_component_or_path
-      resolution: the_specific_change_that_was_verified_to_work
-      verified_on: date_or_commit_at_which_the_resolution_was_verified
-      source_task_id: identifier_of_the_task_record_that_produced_the_entry
+  broadens_failure_definition: true
+  categories:
+    hard_fail:
+      definition: task_ended_in_exception_crash_or_unhandled_error_without_successful_completion
+      requires_error_artifact: true
+    recovered:
+      definition: task_self_corrected_after_a_failed_attempt_or_retry_and_completed
+      requires_retry_or_correction_log: true
+    user_corrected:
+      definition: task_required_a_re_prompt_clarification_or_manual_rollback_to_complete
+      requires_user_correction_log: true
+    escalated:
+      definition: task_was_handed_off_to_a_human_or_higher_authority_before_completion
+      requires_escalation_target_recorded: true
+    abandoned:
+      definition: task_ended_incomplete_without_reaching_a_terminal_success_or_failure_state
+      requires_incomplete_state_reason: true
+  task_record_logging_requirements:
     required_fields:
-      - id
-      - trigger_pattern
-      - context
+      - failure_taxonomy_category
+      - task_type
+      - complexity
+    category_must_be_explicitly_assigned: true
+    default_category_is_not_allowed: true
+    unclassified_task_status: unclassified_and_excluded_from_success_rate
+  telemetry:
+    emit_daily_breakdown: true
+    single_aggregate_percentage_is_not_allowed: true
+    breakdown_dimensions:
+      - failure_taxonomy_category
+      - task_type
+      - complexity
+    reporting_cadence: daily
+    reported_metrics:
+      - hard_fail_count
+      - recovered_count
+      - user_corrected_count
+      - escalated_count
+      - abandoned_count
+    reported_alongside: success_rate
