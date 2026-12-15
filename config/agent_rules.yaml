@@ -1,186 +1,24 @@
-# Knowledge Store Rules
-
-## Pre-flight retrieval (before planning)
+## Novelty routing
 
 ```
-before_task:
-  if knowledge_base.entry_count > 0:
-      require retrieval_check=true
-      record matched_entry_ids
-```
-
-- This rule is **mandatory**: whenever `knowledge_base.entry_count > 0`, the task may not start unless `retrieval_check=true`.
-- The IDs of every entry matched during the check must be recorded as `matched_entry_ids` on the task record, so retrieval coverage is auditable after the fact.
-
-```
-on_task_start:
-  if knowledge_store.count > 0:
-      retrieve(k=3, min_score=0.75)
-      if hit:
-          include in context as 'prior_art'
-          require the planner to state explicitly whether it will reuse or diverge from the prior approach
-```
-
-- Retrieval is skipped entirely when the store is empty.
-- `k=3`, `min_score=0.75`: only the top 3 entries at or above the score threshold are considered.
-- Matches are injected into the task context under the key `prior_art`.
-- The plan must contain an explicit `prior_art_disposition` decision: `reuse` or `diverge`, with a one-line justification. A plan that ignores `prior_art` is invalid.
-
-## Nearest-neighbor precedent retrieval
-
-```
-before_task:
-  neighbors = query_index(
-      by=['task_type', 'prompt_signature'],
-      k=3,
-      metric='nearest'
-  )
-  for entry in neighbors:
-      if entry.verification_score >= 0.9:
-          prepend entry.extracted_pattern to task context as 'precedent' block
-      if entry.soft_failed:
-          append 'known_pitfall' block to task context
-  record neighbors[].entry_id as matched_entry_ids
-```
-
-- This query runs before **any** task execution, and targets the 3 nearest prior entries by `task_type` **and** `prompt_signature` so that similarity is judged on both the task family and the actual instruction shape.
-- Any match with `verification_score >= 0.9` has its `extracted_pattern` **prepended** to the task context as a `precedent` block, so the planner sees validated patterns ahead of free-form reasoning.
-- Any match that previously soft-failed contributes a `known_pitfall` block, **appended** to the context so cautions sit adjacent to the task rather than displacing the precedent.
-- Both blocks are independent: a single entry may satisfy neither, one, or both conditions, and multiple neighbors may contribute to the same context.
-- Every retrieved entry ID is logged on the task record, so retrieval quality is measurable — precision can be computed against whether `precedent` or `known_pitfall` content was actually used.
-
-## Post-task reflection (after execution)
-
-```
-after_task:
-  if outcome == degraded or retry_count > 0:
-      emit knowledge entry with entry_type=error_recovery and tag 'anti-pattern'
-```
-
-- Trigger condition: `outcome == degraded` **or** `retry_count > 0`.
-- The emitted entry must carry `entry_type=error_recovery` and the tag `'anti-pattern'`, so degraded and retried work is permanently flagged as something to avoid repeating rather than as neutral history.
-
-```
-on_task_end:
-  if outcome_score < 70 or retries > 0:
-      emit a structured 'lesson' entry with failure_mode taxonomy
-```
-
-- Trigger condition: `outcome_score < 70` **or** `retries > 0`.
-- Every emitted lesson must carry a `failure_mode` drawn from the fixed taxonomy:
-  - `timeout`
-  - `bad_param`
-  - `missing_perm`
-  - `wrong_tool`
-  - `ambiguous_intent`
-- Lessons are structured records, not free-text notes, so they remain retrievable by the pre-flight rule above.
-
-## Pre-execution injection and post-execution ingest
-
-```
-pre_exec:
-  if task_signature.hit_count > 0:
-      results = kb.query(task_signature, k=3)
-      prepend results to plan
-      log retrieval_id in trace
-
-post_exec:
-  if outcome == success:
-      enqueue ingest_job(task_record)
-  if outcome in {degraded, failed}:
-      enqueue ingest_job(task_record, tag=failure_mode)
-      emit kb entry recording the dead-end approach
-
-guard:
-  if max(results.similarity) < 0.70:
-      skip injection
-```
-
-- `pre_exec` fires only for a `task_signature` that has been seen before (`hit_count > 0`); a first-time signature has nothing to inject and skips the query entirely.
-- The top-3 entries returned by the KB query are **prepended** to the plan, so prior work is read before any new reasoning is written.
-- Every `pre_exec` query writes its `retrieval_id` into the task trace, making the injection reproducible and attributable after the fact.
-- `post_exec` enqueues an ingest job on **every** terminal outcome: plain `success` enqueues the task record as-is, while `degraded` and `failed` enqueue it tagged with `failure_mode` **and** emit a KB entry recording the dead-end approach that was tried.
-- The guard suppresses injection when the best returned similarity is below `0.70`: weak matches are dropped rather than injected as noise, so a low-confidence retrieval cannot distort the plan.
-
-## Signature-based strategy injection
-
-```
-pre_exec:
-  hit = kb.query_by_task_signature(task_signature, k=1)
-  if hit and hit.confidence >= 0.6:
-      inject hit.winning_strategy into planner context
-      log kb_hit: true
-      log kb_entry_id: hit.entry_id
-  else:
-      log kb_hit: false
-
-post_exec:
-  if not kb_hit and outcome == success:
-      write new entry {task_signature, winning_strategy, confidence, source: 'first_success'}
-```
-
-- The query runs before any task is dispatched, keyed on the task signature, and takes the single best match (`k=1`).
-- Injection happens only when the match's `confidence >= 0.6`; the matched entry's `winning_strategy` is placed into the planner context so the plan starts from a strategy that has already worked for this signature.
-- On a match, the trace records `kb_hit: true` together with the `kb_entry_id` of the injected entry, so every injected strategy is attributable to a specific store record.
-- On no match, or a match below the `0.6` threshold, the trace records `kb_hit: false` and no strategy is injected.
-- After execution, if `kb_hit` was `false` **and** the task succeeded, a new entry is written carrying the task signature, the strategy that won, and `source: 'first_success'`, so the first successful run of a new signature becomes the precedent for the next one.
-
-## Embedding-based retrieval and plan writeback
-
-```
-kb_enabled: true
-
-kb_retrieval:
+novelty_routing:
   before_task:
-    if not kb_enabled:
-        skip
-    if kb.entry_count == 0:
-        skip
-        log kb_hit: false
-        log kb_skip_reason: 'empty_store'
-    neighbors = kb.query_by_embedding(
-        by=prompt_embedding,
-        k=3,
-        metric='nearest'
-    )
-    for entry in neighbors:
-        if entry.seen_count >= 3:
-            inject entry.tool_call_sequence into planner context as 'preferred_plan'
-            log kb_hit: true
-            log kb_entry_id: entry.entry_id
-
-kb_writeback:
-  on_task_end:
-    if not kb_enabled:
-        skip
-    persist task.final_plan as task.plan_sequence
-    attach task.prompt_embedding to the persisted record
+    candidates = kb.query(task, k=3)
+    max_sim = max(candidates.similarity)
+    persist task.max_similarity = max_sim
+    persist task.nearest_similarity = candidates[0].similarity
+    if max_sim < 0.55:
+        tag task novel=true
+        inject candidates as 'adjacent prior art (low similarity — do not assume applicability)'
+        force post_task_reflection with verbosity=high
+    if max_sim >= 0.85:
+        inject candidates[0].reusable_pattern verbatim
+        set verbosity=low
 ```
 
-- Both rules are gated on `kb_enabled: true`; when the
-
-## Knowledge consultation and writeback
-
-```
-pre_exec:
-  intent = normalize(task.intent)
-  match = kb.lookup(intent, k=1)
-  if match and match.similarity > 0.85:
-      inject match.recipe into system prompt as 'proven_recipe'
-      cap injected context at 400 tokens
-      log kb_hit: true
-      record injected_recipe_id = match.entry_id
-  else:
-      log kb_miss: true
-
-post_exec:
-  if injected_recipe_id is set:
-      record recipe_followed: true|false
-      record recipe_outcome: followed_success | followed_failure | diverged
-  if not kb_hit:
-      if cluster.prior_occurrences >= 3:
-          queue distillation_job(task_record, cluster_id)
-```
+- The top-3 KB entries for the task are retrieved before execution, and both the maximum similarity and the nearest-entry similarity are persisted on the task record so routing decisions are auditable.
+- Below `0.55`, the task is tagged `novel=true`, the 3 nearest entries are injected under the label `adjacent prior art (low similarity — do not assume applicability)`, and `post_task_reflection` is forced to run with `verbosity=high`.
+- At or above `0.85`, the matched entry's `reusable_pattern` is injected verbatim and `verbosity` is set to `low`.
 
 ## Retrieval-first hook with budget guard and deviation queue
 
@@ -189,4 +27,4 @@ pre_task_hook: knowledge.query(task_type)
 inject_if_confidence > 0.7
 
 post_task_hook: knowledge.ingest(outcome)
-
+```
