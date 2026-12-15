@@ -52,40 +52,38 @@ Seed the previously empty knowledge base (`knowledge/`) with a self-populating p
 - Hook failures are non-fatal: they are logged to `knowledge/.ingest_errors.log` and never fail the task.
 - `tokens_in` + `tokens_out` is the total token cost; neither may be negative and both are `0` when the runner reports no usage.
 
-## 3. Dedup pass
+### 2.4 Capture payload
 
-**Path:** `knowledge/aggregates.jsonl` — append-only JSON Lines, one aggregate per dedup key.
-**Key:** `task_type` + `normalized_prompt_hash`. Records sharing this key collapse into a single aggregate entry.
-
-### 3.1 Aggregate schema
+The hook captures one JSON line per completed task with the following wire fields. They are the canonical capture contract; `append_entry` maps them onto the stored schema in §2.1.
 
 ```json
 {
-  "id": "ag_01JQZ8F2K4M9N6P3R5S7T8V0W1",
+  "task_id": "tr_01JQZ8F2K4M9N6P3R5S7T8V0W1",
+  "ts": "2025-01-14T22:03:41.882Z",
   "task_type": "file_edit",
-  "normalized_prompt_hash": "sha256:9f2c1e7a4b0d3f68c5a1e9b7d2048f3c6a15b8e0d47c2f93a6b1e508d7c4a2f1",
-  "count": 41,
-  "p50_duration_ms": 14980,
-  "p95_duration_ms": 26110,
-  "avg_tokens_in": 2740,
-  "avg_tokens_out": 1385,
-  "tools_used": ["read_file", "edit_file", "run_tests"],
-  "source_trace_ids": ["tr_01JQZ8F2K4M9N6P3R5S7T8V0W1", "tr_01JQZ8F2K4M9N6P3R5S7T8V0W2"]
+  "prompt_hash": "sha256:9f2c1e7a4b0d3f68c5a1e9b7d2048f3c6a15b8e0d47c2f93a6b1e508d7c4a2f1",
+  "tool_sequence": ["read_file", "read_file", "edit_file", "run_tests"],
+  "duration_ms": 18422,
+  "tokens": { "in": 2870, "out": 1440 },
+  "success": true,
+  "retry_count": 1,
+  "tags": ["refactor", "error-handling", "python"]
 }
 ```
 
-### 3.2 Rules
+| Payload field | Stored field | Rule |
+|---|---|---|
+| `task_id` | `id` | Copied verbatim; must be `tr_` + ULID |
+| `ts` | `ts` | Copied verbatim |
+| `task_type` | `task_type` | Copied verbatim; must be in the closed vocabulary |
+| `prompt_hash` | `normalized_prompt_hash` | Copied verbatim; must carry the `sha256:` prefix |
+| `tool_sequence` | `tools_used` | De-duplicated in place, preserving first-appearance order |
+| `duration_ms` | `duration_ms` | Non-negative int |
+| `tokens.in` / `tokens.out` | `tokens_in` / `tokens_out` | Non-negative ints; `0` when the runner reports no usage |
+| `success` | — | Always `true` on the capture path; retained for forward compatibility with failure capture |
+| `retry_count` | `retry_count` | Non-negative int; count of retries within the task, `0` when none |
+| `tags` | `tags` | 0–8 lowercase hyphenated labels |
 
-- `count` is the number of merged source traces; `p50_duration_ms` / `p95_duration_ms` are nearest-rank percentiles over `duration_ms`; `avg_tokens_in` / `avg_tokens_out` are means over the merged records, rounded to the nearest integer.
-- `tools_used` is the de-duplicated union, ordered by descending frequency then first appearance.
-- Re-running the pass is idempotent: an existing aggregate for a key is rewritten in place (append new line, supersede old by `id`) rather than duplicated.
-- The pass runs after each nightly compaction and after any seed run.
+## 3. Dedup pass
 
-## 4. Nightly compaction job
-
-**Schedule:** `0 3 * * *` (03:00 local), guarded by a leader lock so only one worker runs.
-**Script:** `knowledge/compaction.py`
-
-### 4.1 Algorithm
-
-1. Read
+**Path:** `knowledge/aggregates.jsonl` — append-only JSON Lines,

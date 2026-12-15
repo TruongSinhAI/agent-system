@@ -1,0 +1,5 @@
+before_task: if knowledge_base.size > 0 -> retrieve top-3 playbook entries by (task_type, prompt_embedding cosine) and inject as a 'prior_runs' context block; if no entry matches -> tag the task as novel=true and force post-task capture with elevated verbosity
+
+budget_guard: if estimated_tokens > 2x p95 for task_type -> split into subtasks and route to the cheap model for stages 1-2
+
+escalation: if retry_count >= 2 -> switch to conservative strategy and emit a kb_candidate record regardless of final success
