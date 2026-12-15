@@ -1,12 +1,13 @@
 # Curator
 
 Nightly maintenance agent for the knowledge base (KB). Runs after the daily task
-cycle, clusters the day's knowledge entries by `task_type`, detects the most
-frequently repeated tool sequences, and turns each into a candidate playbook — a
-parameterized, reusable procedure written to `knowledge/playbooks/<task_type>.md`.
-It also flags anomalies (successful entries that ran far slower than their peers)
-and opens a review item for each, then logs a one-line digest and appends it to
-the daily summary.
+cycle, reads the day's task traces, quality scores, and near-misses, clusters
+them by `task_type`, and drafts a small batch of candidate KB entries plus a
+couple of proposed prompt or rule edits. Proposals are written to
+`.data/curator_proposals.jsonl` and surfaced as a human-reviewable diff.
+Accepting a proposal through `system curate --review` promotes it into the KB
+and logs it with a provenance link back to the source task IDs, so every entry
+carries its evidence.
 
 ## Schedule
 
@@ -27,127 +28,121 @@ curator schedule add --cron '0 2 * * *'
 ## Nightly pass
 
 Each run executes five stages in order. Every stage is logged and counted so the
-digest can report them.
+run report can state them.
 
-### 1. Cluster the day's entries by `task_type`
+### 1. Read the day's inputs
 
-Knowledge entries written since the previous run are grouped by their
-`task_type` field. No similarity model is involved; the grouping key is the
-entry's own task type, computed once at write time.
+Three input streams are pulled for the window:
+
+- **Task traces** — the ordered tool invocations, arguments, and latencies of
+  every task completed in the window.
+- **Quality scores** — the per-task score assigned at close-out, including the
+  score's own justification note.
+- **Near-misses** — tasks that failed, were retried, or were corrected by a
+  human, with the correction text.
 
 ```bash
-curator cluster --window 24h --dry-run   # preview clusters, write nothing
-curator cluster --window 24h             # materialize clusters
+curator collect --window 24h --dry-run   # preview inputs, write nothing
+curator collect --window 24h             # materialize the input set
 ```
 
-- Window is `[now - 24h, now)` on `created_at`; entries older than the window
-  are ignored for playbook generation but still considered for anomaly checks.
-- Clusters are recorded as `cluster_id` on each member entry; the clustering
+- Window is `[now - 24h, now)` on `created_at`; inputs older than the window are
+  ignored for proposal drafting but still counted in the run report.
+- The input set is a full recompute, so stale input links never survive a run.
+- Traces with `task_type: null` form no cluster and are skipped.
+
+### 2. Cluster by `task_type`
+
+Collected inputs are grouped by their `task_type` field. No similarity model is
+involved; the grouping key is the trace's own task type, computed once at write
+time.
+
+```bash
+curator cluster --window 24h --dry-run
+curator cluster --window 24h
+```
+
+- Clusters are recorded as `cluster_id` on each member input; the clustering
   step is a full recompute, so stale cluster links never survive a run.
-- Entries with `task_type: null` form no cluster and are skipped.
+- Cluster statistics kept for drafting: member count, mean and median quality
+  score, and the set of near-miss corrections.
 
-### 2. Detect the top 5 tool sequences
+### 3. Draft proposals
 
-Within each cluster, the ordered list of tools invoked by an entry is normalized
-(arguments stripped, repeats collapsed) into a sequence signature. Signatures are
-counted across the window and the **top 5 highest-frequency sequences overall**
-are selected as playbook candidates.
-
-```bash
-curator sequences --top 5 --window 24h --dry-run
-curator sequences --top 5 --window 24h
-```
-
-- Ties at the 5th position are broken by mean latency (slowest first), then by
-  most recent occurrence.
-- Sequences with a single occurrence are never selected.
-- The selected signatures and their counts are stored as run metrics for the
-  digest.
-
-### 3. Generate candidate playbooks
-
-For each selected sequence, a candidate playbook is written to
-`knowledge/playbooks/<task_type>.md`, overwriting any prior candidate for that
-task type.
+From the clusters the curator drafts **3-5 candidate KB entries** and **1-2
+proposed prompt or rule edits**.
 
 ```bash
-curator playbooks --write --dry-run
-curator playbooks --write
+curator draft --kb 3-5 --edits 1-2 --dry-run
+curator draft --kb 3-5 --edits 1-2
 ```
 
-- **Playbook shape:** a title, the `task_type`, the parameterized tool sequence
+- **KB entry shape:** a title, the `task_type`, the parameterized tool sequence
   (arguments replaced by `<param>` placeholders with observed values listed as
-  examples), the occurrence count, the median latency, and a provenance list of
-  contributing `entry_id`s.
-- **Rule identity:** playbooks are keyed by `task_type`. Re-running the curator
-  updates the existing file in place rather than appending a second copy; the
-  update notes `supersedes` and keeps the prior wording under a
-  `superseded_by` block.
-- Contributing entries are tagged `playbook: <task_type>` and their `outcome` is
-  left as-is (playbook generation does not rewrite entry outcome).
-- Task types with a selected sequence but fewer than 2 contributing entries are
-  skipped and counted as `thin` in the digest.
+  examples), the mean quality score, the median latency, and a provenance list
+  of contributing task IDs.
+- **Edit shape:** the target (a prompt file or a rule), the unified diff, the
+  rationale, and the task IDs that motivated it. At most one edit per target.
+- **Selection:** KB entries are drawn from the largest clusters first, then by
+  quality score descending; near-miss clusters are preferred over clean ones
+  when sizes tie. Edits are drawn only from clusters carrying a repeated human
+  correction.
+- Draft counts are clamped to the configured range; a run with too little
+  material drafts fewer and reports `thin` rather than padding.
 
-### 4. Flag anomalies and open review items
+### 4. Write proposals
 
-An entry is an anomaly when it has **`outcome: success`** and its **latency is
-greater than 2x the median latency of its cluster**.
+All drafts are appended to `.data/curator_proposals.jsonl`, one JSON object per
+line:
+
+```json
+{"proposal_id":"cur-2024-01-01-001","kind":"kb_entry","task_type":"deploy_rollback","status":"proposed","title":"Roll back a failed deploy","sequence":["deploy","health_check","rollback"],"quality_mean":0.82,"latency_median_ms":41200,"source_task_ids":["t_8812","t_8815","t_8831"]}
+{"proposal_id":"cur-2024-01-01-002","kind":"rule_edit","target":"rules/deploy.md","status":"proposed","rationale":"3 near-misses skipped the health check","source_task_ids":["t_8831","t_8840"]}
+```
+
+- Proposals are keyed by `proposal_id`; re-running the curator never duplicates
+  an accepted or rejected proposal, and re-drafts of the same material update
+  the existing line in place, noting `supersedes`.
+- The file is append-only for new proposals and is never compacted by the run.
+
+### 5. Open a human-reviewable diff
+
+The written proposals are rendered as a single reviewable diff and opened for
+the operator:
 
 ```bash
-curator anomalies --factor 2 --dry-run
-curator anomalies --factor 2 --open
+curator diff --open
 ```
 
-- Each anomaly opens one review item in `reviews/pending.md`: the `entry_id`,
-  its `task_type`, the observed latency, the cluster median, and the tool
-  sequence.
-- Review items are idempotent per `entry_id`; a second run over the same entry
-  updates the existing item rather than duplicating it.
-- Excluded from this step: entries with `outcome: pinned`, and entries already
-  referenced by an open review item.
+- New KB entries appear as added files under `knowledge/`; rule and prompt edits
+  appear as unified diffs against the current file.
+- Each hunk is annotated with its `proposal_id` and the source task IDs, so the
+  reviewer can see the evidence without leaving the diff.
+- The diff is regenerated on every run; proposals left untouched stay
+  `proposed` until reviewed.
 
-### 5. Log the digest
+## Reviewing proposals
 
 ```bash
-curator digest --date today
+system curate --review                # interactive accept/reject
+system curate --review --accept cur-2024-01-01-001
+system curate --review --reject cur-2024-01-01-002 --reason "duplicate of kb/deploy.md"
+system curate --review --list         # proposals still pending
 ```
 
-A single line is appended to `logs/curator.log`:
+- `--accept` applies the proposal (writes the KB entry or the edit), flips its
+  status to `accepted`, and appends a provenance line.
+- `--reject` flips its status to `rejected` with a reason; rejected proposals
+  are never re-drafted against the same source task IDs.
+- Review is idempotent per `proposal_id`; a second accept is a no-op that exits
+  `0`.
+
+## Provenance log
+
+Accepted proposals are logged one line at a time to `logs/curator_provenance.log`:
 
 ```
-2024-01-01T02:00:00 curator clusters=14 seqs=5 playbooks=3 anomalies=2 reviews=2
+2024-01-01T02:14:09 accept proposal=cur-2024-01-01-001 kind=kb_entry path=knowledge/deploy_rollback.md tasks=t_8812,t_8815,t_8831
 ```
 
-The same line is appended to the daily summary, and the full digest is written to
-`reports/daily_digest.md` covering the completed run:
-
-| Section | Contents |
-| --- | --- |
-| **Top intents** | Highest-occurrence `task_type` clusters, with entry counts and mean latency |
-| **Top sequences** | The 5 selected tool sequences, with occurrence counts and task types |
-| **Playbooks** | Candidate playbooks written or updated under `knowledge/playbooks/` |
-| **Anomalies** | Entries with `outcome: success` and latency > 2x cluster median, with review item paths |
-
-`curator digest --date <YYYY-MM-DD>` re-renders any past digest from stored run
-metrics.
-
-## Manual invocation
-
-```bash
-curator run --nightly                   # full nightly pass, right now
-curator run --nightly --stage playbooks # single stage
-curator run --nightly --dry-run         # report intended changes, write nothing
-```
-
-## Configuration
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `curator.window` | `24h` | Lookback window for clustering |
-| `curator.cluster_by` | `task_type` | Grouping key for clustering |
-| `curator.top_sequences` | `5` | Number of tool sequences selected as candidates |
-| `curator.playbooks_path` | `knowledge/playbooks/` | Destination for candidate playbooks |
-| `curator.anomaly_latency_factor` | `2` | Multiple of cluster median that flags an anomaly |
-| `curator.reviews_path` | `reviews/pending.md` | Destination for opened review items |
-| `curator.log_path` | `logs/curator.log` | One-line digest log destination |
-| `curator.digest_path` | `reports/daily_digest.md` | Human-readable digest destination |
+The same task IDs are embedded in the promoted artifact
