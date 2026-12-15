@@ -1,0 +1,9 @@
+## Prior Learnings (Retrieval-Injection Rule)
+
+Before each task, query the knowledge base by `task_type` and inject the top 3 matching entries into the system prompt under a `## Prior Learnings` block.
+
+- **Query key:** `task_type` of the incoming task.
+- **Injection target:** system prompt, under a heading literally named `## Prior Learnings`.
+- **Depth:** top 3 matching entries, ranked by relevance.
+- **Budget:** the block is capped at 800 tokens total. If the top 3 exceed 800 tokens, truncate to fit the cap rather than dropping the block.
+- **No-match fallback:** if zero entries match, skip injection entirely — do not emit an empty `## Prior Learnings` heading, and do not pad the prompt with filler or near-miss entries.

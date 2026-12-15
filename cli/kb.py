@@ -3,15 +3,18 @@
 A knowledge-base CLI is registered in the same argparse entrypoint as the
 existing command groups (cli/main.py) and exposes four subcommands:
 
-- `kb search <query>` — BM25 scoring over knowledge/base.json plus the
-  playbook summaries, returning the top 5 matches together with each hit's
-  score.
-- `kb promote <task_id>` — manually converts a task record into a playbook
-  entry.
-- `kb prune --stale-days 30` — archives entries with no retrieval hits in the
-  given window (default 30 days) to knowledge/archive.json.
-- `kb stats` — prints the entry count, the hit rate per entry and the top-10
-  most retrieved entries.
+- `kb add <text> --tags a,b` — appends a new entry, tagged with the comma-
+  separated list given by `--tags`.
+- `kb search <query> --top-k 5` — BM25 scoring over the store, returning the
+  top `--top-k` matches (default 5) together with each hit's score.
+- `kb stats` — prints the entry count, the tag histogram, the oldest and
+  newest entry, and how many entries were injected into the last N prompts.
+- `kb prune --stale-days 90` — archives entries with no retrieval hits in the
+  given window (default 90 days).
+
+All four subcommands read and write the same JSONL store used by
+collector.py, and each accepts `--json` so the output can be consumed by
+scripts instead of the human-readable table.
 
 `kb search` is wired into the task planner: before a planning prompt is built,
 the planner runs the same BM25 retrieval over the query and injects the top-2
