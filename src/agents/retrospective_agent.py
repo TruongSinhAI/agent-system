@@ -138,3 +138,33 @@ Every proposal record contains:
 
 ```yaml
 id: prop-202
+
+---
+
+## 8. Nightly `retro` agent
+
+The weekly agent above is too coarse for fast-moving work. A **nightly** variant runs the same
+read-only analysis over a single day and writes durable, queryable insight records into the
+knowledge base instead of backlog proposals. It is the low-latency half of the self-improvement
+loop: the weekly agent decides *what to change*, the nightly agent decides *what is repeating*.
+
+### 8.1 Agent definition
+
+```yaml
+# agents/retro-nightly.yaml
+name: retro
+kind: analysis
+schedule:
+  type: cron
+  expr: "0 2 * * *"          # 02:00 every night
+  timezone: local
+  catch_up: skip
+  lock: reports/.retro-nightly.lock
+window:
+  days: 1                    # the just-closed day, [00:00, 24:00) local
+inputs:
+  traces: task_store         # the day's task traces (spans, tool calls, rubric scores)
+  telemetry: telemetry/      # latency + cost counters
+  kb: knowledge/base.jsonl   # existing insights, for dedupe
+outputs:
+  report

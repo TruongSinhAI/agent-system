@@ -57,10 +57,24 @@ Each task span is emitted over OTLP/gRPC to the local OpenTelemetry collector on
 
 The weekly rollup job reads `metrics/daily.jsonl` and writes `data/metrics/weekly.jsonl`.
 
----
+### 2.1 Daily Performance Summary
 
-## 3. Dashboard Widgets
+In addition to the per-task records, the rollup job emits one daily performance summary line per `task_type` (and per `task.model` when segmentation is enabled). The summary previously reported only `task_count` and `success_rate`; it now also carries duration percentiles, average token consumption, and a trailing success-rate series so that latency drift and token-efficiency regressions are visible without re-scanning the raw JSONL.
 
-1. **Duration distribution** — `duration_p50` and `duration_p95` from `duration_ms`, segmented by `task_type` and `task.model`, with the 7-day rolling baseline overlaid.
-2. **Volume mix by task type** — share of total tasks per `task_type`, with a shaded band marking the 40% concentration threshold.
-3. **Quality and cost** — verification pass rate, retry rate, and `cache_hit` rate against `cost_usd` and `tokens_in`/`
+| Field | Type | Description |
+|---|---|---|
+| `date` | string | UTC day the summary covers (`YYYY-MM-DD`). |
+| `task_type` | string enum | Segment key; matches §1. |
+| `task.model` | string? | Optional segment key; omitted when the summary is model-agnostic. |
+| `task_count` | int | Number of task records aggregated into the summary. |
+| `success_rate` | float | `count(task.status == "success") / task_count`, over the single day covered. |
+| `success_rate_7d_trailing` | float | **New.** Success rate computed over the trailing 7-day window ending on `date`, i.e. `sum(successes over 7d) / sum(tasks over 7d)`. Smooths day-to-day noise and is the value consumed by the alert rules in §4. |
+| `p50_duration_ms` | int | **New.** Median `duration_ms` for the day. |
+| `p95_duration_ms` | int | **New.** 95th-percentile `duration_ms` for the day. |
+| `p99_duration_ms` | int | **New.** 99th-percentile `duration_ms` for the day; the tail-latency signal used for the latency-drift rule. |
+| `tokens_per_task` | float | **New.** Mean total tokens per task, `(tokens_in + tokens_out) / task_count`, rounded to two decimals. Used as the token-efficiency baseline. |
+
+Example summary line:
+
+```json
+{"date":"2024-05-14","task_type":"retrieval_qa","task.model":"gpt-4o","task_count":14
