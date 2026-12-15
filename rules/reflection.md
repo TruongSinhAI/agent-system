@@ -28,6 +28,18 @@ If a novel pattern is found, the agent MUST emit a candidate entry via `kb promo
 
 The reflection MUST also cite the KB entry IDs consulted at task start.
 
+## Post-Task Rule: Inefficiency Triggers
+After any task completes, the agent MUST evaluate three triggers. A trigger fires if:
+
+- **(a)** latency exceeded the p95 of the last 100 same-type tasks,
+- **(b)** `tool_calls` exceeded 1.5x the median for that `task_type`,
+- **(c)** any retry, fallback, or self-correction occurred.
+
+If any trigger fires, the agent MUST write a knowledge entry tagged `inefficiency` describing what was suboptimal and the correction applied.
+
+## Post-Task Rule: No-Entry for Clean Runs
+A task that succeeds on the first attempt with median latency and median tool count writes NO entry. This keeps the base low-noise.
+
 ## Bloat Caps
 - Maximum **1** new entry per task.
 - Maximum **10** new entries per day.

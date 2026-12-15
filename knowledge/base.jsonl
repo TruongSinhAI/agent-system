@@ -73,6 +73,13 @@ record
 tasks, and a retrieval hook runs before task execution doing a BM25 + embedding hybrid lookup over `base.jsonl`
 (top-3, threshold 0.72), injecting matches as a `Prior successful executions` block in the system prompt.
 
+The empty base is now bootstrapped as a JSONL-backed store at `knowledge/base.jsonl` with the entry schema
+`{id, ts, task_type, prompt_hash, tool_sequence, params, outcome, latency_ms, cost, tags, confidence}`, written by an
+ingestion hook in the task runner (`core/runner.py`, `post_execute()`) that appends exactly one entry per completed
+task, and read back by `kb.query(task_type, top_k=3)` which injects the top matching entries into the system prompt as
+a `Relevant prior executions` block — with the store backfilled from the last 7 days of execution logs so the 1179
+tasks/day volume starts producing retrievable signal immediately.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
@@ -87,5 +94,4 @@ tasks, and a retrieval hook runs before task execution doing a BM25 + embedding 
 - Auto-seeding pipeline: after every completed task writes one JSONL record to `knowledge/base.jsonl` with schema
   `{id, ts, task_type, prompt_hash, tool_calls[], duration_ms, tokens_in, tokens_out, outcome}`, backfills from the last
   7 days of run logs (1164 tasks/day => ~8k records), and exposes a `knowledge ingest --from logs/` command that dedupes
-  by `prompt_hash` and promotes any `task_type` seen >= 20 times into a reusable `playbook` entry — seeded with the top
-  10 task types by volume so the currently-empty knowledge base has a real corpus to retrieve from.
+  by `prompt_hash` and promotes any `task_type` seen >=
