@@ -1,4 +1,4 @@
-"""Automatic post-task capture for the knowledge base.
+Automatic post-task capture for the knowledge base.
 
 Every completed task is funnelled through :func:`on_task_complete`, which
 normalises the task payload and appends **exactly one** capture record to
@@ -157,4 +157,11 @@ fires on success and failure alike, and schedules the nightly promotion job::
 
     install_post_task_collector(task_runner)
 
-:func:`install_auto_capture` wires :meth
+:func:`install_auto_capture` wires :meth:`KnowledgeCollector.record` into the
+executor's success branch so every successful result is hashed and accumulated
+without any caller-side bookkeeping.
+
+Automatic post-task capture hook
+--------------------------------
+:func:`install_auto_capture_hook` registers the unconditional post-task hook
+that writes **exactly one

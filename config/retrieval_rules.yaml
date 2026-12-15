@@ -1,0 +1,8 @@
+## Retrieval Policy
+
+Before executing any task, query the knowledge base for the top 3 entries matching `task_type`.
+
+- **Match found (similarity >= 0.8):** inject the matched entries' `tool_calls` sequence and prompt template into the system prompt as `precedent`.
+- **No match:** tag the run as `novel` so it is prioritized for capture.
+
+Log the retrieval decision to every task record — either the matched entry ids or `none`.
