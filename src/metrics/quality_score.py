@@ -86,6 +86,31 @@ points. Scores are appended to ``metrics/quality_daily.jsonl`` and surfaced
 with:
 
     metrics quality --window 7d --top-worst 20
+
+Composite quality score (per task, aggregated by task_type)
+-----------------------------------------------------------
+
+:func:`composite_quality_score` produces a single normalized number in
+``[0.0, 1.0]`` that goes beyond the binary ``success`` flag:
+
+    output_validity           did the output pass its schema / assertion check? (0.40)
+    latency_percentile_score  wall-clock vs. the task-type distribution (0.25)
+    retry_count_inverted      1 / (1 + retries) -- no self-corrections scores 1.0 (0.20)
+    token_efficiency          expected tokens / actual tokens, capped at 1.0 (0.15)
+
+    quality = 0.4*output_validity + 0.25*latency_percentile_score
+            + 0.2*retry_count_inverted + 0.15*token_efficiency
+
+The score is emitted per task by :func:`emit_task_quality`, which appends one
+record per task to ``metrics/quality_scores.jsonl`` and folds it into the
+per-``task_type`` aggregates written to ``data/metrics/quality_daily.json``
+as ``p50`` / ``p95`` / ``mean`` / ``n``. The aggregates are exposed by the CLI:
+
+    metrics quality --by task_type --last 7d
+
+and by the dashboard widget ``WorstTaskTypes`` (:func:`worst_task_types_widget`),
+which renders the five lowest-scoring task types by p50 over the selected
+window.
 """
 
 from __future__ import annotations
@@ -115,4 +140,11 @@ COMPOSITE_WEIGHTS = {
     "revision": 0.25,
 }
 
-EFFICIENCY_WEIGHTS = {"tokens": 
+EFFICIENCY_WEIGHTS = {"tokens": 0.6, "latency": 0.4}
+
+# Composite quality score weights (see module docstring).
+QUALITY_WEIGHTS = {
+    "output_validity": 0.40,
+    "latency_percentile_score": 0.25,
+    "retry_count_inverted": 0.20,
+    "token_efficiency

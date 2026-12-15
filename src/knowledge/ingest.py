@@ -166,3 +166,5 @@ Nine responsibilities live in this module:
         {
           task_signature, approach_taken, steps, duration_ms, tokens_used,
           tools_invoked, outcome,
+
+12. **Automatic trace-to-knowledge pipeline**
