@@ -7,6 +7,7 @@ import React, { useMemo } from "react";
  *   1. Task Volume      (existing)
  *   2. Success Rate     (existing)
  *   3. KB Growth        (new)
+ *   4. Learning         (new — dual-series 30-day chart)
  */
 
 export type DailyCount = { date: string; count: number };
@@ -24,8 +25,28 @@ export type KbGrowthData = {
   coveredTaskTypes: string[];
 };
 
+export type LearningPoint = {
+  date: string;
+  /** Entries added that day (the cumulative series is derived from these). */
+  entries: number;
+  /** Retrievals actually used / total retrievals, 0-100. */
+  hitRate: number;
+};
+
+export type LearningData = {
+  /** Per-day entries + hit rate, oldest -> newest, length 30. */
+  series: LearningPoint[];
+  /** Total KB entries over the window. */
+  totalEntries: number;
+  /** Share of retrievals whose result was actually reused, 0-100. */
+  reuseRate: number;
+  /** Most frequent retrieval signature in the window. */
+  topPattern: string;
+};
+
 const SPARKLINE_DAYS = 30;
 const TOP_TAGS_LIMIT = 10;
+const LEARNING_DAYS = 30;
 
 /* ------------------------------------------------------------------ */
 /* Shared card shell                                                    */
@@ -78,138 +99,3 @@ const Sparkline: React.FC<SparklineProps> = ({
     const line = `M${coords.join("L")}`;
     return {
       path: line,
-      area: `${line}L${width},${height}L0,${height}Z`,
-    };
-  }, [points, width, height]);
-
-  if (points.length === 0) {
-    return <p className="sparkline sparkline--empty">No data</p>;
-  }
-
-  return (
-    <svg
-      className="sparkline"
-      viewBox={`0 0 ${width} ${height}`}
-      width={width}
-      height={height}
-      role="img"
-      aria-label={label}
-      preserveAspectRatio="none"
-    >
-      <path d={area} className="sparkline__area" />
-      <path d={path} className="sparkline__line" fill="none" />
-    </svg>
-  );
-};
-
-/* ------------------------------------------------------------------ */
-/* 1. Task volume (existing)                                            */
-/* ------------------------------------------------------------------ */
-
-export const TaskVolumeWidget: React.FC<{ total: number; delta: number }> = ({
-  total,
-  delta,
-}) => (
-  <Card
-    title="Task Volume"
-    figure={total.toLocaleString()}
-    caption={`${delta >= 0 ? "+" : ""}${delta} vs. previous period`}
-  />
-);
-
-/* ------------------------------------------------------------------ */
-/* 2. Success rate (existing)                                           */
-/* ------------------------------------------------------------------ */
-
-export const SuccessRateWidget: React.FC<{ rate: number }> = ({ rate }) => (
-  <Card
-    title="Success Rate"
-    figure={`${rate.toFixed(1)}%`}
-    caption="Tasks completed without retry"
-  />
-);
-
-/* ------------------------------------------------------------------ */
-/* 3. KB Growth (new)                                                   */
-/* ------------------------------------------------------------------ */
-
-export const KbGrowthWidget: React.FC<{ data: KbGrowthData }> = ({ data }) => {
-  const { sparkline, topTags, todayTaskTypes, coveredTaskTypes } = data;
-
-  const coverage =
-    todayTaskTypes.length === 0
-      ? null
-      : (coveredTaskTypes.length / todayTaskTypes.length) * 100;
-
-  const totalEntries = sparkline.reduce((sum, d) => sum + d.count, 0);
-
-  return (
-    <Card
-      title="KB Growth"
-      figure={coverage === null ? "n/a" : `${coverage.toFixed(0)}% coverage`}
-      caption={
-        coverage === null
-          ? "No task types recorded today"
-          : `${coveredTaskTypes.length} of ${todayTaskTypes.length} task types have at least one matching KB entry`
-      }
-    >
-      <div className="kb-growth__sparkline">
-        <Sparkline points={sparkline.slice(-SPARKLINE_DAYS)} />
-        <span className="kb-growth__sparkline-label">
-          {totalEntries.toLocaleString()} new entries / {SPARKLINE_DAYS}d
-        </span>
-      </div>
-
-      <table className="kb-growth__tags">
-        <caption className="sr-only">Top {TOP_TAGS_LIMIT} knowledge base tags</caption>
-        <thead>
-          <tr>
-            <th scope="col">Tag</th>
-            <th scope="col" className="num">
-              Entries
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {topTags.length === 0 && (
-            <tr>
-              <td colSpan={2} className="kb-growth__empty">
-                No tagged entries
-              </td>
-            </tr>
-          )}
-          {topTags.slice(0, TOP_TAGS_LIMIT).map((t) => (
-            <tr key={t.tag}>
-              <td>{t.tag}</td>
-              <td className="num">{t.count.toLocaleString()}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </Card>
-  );
-};
-
-/* ------------------------------------------------------------------ */
-/* Grid                                                                 */
-/* ------------------------------------------------------------------ */
-
-export type DashboardProps = {
-  taskVolume: { total: number; delta: number };
-  successRate: { rate: number };
-  kbGrowth: KbGrowthData;
-};
-
-export const DashboardWidgets: React.FC<DashboardProps> = ({
-  taskVolume,
-  successRate,
-  kbGrowth,
-}) => (
-  <div className="dashboard-grid">
-    <TaskVolumeWidget {...taskVolume} />
-    <SuccessRateWidget {...successRate} />
-    <KbGrowthWidget data={kbGrowth} />
-  </div>
-);
-
-export default DashboardWidgets;

@@ -1,62 +1,55 @@
-"""Persistent store of reusable task patterns (SQLite + vector index).
+"""Persistent knowledge store for completed tasks (SQLite + JSONL export).
 
-The module exposes :class:`KnowledgeStore`, a small knowledge base that keeps
-learned execution patterns -- procedures, facts, pitfalls and tool usages --
-in a single SQLite database plus a nearest-neighbour vector index.
+The module exposes :class:`KnowledgeStore`, a small memory for the task
+executor.  Every task that finishes successfully is written to the store, and
+every task that is about to run first consults the store for the most similar
+prior tasks.
 
 Storage layout
 --------------
 
-``knowledge/kb.db``
-    SQLite database holding one row per entry (the authoritative record) and,
-    when neither ``sqlite-vec`` nor ``FAISS`` is importable, a BLOB column
-    used by the pure-python linear-scan fallback index.
+``~/.system/kb.sqlite``
+    SQLite database holding one row per entry (the authoritative record).
+    ``steps`` and ``tools_used`` are stored as JSON arrays; ``embeddings`` is
+    stored as a packed little-endian float32 blob.
 
-``knowledge/index.faiss``
-    Optional FAISS ``IndexFlatIP`` mirror, used only when FAISS is available.
-
-``knowledge/store.jsonl``
-    Append-only trace log written automatically after every task that finishes
-    with ``success=True``.  One JSON object per line::
+``~/.system/kb.jsonl``
+    Mirror export rewritten after every mutation.  One JSON object per line::
 
         {
-          "task_signature":       str,   # normalised task fingerprint (dedup key)
-          "tool_call_sequence":   [str], # tool names, in call order
-          "args_hash":            str,   # sha256 of the canonicalised args
-          "duration_ms":          int,
-          "token_cost":           int,
-          "output_checksum":      str,   # sha256 of the task output
-          "timestamp":            str,   # ISO-8601 UTC
+          "id":             str,        # uuid4 hex, unique
+          "task_signature": str,        # normalised task fingerprint (dedup key)
+          "intent":         str,        # free-text description of the task
+          "steps":          [str],      # ordered step descriptions
+          "tools_used":     [str],      # tool names, in call order
+          "duration_ms":    int,
+          "outcome":        str,        # "success" | "failure" | ...
+          "created_at":     str,        # ISO-8601 UTC
+          "hits":           int,
+          "last_hit_at":    str | None, # ISO-8601 UTC
+          "embeddings":     [float],    # L2-normalised, length EMBEDDING_DIM
         }
 
-    The log is deduplicated by ``task_signature`` -- a repeated identical task
-    refreshes the existing record instead of appending a new one -- and is
-    capped at ``TRACE_MAX_ENTRIES`` (10,000) with LRU eviction, so the store
-    never grows without bound.
+Public interface
+----------------
 
-Vector backend selection is automatic: ``sqlite-vec`` > ``FAISS`` > pure
-python.  All three expose the same tiny interface (``upsert`` / ``delete`` /
-``search`` / ``count``), so the store behaves identically whichever one is
-active; :attr:`KnowledgeStore.backend` reports what was chosen.
+``add(entry)``
+    Persist a new entry and return its id.  ``embeddings`` may be omitted; it
+    is then derived from ``intent`` with a deterministic hashing embedder, so
+    the store never needs a network or a model download to work.
 
-Entry schema::
+``search(query, k=5)``
+    Cosine similarity over the cached embeddings, highest first.
 
-    {
-      "id":             str,   # uuid4 hex, unique
-      "key":            str,   # natural lookup key, unique
-      "value":          str,   # the reusable knowledge, embedded verbatim
-      "category":       str,   # "procedure" | "fact" | "pitfall" | "tool_usage"
-      "source_task_id": str,   # task that produced this entry ("" if unknown)
-      "embedding":      [float],  # L2-normalised, length EMBEDDING_DIM
-      "confidence":     float, # Beta(1,1) posterior mean in (0, 1)
-      "hit_count":      int,
-      "created_at":     str,   # ISO-8601 UTC
-      "last_used_at":   str,   # ISO-8601 UTC
-    }
+``record_hit(id)``
+    Bump the hit counter and stamp ``last_hit_at``.
 
-``embedding`` is optional on input: when omitted it is derived from ``value``
-with a deterministic hashing embedder, so the store never needs a network or a
-model download to work.  Supply your own vector to override that default.
+``prune(stale_days=90)``
+    Drop entries untouched for longer than ``stale_days`` and return how many
+    were removed.
+
+:func:`attach` wires a store into a task executor: ``search()`` before
+execution to pull the top-3 similar prior tasks, ``add()`` on success.
 """
 
 from __future__ import annotations
@@ -65,20 +58,29 @@ import hashlib
 import json
 import os
 import sqlite3
+import struct
 import threading
-import time
-import uuid
-from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 EMBEDDING_DIM = 256
-TRACE_FILE = "knowledge/store.jsonl"
-TRACE_MAX_ENTRIES = 10_000
-DEFAULT_DB = "knowledge/kb.db"
+HOME = Path.home()
+DEFAULT_DB = HOME / ".system" / "kb.sqlite"
+DEFAULT_EXPORT = HOME / ".system" / "kb.jsonl"
 
-CATEGORIES = ("procedure", "fact", "pitfall", "tool_usage")
+_FIELDS = (
+    "id",
+    "task_signature",
+    "intent",
+    "steps",
+    "tools_used",
+    "duration_ms",
+    "outcome",
+    "created_at",
+    "hits",
+    "last_hit_at",
+)
 
 
 def _utcnow() -> str:
@@ -90,14 +92,9 @@ def _sha256(payload: str) -> str:
 
 
 def task_signature(task_type: str, description: str) -> str:
-    """Normalised fingerprint used to deduplicate trace records."""
+    """Normalised fingerprint used to deduplicate and group entries."""
     normalised = " ".join(description.lower().split())
     return _sha256(f"{task_type.strip().lower()}::{normalised}")[:16]
-
-
-def args_hash(args: Dict[str, Any]) -> str:
-    canonical = json.dumps(args, sort_keys=True, default=str)
-    return _sha256(canonical)[:16]
 
 
 def _hash_embed(text: str, dim: int = EMBEDDING_DIM) -> List[float]:
@@ -113,57 +110,44 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
     return sum(x * y for x, y in zip(a, b))
 
 
-class TraceWriter:
-    """Append-only JSONL trace log with dedup-by-signature and LRU eviction."""
+def _pack(vec: Sequence[float]) -> bytes:
+    return struct.pack(f"<{len(vec)}f", *vec)
 
-    def __init__(self, path: str | os.PathLike = TRACE_FILE,
-                 max_entries: int = TRACE_MAX_ENTRIES) -> None:
-        self.path = Path(path)
-        self.max_entries = max_entries
-        self._lock = threading.Lock()
-        self._order: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
-        self._load()
 
-    def _load(self) -> None:
-        if not self.path.exists():
-            return
-        with self.path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                sig = rec.get("task_signature")
-                if sig:
-                    self._order[sig] = rec
-
-    def _flush(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".jsonl.tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            for rec in self._order.values():
-                fh.write(json.dumps(rec, sort_keys=True) + "\n")
-        os.replace(tmp, self.path)
-
-    def append(self, record: Dict[str, Any]) -> None:
-        sig = record["task_signature"]
-        with self._lock:
-            self._order.pop(sig, None)          # dedup: refresh in place
-            self._order[sig] = record
-            while len(self._order) > self.max_entries:
-                self._order.popitem(last=False)  # LRU eviction
-            self._flush()
-
-    def __len__(self) -> int:
-        return len(self._order)
+def _unpack(blob: bytes, dim: int = EMBEDDING_DIM) -> List[float]:
+    n = len(blob) // 4
+    return list(struct.unpack(f"<{n}f", blob[: n * 4]))
 
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS knowledge (
     id             TEXT PRIMARY KEY,
-    key            TEXT NOT NULL UNIQUE,
-    value          TEXT NOT NULL,
-    category       TEXT NOT NULL DEFAULT 'fact
+    task_signature TEXT NOT NULL,
+    intent         TEXT NOT NULL,
+    steps          TEXT NOT NULL DEFAULT '[]',
+    tools_used     TEXT NOT NULL DEFAULT '[]',
+    duration_ms    INTEGER NOT NULL DEFAULT 0,
+    outcome        TEXT NOT NULL DEFAULT 'success',
+    created_at     TEXT NOT NULL,
+    hits           INTEGER NOT NULL DEFAULT 0,
+    last_hit_at    TEXT,
+    embeddings     BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS knowledge_signature ON knowledge(task_signature);
+CREATE INDEX IF NOT EXISTS knowledge_last_hit ON knowledge(last_hit_at);
+"""
+
+
+class KnowledgeStore:
+    """SQLite-backed store of completed tasks, with a JSONL mirror."""
+
+    def __init__(self,
+                 db_path: str | os.PathLike = DEFAULT_DB,
+                 export_path: str | os.PathLike = DEFAULT_EXPORT,
+                 dim: int = EMBEDDING_DIM) -> None:
+        self.db_path = Path(db_path)
+        self.export_path = Path(export_path)
+        self.dim = dim
+        self._lock = threading.Lock()
+        self._cache: Dict[str, List[float]] = {}
+        self.db_path

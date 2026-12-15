@@ -1,0 +1,3 @@
+Before running any task, call `kb.search(task_signature, k=3)`. If any result has hits >= 3, reuse its recorded steps and tools verbatim and skip exploration; log `kb_reused=<id>`. After completion, if the task took >2x the median duration of matched KB entries, call `kb.add()` with the deviation and its cause.
+
+Weekly rule: any task signature executed more than 20 times with no KB entry gets auto-promoted to a candidate template.
