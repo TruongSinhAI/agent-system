@@ -16,6 +16,31 @@ The JSONL file is the append-only source of truth.  A SQLite index
 and ``tool_sequence`` is rebuilt nightly (and on demand via
 :py:meth:`Collector.rebuild_index`) so that lookups are cheap.
 
+Post-task collector
+-------------------
+The knowledge base was observed to hold 0 entries despite 699 successful
+tasks in a single day: every capture was being discarded by the
+interestingness gate.  :class:`PostTaskCollector` is the unconditional hook
+that fixes this.  It runs after **every** task completion and appends a
+structured record to ``knowledge/entries.jsonl`` carrying:
+
+* ``task_signature`` - normalised hash of the task type plus the first 200
+  characters of the input,
+* ``input_summary``,
+* ``tool_call_sequence``,
+* ``duration_ms``,
+* ``token_cost``,
+* ``output_artifact_paths``,
+* ``outcome`` (``success`` / ``failure``).
+
+Records are deduplicated on ``task_signature``: a repeated identical task
+increments ``seen_count`` and refreshes ``last_success_at`` on the existing
+row instead of appending a new one.  The collector is wired into the task
+runner's ``finally`` block so it fires on success **and** failure, and a
+nightly compaction job promotes every signature whose ``seen_count`` has
+reached :data:`PROMOTE_MIN_SEEN_COUNT` into durable
+``knowledge/entries/*.md`` files.
+
 Interestingness gate
 --------------------
 Not every task deserves a record.  :func:`interestingness` scores a candidate
@@ -28,7 +53,8 @@ capture and only records it when the score clears
   :data:`INTENT_SEEN_THRESHOLD` times.
 
 This keeps the KB from filling with near-duplicates of routine work while
-still capturing novel, slow, or rare-intent tasks.
+still capturing novel, slow, or rare-intent tasks.  The gate applies only to
+:class:`Collector`; :class:`PostTaskCollector` never gates.
 
 Nightly compaction
 ------------------
@@ -39,6 +65,11 @@ emitted as a canonical ``proven recipe`` block (intent, tool order, argument
 hashes, median duration/token cost, retry budget, output shape, occurrence
 count, first/last seen).  Compaction is idempotent: re-running it rewrites
 the curated file from the full JSONL history.
+
+:py:meth:`PostTaskCollector.promote` is the signature-level counterpart: each
+signature with ``seen_count >= :data:`PROMOTE_MIN_SEEN_COUNT`` is written to
+``knowledge/entries/<slug>.md`` as a durable recipe, and the promoted set is
+tracked in ``knowledge/entries/.promoted.json`` so promotion stays idempotent.
 
 Wiring
 ------
@@ -55,6 +86,14 @@ to the ``TaskResult`` post-processing path, so every finished task lands in
 the knowledge base without further plumbing.  :func:`install` also schedules
 the nightly compaction job via :class:`NightlyCompactor`.
 
+:func:`install_post_task_collector` performs the unconditional wiring: it
+wraps the runner's task entry point in a ``try``/``finally`` so the capture
+fires on success and failure alike, and schedules the nightly promotion job::
+
+    from src.core.knowledge import install_post_task_collector
+
+    install_post_task_collector(task_runner)
+
 Public API
 ----------
 ``Collector.record(task)``            -> append one capture record (gated)
@@ -66,6 +105,10 @@ Public API
 ``NightlyCompactor.run()``            -> nightly compaction entry point
 ``on_task_complete(task)``            -> lifecycle hook (thin wrapper)
 ``install(target)``                   -> wire the hook + compactor into an executor
+``task_signature(task)``              -> normalised hash of type + input prefix
+``PostTaskCollector.record(task, outcome)`` -> append/merge one post-task record
+``PostTaskCollector.promote()``       -> promote seen_count >= 3 signatures to ``*.md``
+``install_post_task_collector(target)`` -> wire the collector into a runner's finally block
 """
 
 from __future__ import annotations
@@ -73,6 +116,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -86,6 +130,8 @@ KNOWLEDGE_DIR = Path(os.environ.get("KNOWLEDGE_DIR", "knowledge"))
 ENTRIES_JSONL = KNOWLEDGE_DIR / "entries.jsonl"
 ENTRIES_YAML = KNOWLEDGE_DIR / "entries.yaml"
 INDEX_SQLITE = KNOWLEDGE_DIR / "index.sqlite"
+ENTRIES_MD_DIR = KNOWLEDGE_DIR / "entries"
+PROMOTED_MARKER = ENTRIES_MD_DIR / ".promoted.json"
 
 #: A candidate is recorded only when its score is >= this value.
 INTERESTINGNESS_THRESHOLD = 1.0
@@ -99,46 +145,16 @@ P95_WINDOW = 512
 COMPACTION_MIN_OCCURRENCES = 5
 #: Interval between compaction runs.
 COMPACTION_INTERVAL = timedelta(hours=24)
+#: Characters of the task input folded into ``task_signature``.
+SIGNATURE_INPUT_PREFIX = 200
+#: Signatures with at least this many occurrences become durable ``*.md`` recipes.
+PROMOTE_MIN_SEEN_COUNT = 3
+#: Interval between post-task promotion runs.
+PROMOTION_INTERVAL = timedelta(hours=24)
 
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _iso(ts: datetime) -> str:
-    return ts.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _args_hash(args: Mapping[str, Any] | None) -> str:
-    """Stable short hash of a tool argument mapping."""
-    try:
-        blob = json.dumps(dict(args or {}), sort_keys=True, default=repr)
-    except Exception:  # pragma: no cover - defensive
-        blob = repr(args)
-    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
-
-
-def _output_shape(result: Any) -> str:
-    """Coarse structural description of a task result."""
-    if result is None:
-        return "none"
-    if isinstance(result, (list, tuple, set)):
-        inner = _output_shape(next(iter(result), None)) if result else "empty"
-        return f"list[{inner}]"
-    if isinstance(result, dict):
-        return "dict{" + ",".join(sorted(map(str, result.keys()))[:6]) + "}"
-    if isinstance(result, str):
-        return f"str:{len(result)}"
-    if isinstance(result, (int, float)):
-        return "num"
-    if isinstance(result, bool):
-        return "bool"
-    return type(result).__name__
-
-
-@dataclass
-class CaptureRecord:
-    """One append-only knowledge-base entry."""
-
-    task_id: str
-    timestamp: str
+def _iso(ts: datetime)

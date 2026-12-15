@@ -1,4 +1,3 @@
-```markdown
 # Task Instructions
 
 ## 0. Retrieval Preamble (run before any other step)
@@ -38,6 +37,34 @@
    silently resolve the conflict.
 3. **No match:** if no entry matched, emit `kb_miss: true` in the result record.
 
+## 0.1 Retrieval Slot (required, injected before working notes)
+
+Immediately after the `## Prior Knowledge` block, emit a `## Injected KB Records`
+slot containing the **top-3** knowledge/entries records matched for the current
+`task_signature`:
+
+```
+kb search --by task_signature "<task_signature>" --top-k 3
+```
+
+Render it verbatim in this exact shape (no paraphrase, no reordering):
+
+```markdown
+## Injected KB Records
+1. **<id>** — score: <score> — <content>
+2. **<id>** — score: <score> — <content>
+3. **<id>** — score: <score> — <content>
+```
+
+Rules for this slot:
+
+- The slot is **mandatory**: it must appear even when fewer than three records
+  match, or when none match. In those cases emit the matching records you have and
+  then the line `(no KB record matched)` for the missing positions.
+- Never merge, summarize, or drop fields from an injected record; the executor's
+  reasoning must be auditable against the raw record text.
+- Any record you actually rely on must be listed in `kb_refs` in the result record.
+
 ## 1. Execute the Task
 
 <existing task instructions continue here>
@@ -71,6 +98,39 @@ Before finishing, emit a JSON block with the following fields:
 }
 ```
 
+### Mandatory trailing block (graded confidence, assumptions, verification)
+
+After the JSON block above, and as the final content of your response, emit this
+trailing block. It is required on every task, including failed and aborted ones:
+
+```markdown
+## Trailing Block
+confidence: high|medium|low
+assumptions:
+- <assumption 1>
+- <assumption 2>
+verification: <how the result was checked>
+```
+
+Rules:
+
+- `confidence` is one of exactly `high`, `medium`, or `low`.
+- `assumptions` is a non-empty list; if you genuinely made none, write a single
+  item `none` rather than omitting the field.
+- `verification` must name the concrete check performed (command run, value
+  compared, file re-read, test executed) — not a restatement of the result.
+- **Emit `confidence: low` whenever the injected KB records conflict with the task
+  input, or when no KB record matches** (i.e. the `## Injected KB Records` slot
+  contains `(no KB record matched)`). Do not upgrade to `medium` or `high` in those
+  cases, even if the result looks correct.
+
+### Routing of low-confidence outputs
+
+Any result carrying `confidence: low` in the trailing block must **not** be marked
+success. Instead, route it to the suspect queue defined in `postcondition.py`
+(the suspect-queue entry point and its required payload fields), recording the
+conflicting KB entry ids or the `kb_miss: true` flag as the reason. Only
+`high` and `medium` results may be recorded as success.
+
 The completion handler parses this block and stores it alongside the task record.
 Every `reusable_pattern` value is fed into the knowledge base ingestion job.
-```
