@@ -73,4 +73,49 @@ Those fields are folded into one structured knowledge-base entry:
     {
       "id":              "<uuid4>",
       "task_type":       "<task_type>",
-      "summary":         "<one-paragraph dist
+      "summary":         "<one-paragraph distillation of what was done>",
+      "pattern_used":    "<recipe name>",
+      "tool_sequence":   ["tool.tool", ...],
+      "gotchas":         [{"gotcha": "...", "resolution": "..."}],
+      "verification":    {"result": "pass", "evidence": ["..."]},
+      "timestamp":       "<iso8601 utc>"
+    }
+
+Episodic memory hook
+--------------------
+A fourth ingestion path writes an *episodic* entry for every completed task,
+successful or failed. It is triggered from the task completion handler in
+`src/core/executor.py` via the `on_task_complete(task, result)` callback:
+
+    orchestrator.register_hook("on_task_complete", on_task_complete)
+
+    def on_task_complete(task, result) -> None:
+        ...
+
+Each invocation appends one episode to `knowledge/episodes.jsonl` and mirrors
+it into the `episodes` table of `data/kb.sqlite3`:
+
+    {
+      "task_id":           "<uuid4>",
+      "timestamp":         "<iso8601 utc>",
+      "normalized_intent": {
+        "embedding":       [<float>, ...],   # small-model, L2-normalized
+        "keywords":        ["...", "..."]    # lowercased, stop-word filtered
+      },
+      "plan":              [step, ...],      # resolved plan, in order
+      "tool_sequence":     ["tool.tool", ...],
+      "output_hash":       "sha256[:16] of the final output",
+      "duration_ms":       int,
+      "token_cost":        int,
+      "retry_count":       int,
+      "confidence":        float             # self-reported, 0.0 - 1.0
+    }
+
+Retention window
+----------------
+    * `EPISODIC_RETENTION_DAYS` (default: 90) bounds how long episodes are kept
+    * every hook invocation runs a compaction pass that drops episodes whose
+      `timestamp` falls outside the window
+    * set the value to 0 to retain episodes indefinitely
+
+Episodic dedupe

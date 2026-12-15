@@ -1,0 +1,54 @@
+## Structured Reflection Block (Mandatory)
+
+Every completion prompt MUST end with the following instruction, and every model response MUST close with the corresponding block.
+
+### Prompt appendix
+
+```
+---
+Before you finish, emit a reflection block. It must be the last thing in your
+response, fenced exactly as shown, with all five keys present and in this order.
+
+```reflection
+outcome: success | partial | blocked
+steps_that_mattered:
+  - <max 3 short items>
+dead_ends:
+  - <max 2 short items; use "none" if there were genuinely none>
+reusable_pattern: <one sentence, or null>
+confidence: <0-1, two decimals>
+```
+
+Rules:
+- `steps_that_mattered` — at most 3 entries. Rank by causal contribution, not chronology.
+- `dead_ends` — at most 2 entries. Name the approach and why it failed, so it is not retried.
+- `reusable_pattern` — exactly one sentence describing a transferable technique.
+  If nothing generalizes, write `null` (the literal word), not an empty string.
+- `confidence` — your calibrated confidence that `outcome` is correct. Use 0.00-1.00.
+- Do not restate the task summary here. This block is for signal, not narration.
+```
+
+### Validator contract
+
+The parser MUST:
+
+1. Locate the fenced block tagged `reflection` at the end of the response. If absent or malformed, record the entry as `reflection: missing` and do **not** reject the task output.
+2. Require all five keys. Missing or extra keys → `reflection: invalid`, log the diff.
+3. Truncate `steps_that_mattered` to the first 3 items and `dead_ends` to the first 2; log the truncation rather than failing.
+4. Coerce `confidence` to a float in `[0.0, 1.0]`; values outside the range clamp to the nearest bound and set `confidence_clamped: true`.
+5. Treat `reusable_pattern` as non-null only when the value is prose. `"null"`, `"none"`, `""`, and `"n/a"` all normalize to `null`.
+
+### Knowledge base tagging
+
+On a valid block where `reusable_pattern` is non-null, the KB entry MUST be written with:
+
+```
+candidate_pattern: true
+pattern_text: <the reusable_pattern sentence>
+```
+
+Entries with `reusable_pattern: null` are stored with `candidate_pattern: false` (explicitly, not omitted), so the weekly report can distinguish "no pattern found" from "not yet evaluated."
+
+### Weekly report
+
+`kb patterns --min-count 3` surfaces every `candidate_pattern: true` entry whose normalized `pattern_text` appears in at least 3 distinct KB entries. Normalization for grouping: lowercase, strip trailing punctuation, collapse whitespace. The report MUST list, per pattern: the count, the distinct tasks it appeared on, and the median `confidence` of those entries. Patterns with a median `confidence` below `0.60` are reported but flagged `low_confidence` so a human decides whether to promote them.

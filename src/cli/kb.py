@@ -2,201 +2,92 @@
 """kb -- knowledge-base CLI.
 
 A small, dependency-free knowledge base built on a JSONL store
-(`knowledge/entries.jsonl`).
+(`knowledge/entries.jsonl`) plus a derived search index
+(`knowledge/index.json`).
 
 Command groups
 --------------
-kb search <query> [--k 5] [--category X]
-    BM25 retrieval over the entry corpus, optionally blended with a
-    lightweight embedding similarity score (hybrid retrieval).
+kb init
+    Create the index if absent. Builds `knowledge/index.json` (vocabulary,
+    posting lists, and embedding vectors) from `knowledge/entries.jsonl`
+    and is idempotent: an existing index is left untouched unless
+    `--rebuild` is passed. Safe to call from startup hooks.
 
-kb add <category> --text "..."
-    Append a new entry.
+    kb init
+    kb init --rebuild
 
-kb promote <entry_id> --confidence 0.9
-    Bump the confidence of an existing entry.
+kb search <query> [--top-k 5] [--intent X] [--min-score 0.0] [--json]
+    Hybrid retrieval: lexical BM25 over the entry corpus blended with a
+    vector similarity score over the stored embeddings, so short queries
+    still match entries that phrase things differently. Returns the top-k
+    entries, each with
 
-kb prune --below-confidence 0.3 --older-than 30d
-    Remove weak and/or stale entries.
+      * `score`       -- the blended relevance score,
+      * `provenance`  -- the source task/trace IDs the entry was distilled
+                         from, plus the first-seen and last-seen timestamps,
+      * `seen_count`  -- how many times the entry has been retrieved,
+      * `intent`      -- the normalized task intent bucket.
 
-kb stats
-    Print a formatted table: entry count, hit rate, top categories.
+    `--intent` restricts retrieval to a single intent; `--min-score` drops
+    weak matches below the given threshold.
 
-kb search "<query>" [--top-k 5] [--domain <d>]
-    Hybrid retrieval (semantic embedding similarity blended with keyword
-    BM25) over the entry corpus, optionally restricted to one domain.
-    Renders the matched signature, its procedure steps, and hit_count.
+    kb search "how do I retry a flaky deploy" --top-k 5
+    kb search "rotate credentials" --intent auth --top-k 3 --json
 
-kb ingest --file <path> --domain <d>
-    Manually inject entries from a markdown or JSON file. Markdown files
-    are split on headings (each `##`/`###` heading becomes an entry whose
-    body lines become its procedure steps); JSON files may contain a list
-    of entry objects or an `{"entries": [...]}` mapping.
+kb stats [--json]
+    Print a formatted summary of the store:
 
-kb promote <entry_id> --score <float>
-    Mark a retrieved entry as validated. A validated entry gets its
-    retrieval score clamped to at least the given value, which boosts its
-    rank on subsequent searches.
-
-kb stats
-    Report the entry count, the top-10 most-hit signatures, and stale
-    entries that have not been retrieved for 30 days.
-
-kb system kb <subcommand>
-    Administrative view over the same store, grouped under `system`:
-
-    kb system kb list [--task-type STR]
-                      [--sort by_occurrences|by_success_rate|by_recency]
-        List entries, filtered by task type (category) and sorted by
-        occurrences (retrieval hits), success rate, or recency.
-
-    kb system kb search <query> [--top-k N]
-        Retrieval-only view of the normal
-
-kb <subcommand>
-    Knowledge-base command group, registered in the main CLI entrypoint
-    alongside the existing commands. Every subcommand accepts `--json`
-    so it can be scripted; the default output is human-readable.
-
-    kb stats [--json]
-        Entry count, growth per day, coverage broken down by task_type,
-        the top-N most-reused patterns, and a staleness report.
-
-    kb search "<query>" [--limit 10] [--json]
-        Semantic search over the KB. Prints a relevance score per hit and
-        the full trajectory (steps, observations, and outcome) for each
-        match.
-
-    kb ingest --file <path> [--tags a,b] [--json]
-        Manual curation of external documents or notes into the KB.
-        Markdown files are split on headings; JSON files may hold a list
-        of entries or an `{"entries": [...]}` mapping. Tags are applied
-        to every entry created from the file.
-
-    kb prune [--below-success 0.5] [--older-than 30d]
-             [--dry-run] [--apply] [--json]
-        Retire low-performing or stale entries. `--dry-run` previews what
-        would be retired; `--apply` commits the retirement to the store.
-
-kb <subcommand>
-    Tier-aware management command group for the knowledge base. Entries
-    live in one of three tiers -- `working`, `verified`, and `archived` --
-    and every subcommand accepts `--json` for scripting; the default
-    output is a human-readable table.
-
-    kb list [--task-type X] [--sort used_count|score|recent] [--limit N]
-        List entries, optionally filtered by task type and sorted by how
-        often they have been reused, by their current score, or by
-        recency. Prints id, tier, task type, signature, and usage count.
-
-    kb show <id>
-        Print the full entry, including its `plan_steps` and `artifacts`,
-        along with tier, score, hit count, and last-retrieved timestamp.
-
-    kb promote <id>
-        Move an entry up one tier (working -> verified -> archived is not
-        a promotion path; promotion stops at the highest tier).
-
-    kb demote <id>
-        Move an entry down one tier, typically to demote noisy or
-        superseded patterns out of the active retrieval pool.
-
-    kb merge <id1> <id2>
-        Consolidate two duplicate entries into one. The surviving entry
-        keeps the higher score, sums the usage/hit counters, and unions
-        the plan steps and artifacts of both inputs.
-
-    kb prune --unused-days 30
-        Archive entries that have not been retrieved for the given number
-        of days. Archived entries stay in the store but drop out of
-        default retrieval.
+      * total entries and entries added today / this week,
+      * growth rate over the last 7 and 30 days,
+      * the top intents by `seen_count` (the intents that dominate traffic),
+      * a staleness histogram bucketing entries by days since last
+        retrieval (0-7, 7-30, 30-90, 90+).
 
     kb stats
-        Print total entry count, the tier distribution, the top-10 most
-        reused patterns, and the retrieval hit rate.
+    kb stats --json
 
-    kb serve [--host 127.0.0.1] [--port 7777]
-        Back the dashboard widget with a read-only JSON API served on
-        localhost:7777. Exposes `/entries`, `/entries/<id>`, `/stats`,
-        and `/search?q=...`; it never mutates the store.
+kb promote <entry_id> --to playbook|prompt|rule [--json]
+    Convert a high-frequency episodic entry into a durable, human-editable
+    artifact. Promotion copies the entry's steps and observations into a
+    target file under `knowledge/artifacts/`:
 
-kb <subcommand>
-    Knowledge-base command group with four subcommands. Every subcommand
-    accepts `--format json` so the dashboard and other agents can consume
-    the results programmatically; the default output is human-readable.
+      --to playbook   append a step-by-step playbook section
+      --to prompt     append a reusable prompt fragment
+      --to rule       append an always-on rule / guardrail
 
-    kb status
-        Entry count, growth rate over the last 7 and 30 days, the top-10
-        most reused entries, and the stale entries that have gone unused
-        for more than 30 days.
+    The promoted artifact is plain text and can be edited by hand; the
+    original entry is marked `promoted: true` with its new artifact path so
+    retrieval can prefer the durable form. Promotion refuses entries whose
+    `seen_count` is below `--min-seen` (default 5) unless `--force` is used.
 
-        kb status --format json
+    kb promote e_0182 --to playbook
+    kb promote e_0044 --to rule --min-seen 10 --json
 
-    kb search "<query>" --top-k 5
-        Ranked retrieval over the KB. Each hit carries its similarity
-        score plus the source task IDs it was distilled from, so every
-        result is auditable back to the trajectories that produced it.
+kb dedupe [--threshold 0.92] [--dry-run] [--apply] [--json]
+    Merge near-duplicate entries whose vector similarity exceeds
+    `--threshold` (default 0.92). The surviving entry keeps the higher
+    `seen_count`, sums the usage counters, and unions the provenance of
+    both inputs. `--dry-run` prints the proposed merge pairs and the score
+    of each pair without touching the store; `--apply` commits them and
+    rewrites the index.
 
-        kb search "how do I retry a flaky deploy" --top-k 5 --format json
+    kb dedupe --threshold 0.92 --dry-run
+    kb dedupe --threshold 0.92 --apply
 
-    kb distill --since 7d [--dry-run]
-        Batch backfill distillation over historical traces, seeding the KB
-        immediately instead of waiting for the nightly job. `--dry-run`
-        reports what would be distilled without writing anything.
+kb export [--format jsonl] [--out PATH] [--intent X] [--json]
+    Serialize the store for backup or hand-off to other agents. The default
+    `--format jsonl` writes one entry object per line to
+    `knowledge/entries.jsonl`-compatible output (or to `--out` when given);
+    `--intent` narrows the export to a single intent bucket.
 
-        kb distill --since 7d --dry-run --format json
+    kb export --format jsonl
+    kb export --format jsonl --out /tmp/kb-backup.jsonl --intent deploy
 
-    kb prune --unused-days 60 --dry-run
-        Retire entries that have not been retrieved in 60 days. `--dry-run`
-        previews the retirement; without it, the changes are committed to
-        the store.
-
-        kb prune --unused-days 60 --dry-run --format json
-
-kb <subcommand>
-    Knowledge-base command group: five subcommands for searching,
-    curating, and pruning the heuristics store. Retrieval is hybrid --
-    lexical BM25 blended with embedding similarity -- so short queries
-    still match entries that phrase things differently.
-
-    kb search "<query>" --top-k 5
-        Hybrid BM25 + embedding retrieval over the KB. Prints the top
-        entries with their confidence and use_count so it is obvious
-        which heuristics are both well-validated and well-worn.
-
-        kb search "how do I rotate credentials safely" --top-k 5
-
-    kb add --text "..." --tags a,b
-        Add a new heuristic by hand. `--tags` accepts a comma-separated
-        list that is stored on the entry for later filtering.
-
-        kb add --text "Re-run the migration once before failing" --tags db,migrations
-
-    kb stats
-        Entry count, growth rate, the top-10 most-reused heuristics, and
-        the stale entries that have gone unused for more than 30 days.
-
-       
-
-kb <subcommand>
-    Knowledge-base command group with four subcommands for inspecting,
-    querying, seeding, and snapshotting the store. `kb stats` is also
-    wired into the daily summary command, so knowledge growth is reported
-    alongside the task counts.
-
-    kb stats
-        Total entry count, entries added today and this week, the top 10
-        most-retrieved topics, orphan entries that have never been
-        retrieved, and the average entry age.
-
-        kb stats
-
-    kb search <query> --limit N
-        Manual retrieval that prints each match with its score, for
-        debugging what an agent would have seen for the same query.
-
-        kb search "retry flaky deploy" --limit 10
-
-    kb add <topic> --content <text> --tags a,b
-        Seed an entry by hand under a named topic. `--tags` takes a
-        comma-separated list stored on the entry for later
+Registration
+------------
+The `kb` group is registered in `src/cli/main.py` alongside the existing
+command groups, and `kb init` is invoked lazily by the search path so the
+first query against a fresh checkout builds the index instead of failing.
+Every subcommand accepts `--json` for scripting; the default output is
+human-readable.
+"""
