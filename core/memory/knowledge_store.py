@@ -9,6 +9,7 @@ on_task_complete(task):
     if task.status != SUCCESS:
         return            # failures are handled by the error-avoidance extractor only
     run_extraction(task)
+    capture_run_record(task)   # see §7 — append to data/knowledge/entries.jsonl
 ```
 
 ## 2. Parse Phase
@@ -90,3 +91,44 @@ and injected into the planner as hints. Retrieved entries have `hit_count` and `
 
 - Extraction errors are non-fatal: the task result is committed first, extraction runs asynchronously, and any exception is logged and discarded.
 - Entries whose `confidence` decays below threshold, or whose `last_used_at` exceeds the retention window, are eligible for pruning by the background compaction job.
+
+## 7. Post-Task Capture Hook (`data/knowledge/entries.jsonl`)
+
+In addition to the artifact upsert in §4, every task that completes with `status = success` is serialized as a single run record and appended to the append-only store at `data/knowledge/entries.jsonl`.
+
+### Record shape
+
+```json
+{
+  "entry_id": "<sha1(task_signature + tool_sequence)>",
+  "task_signature": "<normalized task input signature>",
+  "tools_invoked": ["<tool>", "..."],
+  "prompt_template_used": "<template id>",
+  "duration_ms": 0,
+  "token_count": 0,
+  "output_checksum": "<sha256 of task.output>",
+  "embedding": "<float[]>",
+  "captured_at": "<iso8601>"
+}
+```
+
+The store is **append-only**: records are never rewritten in place, and the file is keyed by a SHA1 of `task_signature` + the ordered `tools_invoked` sequence, so a repeat of the same signature/tool sequence overwrites nothing and simply appends a new observation.
+
+### API
+
+```
+KnowledgeStore.append(entry):
+    entry.entry_id = sha1(entry.task_signature + "|".join(entry.tools_invoked))
+    entry.embedding = embed(entry.task_signature)     # cached by signature
+    append_jsonl("data/knowledge/entries.jsonl", entry)
+
+KnowledgeStore.query(signature, k=5):
+    q = cached_embed(signature)
+    return top_k(cosine_similarity(q, e.embedding) for e in load_jsonl(...), k=k)
+```
+
+Embeddings are cached per `task_signature` so `query` never re-embeds a known signature; the cache is keyed by signature and holds the same float vector written into the record.
+
+### Backfill
+
+Before the next run, the store is seeded from the last **7 days** of task logs: every successful task in that window is replayed through `capture_run_record` and appended in chronological order. This guarantees the 0-entry store is non-empty at startup, so the first live task already has retrievable neighbors from `KnowledgeStore.query`.

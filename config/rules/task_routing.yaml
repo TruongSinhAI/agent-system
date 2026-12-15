@@ -1,0 +1,23 @@
+on_match: knowledge_hit
+  condition:
+    store: KnowledgeStore
+    query: KnowledgeStore.query
+    similarity_threshold: 0.85
+    match_tool_sequence: true
+  actions:
+    - inject: entry.tool_plan
+    - inject: entry.prompt_template
+    - set: planner.context
+    - set: strategy=reuse
+    - set: max_tool_calls=2
+  on_miss:
+    condition: similarity < 0.85 or tool_sequence_mismatch
+    actions:
+      - set: strategy=explore
+
+on_degraded: telemetry_flag
+  condition: slo.check
+  actions:
+    - log: task_flag
+    - log: strategy_name=reuse
+    - purpose: A/B comparison
