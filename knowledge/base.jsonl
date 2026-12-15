@@ -77,3 +77,8 @@ top-3 semantically similar entries into the system prompt before execution.
 - Post-task capture hook: `kb_capture` post-execution step in the task runner, appending one JSON line per completed
   task to `knowledge/base.jsonl` (see below)
 - Automatic writer: after every task completes, appends
+- Auto-seeding pipeline: after every completed task writes one JSONL record to `knowledge/base.jsonl` with schema
+  `{id, ts, task_type, prompt_hash, tool_calls[], duration_ms, tokens_in, tokens_out, outcome}`, backfills from the last
+  7 days of run logs (1164 tasks/day => ~8k records), and exposes a `knowledge ingest --from logs/` command that dedupes
+  by `prompt_hash` and promotes any `task_type` seen >= 20 times into a reusable `playbook` entry — seeded with the top
+  10 task types by volume so the currently-empty knowledge base has a real corpus to retrieve from.

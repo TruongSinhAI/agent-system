@@ -14,8 +14,13 @@
 # NOTE (v5): every task execution MUST emit a structured outcome record (see
 # `outcome_record`). Traces missing `task_type` or `tool_sequence` are rejected
 # at ingest so the promotion job never sees unclusterable data.
+#
+# NOTE (v6): per-task telemetry is mandatory. duration_ms, tokens_in,
+# tokens_out, retry_count, and tool_call_count must be present on every task
+# record; records missing any of them are rejected at ingest. The `alerting`
+# block below defines the thresholds that page on drift rather than on failure.
 
-schema_version: 5
+schema_version: 6
 
 task_record:
   required_fields:
@@ -25,6 +30,11 @@ task_record:
     - status
     - verification
     - metrics
+    - duration_ms
+    - tokens_in
+    - tokens_out
+    - retry_count
+    - tool_call_count
 
   enums:
     status: [pending, running, success, suspicious, failed, aborted, degraded]
@@ -65,6 +75,41 @@ task_record:
       type: timestamp
     finished_at:
       type: timestamp
+
+    # ---- mandatory per-task telemetry (v6) ----
+    duration_ms:
+      type: integer
+      unit: milliseconds
+      required: true
+      description: >
+        End-to-end wall-clock duration of this task. Must be present on every
+        record; a record without it is rejected at ingest. Compared against the
+        per-task_type rolling p50 by the slow-path alert.
+    tokens_in:
+      type: integer
+      unit: tokens
+      required: true
+      description: prompt tokens consumed by this task
+    tokens_out:
+      type: integer
+      unit: tokens
+      required: true
+      description: completion tokens consumed by this task
+    retry_count:
+      type: integer
+      unit: retries
+      required: true
+      default: 0
+      description: >
+        Number of retries attempted before the terminal outcome. Any value
+        greater than zero fires the near-miss alert.
+    tool_call_count:
+      type: integer
+      unit: calls
+      required: true
+      description: >
+        Total tool invocations including retries and fallback substitutions;
+        must equal len(tool_sequence).
 
     # ---- verification (replaces bare success boolean) ----
     verification_required:
@@ -177,52 +222,4 @@ task_record:
         values: [none, tool_error, timeout, rate_limit, auth,
                  schema_violation, assertion_failure, unknown]
         description: >
-          Coarse failure class. `none` when success is true; otherwise the
-          dominant class observed in the tool_sequence.
-
-  # ---- near-miss rule ----
-  near_miss:
-    description: >
-      Flags tasks that succeeded but only after something went wrong and was
-      recovered. Near misses are the leading indicator of fragility: they are
-      clean successes today and silent failures tomorrow.
-    applies_when: success == true
-    conditions:
-      - id: retry_after_failure
-        when: retries > 0
-        note: succeeded only after at least one retry
-      - id: fallback_tool
-        when: tool_sequence contains a tool substituted after a prior tool error
-        note: succeeded via a fallback tool rather than the intended one
-      - id: manual_override
-        when: verification.method == manual or an operator override was recorded
-        note: succeeded on human confirmation rather than an automated check
-    action: >
-      When any condition fires, set outcome_record.near_miss = true, append the
-      condition ids to metrics.near_miss_flags, and append the outcome record to
-      the `knowledge/candidates.jsonl` queue for clustering and promotion.
-    queue: knowledge/candidates.jsonl
-    queue_append_when: near_miss == true
-
-  metrics:
-    description: >
-      Quality and cost dimensions tracked per task. All values are recorded
-      even when the task reports success, so that silent failures and cost
-      regressions are visible.
-
-    latency:
-      p50_latency_ms:
-        type: integer
-        unit: milliseconds
-        description: median end-to-end task latency across the measured window
-      p95_latency_ms:
-        type: integer
-        unit: milliseconds
-        description: 95th-percentile end-to-end task latency
-
-    # ---- per-task_type duration baselines (drives the `degraded` state) ----
-    duration_by_task_type:
-      description: >
-        p50/p95 duration is computed per task_type, never globally, because a
-        `deployment` and a `chat` task are not comparable. Baselines are rolled
-        on a
+          Coarse failure class. `

@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""`system digest` — daily compounding report CLI.
+"""`agent digest` — daily compounding report CLI.
 
 Prints (or writes) a one-screen daily digest covering:
-  * tasks/day with a 7-day trend vs. the prior period
-  * success rate
-  * suspect rate (from silent_failure_detector)
-  * top 10 task_signatures by volume, with p50 / p95 latency per signature
-  * estimated cost (tokens + dollars) for the window
-  * the 5 most-reused KB entries
+  * task volume and an hour-of-day histogram
+  * p50 / p95 / p99 duration
+  * token spend and cost estimate
+  * top-10 task types by volume
+  * a near-miss list (tasks that succeeded but retried, took >2x p95 duration,
+    or exceeded the token budget)
+  * a "no-signal" banner when failures == 0
 
 The report is written to reports/digest-YYYY-MM-DD.md and can be emitted as
-JSON with --json for piping.  It can also be installed as a daily cron job
-with --install-cron (06:00 local time by default).
+JSON with --format json for piping.  It can also be installed as a daily cron
+job with --install-cron (06:00 local time by default); the cron job appends to
+reports/digest-YYYY-MM-DD.md and opens a PR whenever p95 duration rises more
+than 25% versus the trailing 7-day mean.
 
 Usage:
-    system digest [--period 1d|7d|30d] [--days N] [--json] [--out DIR]
-                  [--stdout-only] [--install-cron] [--cron-time HH:MM]
+    agent digest [--since 24h|7d|30d] [--format md|json] [--out DIR]
+                 [--stdout-only] [--append] [--install-cron]
+                 [--cron-time HH:MM] [--token-budget N]
 """
 
 from __future__ import annotations
@@ -27,8 +31,8 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from statistics import median
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
+from statistics import mean, median
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 REPORT_DIR = os.environ.get("DIGEST_REPORT_DIR", "reports")
 PERIODS = ("1d", "7d", "30d")
@@ -38,6 +42,17 @@ TOP_SIGNATURES = 10
 TREND_DAYS = 7
 DEFAULT_CRON_TIME = "06:00"
 CRON_MARKER = "# system digest"
+
+# --- `agent digest` specifics -------------------------------------------------
+SINCE_CHOICES = ("24h", "7d", "30d")
+SINCE_HOURS = {"24h": 24, "7d": 168, "30d": 720}
+FORMAT_CHOICES = ("md", "json")
+DIGEST_TOP_TASK_TYPES = 10
+NEAR_MISS_DURATION_MULTIPLIER = 2.0
+DEFAULT_TOKEN_BUDGET = 4_000
+P95_REGRESSION_PCT = 25.0
+TRAILING_MEAN_DAYS = 7
+NO_SIGNAL_BANNER = "> **no-signal** — 0 failures in this window; nothing to compound on."
 
 
 # --------------------------------------------------------------------------
@@ -76,85 +91,11 @@ def resolve_window(period: str, days: Optional[int], now: datetime) -> tuple[dat
     return start, end, prior_start
 
 
-# --------------------------------------------------------------------------
-# statistics helpers
-# --------------------------------------------------------------------------
+def since_hours(since: str) -> int:
+    try:
+        return SINCE_HOURS[since]
+    except KeyError:
+        raise SystemExit(f"error: --since must be one of {', '.join(SINCE_CHOICES)} (got {since!r})")
 
 
-def percentile(values: Sequence[float], q: float) -> Optional[float]:
-    """Linear-interpolated percentile. q in [0, 100]. Returns None for empty input."""
-    if not values:
-        return None
-    ordered = sorted(values)
-    if len(ordered) == 1:
-        return float(ordered[0])
-    pos = (len(ordered) - 1) * (q / 100.0)
-    lo = int(pos)
-    hi = min(lo + 1, len(ordered) - 1)
-    frac = pos - lo
-    return ordered[lo] * (1 - frac) + ordered[hi] * frac
-
-
-def safe_div(numerator: float, denominator: float) -> Optional[float]:
-    return numerator / denominator if denominator else None
-
-
-def pct_change(current: float, prior: float) -> Optional[float]:
-    if not prior:
-        return None
-    return (current - prior) / prior * 100.0
-
-
-def fmt_pct(value: Optional[float], digits: int = 1) -> str:
-    if value is None:
-        return "n/a"
-    return f"{value:+.{digits}f}%"
-
-
-def fmt_rate(value: Optional[float], digits: int = 1) -> str:
-    if value is None:
-        return "n/a"
-    return f"{value * 100.0:.{digits}f}%"
-
-
-def fmt_num(value: Optional[float], digits: int = 2) -> str:
-    if value is None:
-        return "n/a"
-    return f"{value:.{digits}f}"
-
-
-def fmt_int(value: Optional[int]) -> str:
-    if value is None:
-        return "n/a"
-    return f"{value:,}"
-
-
-def fmt_money(value: Optional[float]) -> str:
-    if value is None:
-        return "n/a"
-    return f"${value:,.2f}"
-
-
-# --------------------------------------------------------------------------
-# data model
-# --------------------------------------------------------------------------
-
-
-@dataclass
-class TaskRecord:
-    task_id: str
-    task_type: str
-    created_at: datetime
-    success: bool
-    quality_score: Optional[float] = None
-    latency_ms: Optional[float] = None
-    tokens: int = 0
-    cost: float = 0.0
-    task_signature: Optional[str] = None
-    suspect: Optional[bool] = None
-
-    def signature(self) -> str:
-        return self.task_signature or self.task_type
-
-
-@
+def resolve_since_window(since: str, now: datetime
