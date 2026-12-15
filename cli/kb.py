@@ -1,4 +1,4 @@
-kb.py — Knowledge Base CLI and Task Planner Integration
+"""kb.py — Knowledge Base CLI and Task Planner Integration
 
 Provides a `kb` command group for managing a local knowledge base with hybrid
 BM25 + embedding retrieval, plus wiring into the task planner.
@@ -13,23 +13,35 @@ CLI surface:
                                  preview before anything is written
     kb add --text "..." --tags a,b
                                  manual seeding of a single entry
-    kb stats                     entry count, top 10 most-hit entries, entries
-                                 never retrieved (dead weight), and entries
-                                 stale beyond 30 days
+    kb stats                     entry count, growth over 7/30 days, top 10
+                                 signatures by hit_count, and average duration
+                                 per category
+    kb search "<query>" [--top-k N]
+                                 semantic or BM25 lookup returning matching
+                                 signatures plus the winning approach for each
+    kb add --from-task <task_id> [--note TEXT]
+                                 manually promote a finished task into the KB
+    kb promote --signature <hash> --threshold 0.8
+                                 graduate an entry from 'observed' to
+                                 'verified pattern' once hit_count>=5 and
+                                 fail_count==0
     kb prune --confidence-below 0.4
                                  decays or removes entries whose last 10 uses
                                  failed
+    kb decay --older-than 90d    archives stale entries that have not been hit
 
 `kb distill` is also registered as the daily scheduled job so distillation
 happens automatically without operator intervention.
 
 The group is registered in the main argparse entrypoint via
 `register_kb_commands(subparsers)` (a thin `register(app)` shim is provided for
-click-based entrypoints).
+click-based entrypoints), so the surface is reachable as
+`agent kb <subcommand>`.
 """
 
 import argparse
 import difflib
+import hashlib
 import json
 import math
 import os
@@ -47,19 +59,4 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
-STOPWORDS = frozenset(
-    """a an and are as at be but by for from had has have how i if in into is it
-    its of on or so that the their then there these they this to was we what when
-    where which who will with you your""".split()
-)
-
-
-def tokenize(text: str) -> List[str]:
-    """Lowercase alphanumeric tokenization with stopword removal."""
-    if not text:
-        return []
-    return [t for t in _TOKEN_RE.findall(text.lower()) if t not in STOPWORDS]
-
-
-def signature(text: str, max_tokens: int = 12) -> str:
-    """
+STOPWORDS = fro
