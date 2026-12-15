@@ -1,10 +1,25 @@
 verification:
   require_evidence: true
   success_criteria:
-    - tests_pass
-    - lint_clean
-    - build_ok
-    - no_new_warnings
+    rule_id: automated_verification_step_passed_and_artifact_attached
+    statement: a_task_may_only_be_marked_successful_if_an_automated_verification_step_ran_and_passed_and_the_verification_artifact_is_attached_to_the_task_record
+    required_checks:
+      - tests_pass
+      - lint_clean
+      - build_ok
+      - no_new_warnings
+    accepted_automated_verification_steps:
+      - test_suite
+      - linter_or_type_checker
+      - schema_validation
+      - output_diff_check
+    requirements:
+      - automated_verification_step_executed_not_manual
+      - automated_verification_step_passed_with_expected_exit_code
+      - verification_artifact_attached_to_task_record
+      - artifact_path_or_record_id_logged_in_per_task_verification_record
+    missing_artifact_status: not_verified
+    self_reported_completion_is_not_an_automated_verification_step: true
   evidence_required_for_success: true
   success_predicate:
     definition: machine_checkable_conjunction_of_all_required_checks
@@ -43,6 +58,12 @@ verification:
         expected_exit_code: 0
         must_run_when_contract_declared: true
         skip_allowed: false
+      output_diff_check:
+        requirement: produced_output_differs_from_baseline_only_by_intended_changes
+        verification_command: output_diff_against_baseline
+        expected_exit_code: 0
+        must_run: true
+        skip_allowed: false
       no_silent_fallback:
         requirement: no_silent_fallback_or_default_value_substitution_occurred
         verification_command: fallback_and_default_substitution_detector
@@ -50,77 +71,3 @@ verification:
         must_run: true
         skip_allowed: false
         detected_conditions:
-          - silent_fallback_path_taken
-          - default_value_substituted_for_missing_input
-          - swallowed_error_returning_default
-          - hardcoded_stub_returned_in_place_of_real_result
-        any_detected_condition_status: failed
-      verification_log:
-        requirement: verification_commands_and_exit_codes_logged_to_per_task_record
-        verification_command: per_task_verification_record_append
-        expected_exit_code: 0
-        must_run
-success_marking_rule:
-  rule_id: success_requires_concrete_passed_check
-  statement: a_task_is_marked_success_only_if_its_output_passed_a_concrete_check
-  qualifying_checks:
-    - tests_executed_and_passing
-    - linter_or_type_checker_clean
-    - explicit_verification_step_recorded
-  qualifying_check_requirements:
-    - at_least_one_qualifying_check_executed
-    - qualifying_check_exited_with_expected_exit_code
-    - check_command_and_exit_code_recorded_in_per_task_verification_record
-  non_qualifying_evidence:
-    - agent_self_report_of_completion
-    - narrative_claim_without_recorded_command
-    - unexecuted_or_manually_assumed_check
-  marking_behavior:
-    success_requires_all_qualifying_requirements: true
-    self_reported_outcome_is_not_qualifying_evidence: true
-    marking_success_without_qualifying_check: blocked
-    default_status_when_gate_not_satisfied: not_verified
-failure_conditions:
-  rule_id: explicit_failure_condition_list
-  statement: any_listed_condition_marks_the_task_failed_rather_than_success
-  conditions:
-    - id: output_did_not_compile_or_run
-      detection: build_or_execution_attempt_failed_or_output_unrunnable
-      observed_signal: nonzero_exit_code_from_build_or_run_step
-      status: failed
-    - id: tests_were_skipped
-      detection: test_suite_skipped_not_executed_or_run_with_skip_flags
-      observed_signal: tests_skipped_or_tests_not_executed
-      status: failed
-    - id: task_abandoned_midway
-      detection: task_terminated_before_requested_scope_was_completed
-      observed_signal: incomplete_scope_without_completion_record
-      status: failed
-    - id: partial_result_returned_without_flagging
-      detection: incomplete_scope_delivered_with_no_explicit_incompleteness_flag
-      observed_signal: partial_output_and_missing_incomplete_flag
-      status: failed
-  any_condition_matched_status: failed
-  partial_result_handling:
-    partial_result_may_be_recorded_only_if_flagged: true
-    required_flag_field: incomplete_scope_disclosed
-    status_when_flagged: partial_flagged_incomplete
-    status_when_not_flagged: failed
-verification_gate:
-  gate_id: final_success_gate
-  position: after_all_success_predicate_checks_and_failure_condition_evaluation
-  evaluation_mode: conjunction_all_conditions_must_hold
-  pass_requires:
-    - all_required_checks_executed_with_expected_exit_code
-    - no_failure_condition_matched
-    - verification_log_entry_appended
-  on_gate_pass:
-    permitted_status: success
-  on_gate_failure:
-    permitted_statuses:
-      - failed
-      - partial_flagged_incomplete
-      - not_verified
-    forbidden_statuses:
-      - success
-  self_reported_outcome_is_not_a_gate_input: true

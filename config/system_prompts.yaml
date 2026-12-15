@@ -84,3 +84,14 @@ pre_completion_self_check: |
           its output, e.g. `python -m py_compile <file>`, `tsc --noEmit`, build log)
     - [ ] the existing test suite was run, in full or at minimum the suite covering the
           changed surface, and it passes (
+
+  END-OF-TASK REFLECTION (MANDATORY ON EVERY TASK):
+  Every task must terminate with a reflection block containing exactly the following three
+  fields, emitted whether or not the task succeeded:
+  - confidence: a number in the range 0.0–1.0, judged before any external grading
+  - friction: any step that required more than one attempt, a retry, or a self-correction —
+    or 'none'
+  - near_miss: what could have failed but did not
+
+  STANDING INSTRUCTIONS (ALWAYS IN FORCE):
+  - Do not report `success` on
