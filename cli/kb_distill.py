@@ -1,10 +1,11 @@
 ```python
-"""cli/__main__.py — kb CLI: harvest, distill, stats, prune.
+"""cli/__main__.py — kb CLI: harvest, distill, promote, stats, prune.
 
 Usage:
     kb harvest --since 7d
-    kb distill
-    kb stats
+    kb distill --since 7d --min-count 3 [--dry-run]
+    kb promote <id> --tags prompt,cache
+    kb stats [--days 30]
     kb prune --older 90d --unused 0
 """
 
@@ -31,11 +32,14 @@ DISTILLED_DIR = KNOWLEDGE_DIR / "entries" / "distilled"
 RAW_DIR = KNOWLEDGE_DIR / "entries" / "raw"
 INDEX_PATH = KNOWLEDGE_DIR / "index.json"
 HARVEST_PATH = KNOWLEDGE_DIR / "harvest.json"
+RETRIEVAL_LOG = ROOT / "logs" / "retrievals.jsonl"
 
 MIN_CLUSTER_SIZE = 3
 DEFAULT_SINCE = "7d"
 DEFAULT_OLDER = "90d"
 DEFAULT_UNUSED = 0
+DEFAULT_GROWTH_DAYS = 30
+TOP_RETRIEVED = 10
 
 DURATION_RE = re.compile(r"^\d+(?:\.\d+)?(?:ms|s|m|h|d)$")
 
@@ -86,148 +90,13 @@ def write_json(path: Path, payload) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
-# --------------------------------------------------------------------------- #
-# harvest
-# --------------------------------------------------------------------------- #
-@dataclass
-class TaskRecord:
-    task_type: str
-    prompt: str
-    tools: List[str]
-    duration_ms: int
-    success: bool
-    ts: datetime
-    phash: str = field(init=False)
-
-    def __post_init__(self) -> None:
-        self.phash = prompt_hash(self.prompt)
-
-
-def iter_task_logs(since: datetime) -> Iterable[TaskRecord]:
-    if not TASK_LOG_DIR.exists():
-        return
-    for path in sorted(TASK_LOG_DIR.glob("*.json")):
-        mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
-        if mtime < since:
-            continue
-        for line in read_json(path, []):
-            try:
-                ts = datetime.fromisoformat(line["ts"].replace("Z", "+00:00"))
-            except (KeyError, ValueError):
-                continue
-            if ts < since:
-                continue
-            yield TaskRecord(
-                task_type=line.get("task_type", "unknown"),
-                prompt=line.get("prompt", ""),
-                tools=list(line.get("tools", [])),
-                duration_ms=int(line.get("duration_ms", 0)),
-                success=bool(line.get("success", False)),
-                ts=ts,
-            )
-
-
-def cmd_harvest(args) -> int:
-    since = now() - args.since
-    clusters: Dict[Tuple[str, str], List[TaskRecord]] = defaultdict(list)
-    total = 0
-    for rec in iter_task_logs(since):
-        total += 1
-        if rec.success:
-            clusters[(rec.task_type, rec.phash)].append(rec)
-
-    payload = {
-        "harvested_at": iso(now()),
-        "since": iso(since),
-        "records": total,
-        "clusters": [
-            {
-                "task_type": tt,
-                "prompt_hash": ph,
-                "count": len(rs),
-                "template_prompt": rs[0].prompt,
-                "tools": Counter(t for r in rs for t in r.tools).most_common(8),
-            }
-            for (tt, ph), rs in sorted(clusters.items(), key=lambda kv: -len(kv[1]))
-        ],
-    }
-    write_json(HARVEST_PATH, payload)
-    print(f"harvested {total} records since {iso(since)} -> {len(payload['clusters'])} clusters")
-    return 0
-
-
-# --------------------------------------------------------------------------- #
-# distill
-# --------------------------------------------------------------------------- #
-def llm_summarize(template_prompt: str, tools: Sequence[str]) -> str:
-    """LLM summarization pass; falls back to a heuristic template."""
-    try:
-        out = subprocess.run(
-            ["llm", "summarize", "--max-tokens", "200"],
-            input=template_prompt,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=True,
-        )
-        return out.stdout.strip()
-    except (FileNotFoundError, subprocess.SubprocessError):
-        steps = " -> ".join(tools) or "(no tools)"
-        return f"Generalized procedure for this task class. Canonical tool sequence: {steps}."
-
-
-def slugify(text: str, limit: int = 48) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-    return slug[:limit] or "entry"
-
-
-def cmd_distill(args) -> int:
-    harvest = read_json(HARVEST_PATH, None)
-    if not harvest:
-        print("no harvest data; run `kb harvest` first", file=sys.stderr)
-        return 1
-
-    DISTILLED_DIR.mkdir(parents=True, exist_ok=True)
-    written = 0
-    for cluster in harvest["clusters"]:
-        if cluster["count"] < MIN_CLUSTER_SIZE:
-            continue
-        tt = cluster["task_type"]
-        ph = cluster["prompt_hash"]
-        durations = [c["duration_ms"] for c in cluster.get("samples", [])] or [0]
-        p50 = int(statistics.median(durations))
-        p95 = int(sorted(durations)[max(0, int(len(durations) * 0.95) - 1)])
-        body = llm_summarize(cluster["template_prompt"], [t for t, _ in cluster["tools"]])
-        confidence = min(0.99, round(cluster["count"] / (cluster["count"] + 5), 2))
-        path = DISTILLED_DIR / f"{slugify(tt)}-{ph}.md"
-        path.write_text(
-            "\n".join(
-                [
-                    "---",
-                    f"task_type: {tt}",
-                    f"frequency: {cluster['count']}",
-                    f"avg_duration_ms: {p50}",
-                    f"last_seen: {iso(now())}",
-                    f"confidence: {confidence}",
-                    "---",
-                    "",
-                    f"## {tt}",
-                    "",
-                    body,
-                    "",
-                    f"- p50 duration: {p50}ms",
-                    f"- p95 duration: {p95}ms",
-                    f"- canonical tools: {', '.join(t for t, _ in cluster['tools']) or 'none'}",
-                    "",
-                ]
-            )
-        )
-        written += 1
-    print(f"distilled {written} entries into {DISTILLED_DIR}")
-    return 0
-
-
-# --------------------------------------------------------------------------- #
-# stats
-# --------------------------------------------------------------------------- #
-def frontmatter(path: Path) -> Dict[str, str
+def print_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> None:
+    """Render a fixed-width table; truncates cells to the widest header."""
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], min(len(cell), 40))
+    line = "  ".join(h.ljust(widths[i]) for i, h in enumerate(headers))
+    print(line)
+    print("  ".join("-" * w for w in widths))
+   

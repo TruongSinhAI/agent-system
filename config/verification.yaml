@@ -1,22 +1,73 @@
 success_criteria:
-  # Replaces the previous binary `success: bool` flag with graded verification.
+  # Replaces the previous binary `success: bool` flag with a three-state outcome.
   # Every task is evaluated against the checks for its category; the result is a
   # grade plus counters that feed the persisted task log.
 
-  version: 2
+  version: 3
   replaces:
     - success            # boolean, removed
     - success_flag       # boolean, removed
+    - grades             # five-state v2 grading (pass/pass_after_fix/partial/fail/abort), removed
 
   # --------------------------------------------------------------------------
-  # 1. Graded outcome (not binary)
+  # 1. Graded outcome (three-state, not binary)
   # --------------------------------------------------------------------------
   grades:
-    pass:            "all category checks satisfied on attempt 1"
-    pass_after_fix:  "all category checks satisfied only after >=1 retry"
-    partial:         "required checks satisfied, advisory checks failed"
-    fail:            "one or more required checks failed after all retries"
-    abort:           "unrecoverable error; task abandoned before evaluation"
+    pass:
+      description: "All required category checks satisfied and no soft-fail heuristic tripped."
+    soft_fail:
+      description: "Task completed, but at least one heuristic tripped — retried, exceeded p95 duration, produced empty output, or required >N tool calls."
+    fail:
+      description: "One or more required checks failed after all retries, or the task was abandoned before evaluation."
+
+  # v2 mappings (kept for log migration only):
+  #   pass_after_fix -> soft_fail   (retry_count > 0)
+  #   partial        -> soft_fail   (advisory-only check failure)
+  #   abort          -> fail
+
+  # --------------------------------------------------------------------------
+  # 1b. Soft-fail heuristics (any single trip => SOFT_FAIL)
+  # --------------------------------------------------------------------------
+  soft_fail_rules:
+    retried:
+      rule: "retry_count > 0"
+      grade: soft_fail
+      reason: "task needed at least one retry to converge"
+
+    duration_over_p95:
+      rule: "duration > p95(task_type)"
+      grade: soft_fail
+      reason: "wall-clock duration exceeded the p95 baseline for this task_type"
+
+    empty_output:
+      rule: "output_bytes == 0"
+      grade: soft_fail
+      reason: "task finished but produced zero bytes of output"
+
+    tool_call_budget:
+      rule: "tool_calls > N"
+      grade: soft_fail
+      reason: "task exceeded the tool-call budget N for its category"
+      params:
+        N: 40            # per-category override allowed under categories.*.soft_fail
+
+  # --------------------------------------------------------------------------
+  # 1c. Ledger emission
+  # --------------------------------------------------------------------------
+  ledger:
+    emit_soft_fail_as: failure
+    note: >
+      SOFT_FAIL records are written to the same ledger as FAIL records (same
+      table, same append path, `grade: soft_fail`) so that they feed
+      distillation alongside failures. No separate soft-fail store is used.
+    fields:
+      - grade
+      - retry_count
+      - duration
+      - p95_duration
+      - output_bytes
+      - tool_calls
+      - soft_fail_reasons        # list of tripped rule names
 
   # --------------------------------------------------------------------------
   # 2. Shared checks (applied to every category unless overridden)
@@ -34,6 +85,7 @@ success_criteria:
       description: "Primary output artifact exists and is non-empty."
       predicate: "len(strip(output)) > 0"
       on_fail: reject_and_retry
+      soft_fail_on: "output_bytes == 0"
 
     required_fields_present:
       type: predicate
@@ -57,7 +109,9 @@ success_criteria:
     schema_validity_note: >
       Checks are evaluated in the order listed above; the first required failure
       short-circuits evaluation for that attempt, but all failures are still
-      recorded in the attempt record for diagnostics.
+      recorded in the attempt record for diagnostics. A required failure that is
+      recovered by a later retry yields grade soft_fail (retry_count > 0), not
+      pass.
 
   # --------------------------------------------------------------------------
   # 3. Per-task-category checks
