@@ -1,150 +1,158 @@
-```markdown
 # CuratorAgent
 
 Nightly maintenance agent for the knowledge base (KB). Runs after the daily task
-cycle, tidies the corpus, promotes or demotes entries based on real usage, and
-reports on what the system learned — and what it failed to learn.
+cycle, clusters recent knowledge records, distorts recurring ones into reusable
+rules, retires entries that nobody uses, and reports on what the system learned
+— and where it contradicted itself.
 
 ## Schedule
 
 Registered as a nightly job via cron:
 
 ```bash
-agent schedule add --job curator --cron '0 2 * * *'
+agent schedule add --job kb-curate --cron '0 2 * * *'
 ```
 
-- **Job name:** `curator`
+- **Job name:** `kb-curate`
 - **Cron:** `0 2 * * *` (02:00 local, daily)
 - **Idempotency:** the job takes a `kb` write lock for its run; a second
   invocation while a run holds the lock exits `0` and logs `skipped: lock held`.
 - **Timeout:** 30 minutes hard kill; partial runs are resumable via
-  `agent run curator --resume`.
+  `agent run kb-curate --resume`.
 
 ## Nightly pass
 
 Each run executes five stages in order. Every stage is logged and counted so the
-digest can report them.
+summary report can report them.
 
-### 1. Cluster by signature similarity
+### 1. Cluster the last 24h by `task_type`
 
-Entries are fingerprinted into a **signature**: the normalized tuple of
-`(task_intent, domain, key_entities, resolution_shape)`. Entries with an
-identical signature are trivially duplicates; the rest are clustered by
-similarity over that fingerprint.
-
-```bash
-kb cluster --dry-run          # preview clusters, write nothing
-kb cluster                    # materialize clusters into the index
-```
-
-- Similarity threshold: cosine ≥ `0.85` on the signature vector.
-- Clusters are stored as `cluster_id` on each member entry; re-clustering is a
-  full recompute, so stale cluster links never survive a run.
-- Entries below threshold remain singletons and are left untouched.
-
-### 2. Merge duplicates
-
-Each cluster with more than one member collapses to a **canonical entry**.
-
-- **Canonical selection:** highest `hit_count`; ties broken by most recent
-  `verified_at`, then by shortest `entry_id` for determinism.
-- **`hit_count` is summed** across all merged members and written to the
-  canonical entry.
-- Aliases, tags, and provenance links from every member are unioned onto the
-  canonical entry.
-- Conflicting fields are resolved by keeping the newest value; the prior values
-  are preserved in the entry's `revision_history`.
-- Merged members are replaced by tombstones pointing at the canonical `entry_id`
-  so existing references resolve instead of 404ing.
+Knowledge records written since the previous run are grouped by their
+`task_type` field. No similarity model is involved — the grouping key is the
+record's own declared task type.
 
 ```bash
-kb merge --cluster <cluster_id>          # merge one cluster
-kb merge --all --dry-run                 # preview every merge
+kb curate cluster --window 24h --dry-run   # preview clusters, write nothing
+kb curate cluster --window 24h             # materialize clusters
 ```
 
-### 3. Promote to `confidence: high`
+- Window is `[now - 24h, now)` on `created_at`; records older than the window
+  are ignored for promotion but still considered for demotion.
+- Clusters are recorded as `cluster_id` on each member record; the clustering
+  step is a full recompute, so stale cluster links never survive a run.
+- `task_type: unclassified` records form no cluster and are skipped.
 
-An entry is promoted when **both** conditions hold:
+### 2. Promote clusters into `knowledge/patterns.md`
 
-- retrieved **≥ 3 times** (`hit_count >= 3`), and
-- its outcomes are **verified** (`verified_outcome` present and not
-  `disputed`, `failed`, or `unknown`).
-
-Promotion sets `confidence: high` and records `promoted_at`. Entries already at
-`confidence: high` are skipped. Promotion never overwrites an explicit
-`confidence: pinned`.
+A cluster is promoted when it has **at least 5 supporting entries**. Promotion
+appends one distilled rule to `knowledge/patterns.md`.
 
 ```bash
-kb promote --dry-run
-kb promote
+kb curate promote --min-entries 5 --dry-run
+kb curate promote --min-entries 5
 ```
 
-### 4. Demote to `stale`
+- **Rule shape:** a one-line statement of the pattern, a bullet list of the
+  concrete steps observed across the cluster, and a provenance footer listing
+  the contributing `entry_id`s and the `task_type` they came from.
+- **Rule identity:** rules are keyed by `pattern:<task_type>:<slug>`. Re-running
+  the curator updates an existing rule in place rather than appending a second
+  copy; the update notes `supersedes` and keeps the prior wording under a
+  `## Revision history` heading.
+- Supporting entries are tagged `promoted_into: <rule_id>` and their
+  `confidence` is raised to `high`.
+- Clusters with fewer than 5 entries are left untouched and counted as
+  `sub_threshold` in the report.
 
-An entry unused for **30 days** is demoted to `state: stale`.
+### 3. Demote or archive stale entries
 
-- "Unused" means no retrieval since `last_retrieved_at` (falls back to
+Any knowledge record not retrieved for **30 days** is a demotion candidate.
+
+```bash
+kb curate demote --older-than 30d --dry-run
+kb curate demote --older-than 30d --archive-after 90d
+```
+
+- "Not retrieved" means no retrieval since `last_retrieved_at` (falls back to
   `created_at` if never retrieved).
-- Entries with `confidence: pinned` or an open research task referencing them
-  are excluded from demotion.
-- `stale` entries are still retrievable; they are simply ranked below fresh
-  entries and flagged in retrieval output.
+- **Demotion:** records idle for 30 days move to `state: stale`. Stale records
+  remain retrievable; they are ranked below fresh records and flagged in
+  retrieval output.
+- **Archive:** records idle for 90 days (configurable) move from `stale` to
+  `state: archived` and are excluded from default retrieval and from clustering.
+- Excluded from both steps: records with `confidence: pinned`, records promoted
+  into a rule in stage 2, and records referenced by an open research task.
+
+### 4. Flag contradictions into `knowledge/conflicts.md`
+
+Every newly promoted rule is checked against the existing rule set and against
+non-archived knowledge records for contradictions.
 
 ```bash
-kb demote --dry-run
-kb demote --older-than 30d
+kb curate conflicts --dry-run
+kb curate conflicts
 ```
 
-### 5. Emit the daily digest
+- **Detected as contradictory when:** the rule's conditions overlap with an
+  existing rule or record's conditions, and their recommended actions differ
+  (opposing directives, mutually exclusive thresholds, or a superseded step
+  still marked `confidence: high`).
+- Each finding is **appended** to `knowledge/conflicts.md` as a dated block:
+
+  ```markdown
+  ## 2026-03-14 — pattern:refactor:extract-validator
+  - Conflicts with: kb/entry/8f31c2 (confidence: high)
+  - Disagreement: rule says drop the adapter layer; entry says retain for v1 API
+  - Evidence: 7 entries vs. 41 retrievals on the entry
+  - Status: awaiting human review
+  - Resolution: _unresolved_
+  ```
+
+- Appends only — the curator never edits or deletes an existing conflict entry,
+  and never resolves one. Resolution is a human act: set `Status:` and
+  `Resolution:` by hand.
+- A conflict finding does **not** block promotion; the rule is still written to
+  `knowledge/patterns.md` and marked `review: pending` until the conflict is
+  resolved by hand.
+
+### 5. Emit the summary report
 
 ```bash
-kb digest --date today
+kb curate report --date today
 ```
 
-The digest covers the completed nightly run and contains four sections:
+The report is written to `reports/kb_curation_YYYY-MM-DD.md` and covers the
+completed run:
 
 | Section | Contents |
 | --- | --- |
-| **New entries** | Entries added in the last 24h, with author, source task, and initial confidence |
-| **Top performers** | Entries ranked by `hit_count` and verified-outcome rate |
-| **Stale count** | Number of entries now `stale`, plus how many were demoted this run |
-| **Gaps** | Tasks that ran with no matching knowledge entry |
+| **Window** | Time range covered, records in scope, records skipped |
+| **Clusters** | Clusters formed, size distribution, sub-threshold count |
+| **Promotions** | Rules added or updated in `knowledge/patterns.md`, with contributing entries |
+| **Retirements** | Records demoted to `stale`, records archived, and exclusion reasons |
+| **Conflicts** | Contradictions appended to `knowledge/conflicts.md`, with links to the rule and the conflicting record |
+| **Unresolved** | Count of `awaiting human review` conflict blocks carried forward |
 
-Digest output is written to `kb/digests/<date>.md` and appended to the digest
-log. `kb digest --date <YYYY-MM-DD>` re-renders any past digest from stored run
-metrics.
-
-### 6. Queue gaps as research tasks
-
-Every gap detected in stage 5 is auto-queued as a research task:
-
-```bash
-kb gap --queue --date today
-```
-
-- One task per distinct gap signature; repeat occurrences increment the task's
-  `seen_count` rather than creating duplicates.
-- Task title: `Research gap: <task_intent>`; body links the originating task
-  runs and the KB query that returned nothing.
-- Queued tasks are picked up by the normal research scheduler. A gap whose
-  research resolves produces a new KB entry, which closes the loop on the next
-  nightly pass.
+`kb curate report --date <YYYY-MM-DD>` re-renders any past report from stored
+run metrics.
 
 ## Manual invocation
 
 ```bash
-agent run curator                 # full nightly pass, right now
-agent run curator --stage cluster # single stage
-agent run curator --dry-run       # report intended changes, write nothing
+agent run kb-curate                    # full nightly pass, right now
+agent run kb-curate --stage promote    # single stage
+agent run kb-curate --dry-run          # report intended changes, write nothing
 ```
 
 ## Configuration
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `curator.similarity_threshold` | `0.85` | Signature cosine threshold for clustering |
-| `curator.promote_min_hits` | `3` | Retrievals required before promotion |
-| `curator.stale_after` | `30d` | Inactivity before demotion to `stale` |
-| `curator.digest_time` | `02:30` | Digest emission, after clustering/merge |
-| `curator.queue_gaps` | `true` | Auto-queue gaps as research tasks |
-```
+| `curate.window` | `24h` | Lookback window for clustering |
+| `curate.cluster_by` | `task_type` | Grouping key for clustering |
+| `curate.promote_min_entries` | `5` | Supporting entries required to promote a cluster |
+| `curate.patterns_path` | `knowledge/patterns.md` | Destination for distilled rules |
+| `curate.stale_after` | `30d` | Inactivity before demotion to `stale` |
+| `curate.archive_after` | `90d` | Inactivity before archive |
+| `curate.conflicts_path` | `knowledge/conflicts.md` | Append target for contradiction findings |
+| `curate.report_path` | `reports/kb_curation_YYYY-MM-DD.md` | Summary report destination |

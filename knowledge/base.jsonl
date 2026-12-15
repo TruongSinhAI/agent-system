@@ -1,104 +1,41 @@
-```markdown
 # Knowledge Base
 
 Append-only JSONL store of reusable task insights. One record per line.
 
+The store starts empty. The pipeline below is what populates it: a post-task
+hook that auto-extracts one record per completed task, plus a one-time backfill
+that seeds the first batch from existing traces.
+
 - File: `kb/insights.jsonl`
 - Cap: 500 entries
 - Eviction: LRU-by-`hits * recency`
-- Provenance: `auto` (post-task hook) | `human` (manual curation)
+- Provenance: `auto` (post-task hook, backfill) | `human` (manual curation)
 
 ## Record schema
 
 ```json
 {
-  "id": "0f9c1b2e-7a44-4c1f-9d2b-8e5a6c3d1f70",
-  "ts": "2025-01-14T09:32:07Z",
   "task_id": "trace-20250114-093207",
   "task_type": "refactor",
-  "trigger": "what the request looked like",
-  "action": "what worked",
-  "result_metric": 0.87,
-  "confidence": 0.72,
-  "hits": 1,
-  "source": "auto"
+  "inputs_hash": "sha256:9f2c4d1e5b8a03c7",
+  "approach": "rewrote the retry loop as a bounded backoff wrapper",
+  "tools_used": ["read", "edit", "bash"],
+  "duration_ms": 48210,
+  "outcome": "success",
+  "reusable_insight": "wrap the whole call site, not each retry branch"
 }
 ```
 
 | Field | Type | Constraint |
 |---|---|---|
-| `id` | string | UUIDv4, stable across merges |
-| `ts` | string | ISO8601, UTC, second precision |
-| `task_id` | string | trace identifier |
-| `task_type` | string | closed taxonomy (see Open questions) |
-| `trigger` | string | free text, normalized before embedding |
-| `action` | string | free text, normalized before embedding |
-| `result_metric` | float | task-specific; unit recorded in `task_type` registry |
-| `confidence` | float | `[0.0, 1.0]` |
-| `hits` | int | `>= 1`; incremented on dedup merge |
-| `source` | enum | `auto` \| `human` |
+| `task_id` | string | trace identifier; unique per task |
+| `task_type` | string | closed taxonomy (see Open questions); first half of the dedup key |
+| `inputs_hash` | string | `sha256:<hex>` over the normalized task inputs |
+| `approach` | string | free text, normalized before matching; second half of the dedup key |
+| `tools_used` | string[] | tool names, sorted, de-duplicated |
+| `duration_ms` | int | `> 0`; running mean weighted by `hits` on merge |
+| `outcome` | enum | `success` \| `partial` \| `failure` |
+| `reusable_insight` | string | free text; empty string when nothing reusable was found |
 
-## Post-task hook
-
-Runs after every task completion. Never blocks or fails the parent task.
-
-1. Collect the trigger text, the action taken, and the result metric.
-2. Emit one record. Multiple records per task are allowed only when the task
-   produced genuinely separable insights.
-3. Write to a staging buffer (`kb/staging.jsonl`), then pass through the
-   dedup + eviction pass. Buffering keeps a partial write from corrupting the
-   main file.
-4. On any error, log and drop the record. The hook is best-effort by design.
-
-## Back-fill
-
-Source: last 7 days of task traces (270 traces).
-
-1. Normalize each trace's trigger + action into a single text field.
-2. Embed, then cluster by cosine similarity, merging when `> 0.92`.
-3. Expected yield: 20–40 distinct patterns. Treat this as a validation band:
-   - far above 40 → threshold too low, patterns are fragmenting
-   - far below 20 → threshold too high, distinct patterns are collapsing
-4. One representative record per cluster, taken from the most recent trace in
-   the cluster. `hits` for a merged cluster = number of member traces.
-5. Back-filled records are marked `source: "auto"`.
-
-## Dedup and merge
-
-On a new record whose embedding is `> 0.92` similar to an existing one:
-
-- Keep the existing `id` and the earliest `ts`.
-- `hits += 1`
-- `confidence = (c_old * hits_old + c_new) / (hits_old + 1)`, clipped to `[0, 1]`
-- Update `trigger` / `action` only if the new text is strictly more specific.
-- `result_metric` is a running mean, weighted by `hits`.
-
-## Eviction
-
-`recency = exp(-age_days / half_life)`
-
-`score = hits * recency`
-
-When the store exceeds 500 entries, evict ascending by `score` until it is
-back at 500. Evicted records are appended to `kb/evicted.jsonl` rather than
-discarded, so the policy is reversible.
-
-`human`-sourced records are exempt from eviction; they are marked
-`pinned: true` and skipped by the eviction pass.
-
-## Open questions
-
-These are assumptions, not decisions. Confirm before wiring the hook to
-production.
-
-- Embedding model and dimension for the 0.92 threshold. The threshold is
-  model-specific and will need re-tuning if the model changes.
-- `half_life` for recency. Not specified in the instruction; a 30-day half-life
-  is a reasonable default but should be validated against actual hit decay.
-- `task_type` taxonomy. Needs a closed list, or dedup will treat near-identical
-  patterns with differing type strings as distinct.
-- `result_metric` is unitless in the schema. If metrics are not comparable
-  across `task_type`, ranking by `hits * recency` mixes incomparable scales.
-- The 270-trace corpus is not present in this repository. The back-fill numbers
-  above are the stated expectation, not a measured result.
-```
+The store adds bookkeeping fields alongside the payload: `ts` (ISO8601, UTC,
+second precision, earliest seen
