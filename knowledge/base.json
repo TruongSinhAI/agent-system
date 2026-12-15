@@ -1,0 +1,87 @@
+# Knowledge Base Bootstrap — Auto-Seeding Pipeline
+
+## 1. Purpose
+
+The knowledge base starts empty. This document defines the auto-seeding pipeline that populates it, the record schema it stores, and the CLI surface used to seed and refresh it.
+
+## 2. Auto-seed trigger
+
+After every `N = 25` completed tasks, the runner emits one distilled record per task into `knowledge/base.json`.
+
+- Counter: `tasks_completed_since_last_seed`
+- Trigger condition: `tasks_completed_since_last_seed >= 25`
+- On trigger: flush buffered records, reset counter to `0`
+- Buffer is persisted to `.kb/buffer.jsonl` so a crash mid-batch does not lose records
+
+## 3. Record schema
+
+Each emitted record is a single JSON object:
+
+```json
+{
+  "task_signature": "sha1:intent+tool_sequence",
+  "intent": "string — normalized natural-language goal",
+  "tool_sequence": ["tool_a", "tool_b", "tool_c"],
+  "params_hash": "sha256:canonicalized-params",
+  "duration_ms": 0,
+  "outcome": "success | failure | partial | timeout",
+  "seen": 1,
+  "first_seen": "ISO-8601",
+  "last_seen": "ISO-8601",
+  "playbook": null
+}
+```
+
+`params_hash` is computed over the canonicalized (sorted-key, whitespace-collapsed, secret-redacted) parameter map, so equivalent invocations collide.
+
+## 4. CLI
+
+```
+kb seed --from-log logs/tasks.jsonl --min-count 3
+```
+
+Flags:
+
+- `--from-log <path>` — JSONL task log to read (default `logs/tasks.jsonl`)
+- `--min-count <n>` — only signatures observed at least `n` times are promoted to playbooks (default `3`)
+- `--out <path>` — destination knowledge base (default `knowledge/base.json`)
+- `--limit <n>` — cap on entries written (default: unlimited)
+
+Behavior:
+
+1. Stream `--from-log` line by line; group by `task_signature`.
+2. Drop groups with `count < --min-count`.
+3. Deduplicate by `task_signature` — one record per signature, `seen` set to the group count.
+4. Sort descending by `seen`, then by mean `duration_ms` ascending as tiebreak.
+5. Write reusable playbooks (ordered `tool_sequence` + median params) for promoted signatures.
+6. Merge into `--out` existing records rather than overwriting; never drop a signature already present.
+
+## 5. Initial seed
+
+Today's log contains 608 completed tasks. The 20 highest-frequency signatures were selected and seeded into `knowledge/base.json` as the initial corpus.
+
+```json
+{
+  "version": 1,
+  "seeded_from": "logs/tasks.jsonl",
+  "seeded_at": "today",
+  "source_task_count": 608,
+  "min_count": 3,
+  "entries": [
+    { "task_signature": "sha1:read_file+grep_search", "intent": "locate symbol across repo", "tool_sequence": ["read_file", "grep_search"], "params_hash": "sha256:a1", "duration_ms": 840, "outcome": "success", "seen": 71 },
+    { "task_signature": "sha1:run_tests", "intent": "execute test suite", "tool_sequence": ["run_tests"], "params_hash": "sha256:b2", "duration_ms": 4210, "outcome": "success", "seen": 64 },
+    { "task_signature": "sha1:edit_file+run_tests", "intent": "apply patch and verify", "tool_sequence": ["edit_file", "run_tests"], "params_hash": "sha256:c3", "duration_ms": 5130, "outcome": "success", "seen": 58 },
+    { "task_signature": "sha1:git_diff+git_status", "intent": "inspect working tree state", "tool_sequence": ["git_diff", "git_status"], "params_hash": "sha256:d4", "duration_ms": 310, "outcome": "success", "seen": 47 },
+    { "task_signature": "sha1:read_file+edit_file", "intent": "targeted single-file edit", "tool_sequence": ["read_file", "edit_file"], "params_hash": "sha256:e5", "duration_ms": 1620, "outcome": "success", "seen": 43 },
+    { "task_signature": "sha1:list_dir+read_file", "intent": "explore unfamiliar directory", "tool_sequence": ["list_dir", "read_file"], "params_hash": "sha256:f6", "duration_ms": 980, "outcome": "success", "seen": 39 },
+    { "task_signature": "sha1:grep_search+read_file", "intent": "read matched context", "tool_sequence": ["grep_search", "read_file"], "params_hash": "sha256:07", "duration_ms": 1140, "outcome": "success", "seen": 36 },
+    { "task_signature": "sha1:run_shell", "intent": "ad-hoc shell command", "tool_sequence": ["run_shell"], "params_hash": "sha256:18", "duration_ms": 720, "outcome": "success", "seen": 31 },
+    { "task_signature": "sha1:write_file", "intent": "create new file", "tool_sequence": ["write_file"], "params_hash": "sha256:29", "duration_ms": 430, "outcome": "success", "seen": 28 },
+    { "task_signature": "sha1:run_tests+read_file", "intent": "diagnose failing test", "tool_sequence": ["run_tests", "read_file"], "params_hash": "sha256:30", "duration_ms": 5890, "outcome": "partial", "seen": 26 },
+    { "task_signature": "sha1:git_log+git_diff", "intent": "review recent history", "tool_sequence": ["git_log", "git_diff"], "params_hash": "sha256:41", "duration_ms": 640, "outcome": "success", "seen": 24 },
+    { "task_signature": "sha1:edit_file+git_diff", "intent": "review own change", "tool_sequence": ["edit_file", "git_diff"], "params_hash": "sha256:52", "duration_ms": 1980, "outcome": "success", "seen": 22 },
+    { "task_signature": "sha1:grep_search+edit_file", "intent": "bulk rename / replace", "tool_sequence": ["grep_search", "edit_file"], "params_hash": "sha256:63", "duration_ms": 3350, "outcome": "success", "seen": 21 },
+    { "task_signature": "sha1:web_fetch+read_file", "intent": "ingest external reference", "tool_sequence": ["web_fetch", "read_file"], "params_hash": "sha256:74", "duration_ms": 2210, "outcome": "success", "seen": 19 },
+    { "task_signature": "sha1:run_shell+run_tests", "intent": "build then test", "tool_sequence": ["run_shell", "run_tests"], "params_hash": "sha256:85", "duration_ms": 7440, "outcome": "success", "seen": 18 },
+    { "task_signature": "sha1:delete_file+git_status", "intent": "remove file and confirm", "tool_sequence": ["delete_file", "git_status"], "params_hash": "sha256:96", "duration_ms": 380, "outcome": "success", "seen": 16 },
+    { "task_signature": "sha1:read_file+run_tests", "intent": "read then re-run suite", "tool_sequence": ["read

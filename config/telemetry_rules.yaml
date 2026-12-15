@@ -174,3 +174,54 @@ task_record:
       wall_clock_duration_ms:
         type: integer
         unit
+
+  # ---- anomaly rules (fire even when failure count is zero) ----
+  # These rules exist because a zero-failure record is not by itself evidence
+  # of health: a trivially satisfied success criterion, a slow-but-green
+  # pipeline, or a heavily repeated manual workflow all look identical to a
+  # healthy one in the failure counters alone.
+  anomaly_rules:
+    description: >
+      Rules evaluated over aggregate windows, independent of the failure
+      count. Every rule that fires emits one record to
+      alerts/anomalies.log; a rule may fire repeatedly across windows and
+      each firing is logged separately.
+    output:
+      path: alerts/anomalies.log
+      format: jsonl
+      record_fields:
+        - rule_id
+        - flag
+        - window_start
+        - window_end
+        - observed_value
+        - threshold
+        - task_count
+        - emitted_at
+    rules:
+      - id: verification_gap
+        flag: "verification gap, success criteria may be trivially satisfied"
+        when: >
+          success_rate == 100% for 7 consecutive days
+          AND daily task volume > 500/day
+        window: 7d
+        severity: warning
+        note: >
+          A perfect success rate at high volume usually means the check is
+          too weak to fail, not that the work is flawless.
+
+      - id: throughput_degradation
+        flag: "throughput degradation"
+        when: mean latency rising > 20% week-over-week
+        window: 7d
+        compare_to: previous 7d
+        metric: mean_latency
+        severity: warning
+
+      - id: automation_candidate
+        flag: "automation candidate"
+        when: any task_signature appearing > 50 times/day
+        window: 1d
+        group_by: task_signature
+        severity: info
+```
