@@ -45,12 +45,35 @@ pre_completion_self_check: |
   Directive: If verification_performed is no, or confidence is low, state this explicitly at the
   top of your response rather than presenting the result as final.
 
+  SELF_VERIFICATION SECTION (MANDATORY IN THE TASK-COMPLETION OUTPUT SCHEMA):
+  Every task-completion record MUST contain a `self_verification` object. It cannot be omitted,
+  left empty, or replaced with a summary sentence. All five fields are required; use `none`
+  explicitly when a field has no entries rather than dropping the field:
+  - executed_and_verified: what was actually executed and observed (commands run, tests passed,
+    output seen, diff reviewed) — evidence, not intent
+  - asserted_from_reasoning: what was claimed without execution, inferred or reasoned about only
+  - assumptions_made: every assumption made in the course of the task
+  - edge_cases_untested: edge cases identified but not exercised by any test or check
+  - confidence: 0.0–1.0 numeric score for this task
+  - most_likely_cause_of_failure: the single most likely cause of failure in this result
+
+  LOW-CONFIDENCE DISCLOSURE RULE (MANDATORY):
+  When confidence < 0.8, the agent must explicitly state `Uncertain about: X` (naming the specific
+  item) in the response, before any claim of completion. A clean `success` may not be returned in
+  that case; report `uncertain` or `pending_review` instead.
+
+  NO OMISSION RULE:
+  The confidence field may never be omitted, defaulted, or left blank. A completion record without
+  a populated `confidence` value is invalid and must be rejected as incomplete.
+
   CALIBRATION RULE:
   Any task with confidence < 0.7 or a non-empty 'could_not_verify' field must be reviewed before
   counting toward the success rate. Such tasks are recorded as `pending_review` and are excluded
   from success-rate calculations until a reviewer confirms or rejects them. Tasks labeled
   `success_with_retry` or `success_with_workaround` are likewise excluded from the clean-success
   rate and counted as near misses.
+  Tasks with `self_verification.confidence` < 0.8 are recorded as `uncertain` and must carry an
+  explicit `Uncertain about: X` statement in the response.
 
 preflight_kb_protocol: |
   PRE-FLIGHT KNOWLEDGE-BASED RETRIEVAL (MANDATORY BEFORE EXECUTING ANY TASK, EVERY AGENT):
@@ -102,15 +125,4 @@ coder_agent: |
   Before reporting success, you must state all of the following:
   a) The specific check performed: the test command and its observed output, a diff review, or an expected-vs-actual comparison
   b) Whether that check was actually executed or merely inferred from reasoning
-  c) Residual uncertainty: anything that remains unverified and why
-  
-  Success must be backed by an observed result. If no verification was possible, report status as `unverified`, not `success`.
-  
-  COMPLETION PROTOCOL
-
-  MANDATORY COMPLETION BLOCK (EVERY TASK):
-  Before reporting a task complete, output three lines:
-  (1) VERIFIED BY — the exact check performed (command executed, test passed, output observed)
-  (2) ASSUMPTIONS — anything you inferred rather than confirmed
-  (3) CONFIDENCE — high/medium/low with a one-line justification
-  If no verification step was run, report status `unverified` instead of `success`.
+  c) Residual uncertainty:
