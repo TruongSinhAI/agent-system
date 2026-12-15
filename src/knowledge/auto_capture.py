@@ -1,111 +1,104 @@
-Post-task reflection hook.
+Post-task knowledge-capture hook.
 
-Runs automatically after every completed task and distills a knowledge entry that
-records *what was tried and what worked* -- the normalized intent, the plan that
-was executed, the tool calls made, the artifacts produced, wall-clock time, token
-cost, and a one-line lesson -- so later tasks can start from a proven pattern
-instead of re-deriving one. No user action is required: the hook is attached to
-the task executor's completion path and fires on every finish.
+Runs automatically after every successful task completion and distills a knowledge entry that
+records *what was tried and what worked* -- the task type, the normalized tool sequence, the
+argument pattern, wall-clock latency, token cost, and a confidence score -- so later tasks can
+start from a proven recipe instead of re-deriving one. No user action is required: the hook is
+attached to the task executor's completion path and fires on every finish.
 
-Today that signal is being thrown away. Roughly 321 tasks run per day and the
-knowledge base holds 0 entries, so every run re-pays the cost of discovery.
-The pipeline below closes that gap.
+Today that signal is being thrown away. Roughly 321 tasks run per day and the knowledge base
+holds 0 entries, so every run re-pays the cost of discovery. The pipeline below closes that gap.
 
-Entry shape -- ``knowledge/entries/*.jsonl`` (one JSON object per line)::
+Extraction
+^^^^^^^^^^
+
+On completion the hook pulls five fields out of the finished task -- ``task_type``,
+``tool_sequence``, ``args_pattern``, ``duration``, ``token_cost`` -- and normalizes them into a
+single structured record. Normalization lower-cases tool names, strips volatile arguments
+(timestamps, ids, absolute paths), and sorts nothing: tool order is part of the signal.
+
+Entry shape -- ``kb/entries/*.jsonl`` (one JSON object per line)::
 
     {
-      "id":               "refl_01HZ8Y...",
-      "timestamp":        "2024-05-01T12:00:00Z",
-      "task_id":          "task_9f2c1e",
-      "task_type":        "sql.generate",
-      "intent_signature": [0.021, -0.114, ...],   // embedding of the normalized request
-      "plan_steps":       [ ... ],
-      "tool_calls":       [ ... ],
-      "artifacts":        [ ... ],
-      "duration_ms":      12500,
-      "tokens_used":      { "prompt": 4820, "completion": 610 },
-      "reusable_pattern": true,
-      "one_line_lesson":  "describe the schema before generating the join",
-      "used_count":       1,
-      "tier":             "raw"
+      "id":                "kb_01HZ8Y...",
+      "task_type":         "sql.generate",
+      "canonical_recipe":  {
+        "tool_sequence":  ["schema.describe", "sql.generate", "sql.validate"],
+        "args_pattern":   { "table": "<str>", "limit": "<int>" }
+      },
+      "tools_used":        ["schema.describe", "sql.generate", "sql.validate"],
+      "avg_latency_ms":    12500,
+      "avg_tokens":        5430,
+      "success_count":     1,
+      "last_used":         "2024-05-01T12:00:00Z",
+      "confidence":        0.42
     }
 
-``intent_signature`` is the normalized request embedded with the shared sentence
-encoder; it is the key used for dedupe. ``used_count`` starts at 1 on insert and
-is incremented on every merge. ``tier`` is ``raw`` until the compaction job
-promotes it to ``playbook``.
+``canonical_recipe`` is the replayable form of the run: the normalized tool sequence plus the
+argument shape inferred from it. ``tools_used`` is the deduplicated set derived from that
+sequence and is what retrieval surfaces at planning time. ``avg_latency_ms`` and ``avg_tokens``
+are running means, ``success_count`` starts at 1 on insert, and ``confidence`` is derived from
+``success_count`` and the observed failure ratio for the same ``task_type``.
 
 Trigger
 ^^^^^^^
 
-Capture hangs off a single call in the task executor's finalization hook::
+Capture hangs off a single call in the task lifecycle hook in ``src/core/executor.py``, exposed
+as a ``post_completion`` callback so no operator wiring is needed::
+
+    # src/core/executor.py
+    def register_post_completion(self, callback: Callable[[TaskResult], None]) -> None:
+        self._post_completion.append(callback)
 
     def _finalize(self, result: TaskResult) -> None:
         ...
-        reflection.capture(result)   # non-blocking, failure-isolated
+        for callback in self._post_completion:
+            callback(result)   # non-blocking, failure-isolated
         return result
 
-``capture`` never raises and never blocks the caller's return path::
+The executor registers the hook at startup, and only successful completions reach it::
 
     def capture(task_result: TaskResult) -> EntryId | None:
-        """Persist a reflection for a completed task. Returns the entry id.
+        """Persist a knowledge record for a completed task. Returns the entry id.
 
         Best-effort by contract: any internal error is swallowed and logged,
         and the caller still observes a successful task completion.
         """
         try:
-            entry = build_entry(task_result)
-            entry_id = store.dedupe_and_write(entry)
-            metrics.incr("reflection.captured")
+            if not task_result.succeeded:
+                return None
+            record = extract_record(task_result)
+            entry_id = store.upsert(record)
+            metrics.incr("kb.captured")
             return entry_id
         except Exception:
-            metrics.incr("reflection.capture_error")
-            log.warning("reflection capture failed", exc_info=True)
+            metrics.incr("kb.capture_error")
+            log.warning("knowledge capture failed", exc_info=True)
             return None
 
-Work is dispatched to a bounded background queue with a short timeout so a slow
-embedding call or a contended index cannot add latency to task completion.
+Work is dispatched to a bounded background queue with a short timeout so a slow normalization
+step or a contended index cannot add latency to task completion.
 
 Dedupe gate
 ^^^^^^^^^^^
 
-Before an entry is inserted it is compared against the existing index of
-``intent_signature`` vectors::
+Records are deduplicated by hashing the normalized tool sequence, so a repeated recipe bumps an
+existing row instead of creating a duplicate::
 
-    sim = cosine(new.intent_signature, existing.intent_signature)
-    if sim > 0.92:
-        store.merge(existing.id, new)   # increment used_count, refresh lesson
+    key = sha256(normalize(result.tool_sequence).encode()).hexdigest()
+    existing = index.get(key)
+    if existing is not None:
+        store.bump(existing.id, result)   # success_count += 1, refresh averages, last_used
         return existing.id
-    store.insert(new)
-    return new.id
+    store.insert(build_record(result, key))
+    return record.id
 
-A merge keeps the earliest ``id``, bumps ``used_count``, and replaces
-``one_line_lesson``/``plan_steps`` when the newer run is shorter or succeeded
-where the older one did not. Entries below the threshold are inserted as new
-``raw``-tier rows.
+A bump keeps the earliest ``id``, increments ``success_count``, recomputes
+``avg_latency_ms``/``avg_tokens`` as running means over the successful runs, moves ``last_used``
+forward, and replaces ``canonical_recipe.args_pattern`` when the newer run is more specific.
+Unseen hashes are inserted as new rows with ``success_count = 1``.
 
 Nightly compaction
 ^^^^^^^^^^^^^^^^^^
 
-A cron job (``knowledge/compact.py``, 03:00 local) walks the raw tier and
-promotes entries with ``used_count >= 3`` into the curated ``playbook`` tier::
-
-    for entry in store.scan(tier="raw"):
-        if entry.used_count >= 3 and entry.reusable_pattern:
-            store.promote(entry.id, tier="playbook")
-
-Promotion rewrites the entry into ``knowledge/playbook/*.jsonl`` with a stable
-slug derived from ``task_type`` and the intent centroid, drops superseded
-duplicates, and records the promotion in ``knowledge/compaction.log``. The
-playbook tier is what retrieval surfaces at planning time; the raw tier is
-considered scratch space and can be rebuilt from the JSONL.
-
-Failure isolation
-^^^^^^^^^^^^^^^^^
-
-The hook is wrapped end to end: an exception in embedding, dedupe, serialization,
-or disk I/O is caught at the ``capture`` boundary, counted in
-``reflection.capture_error``, and logged. A failing capture must never fail a
-task, so the executor treats ``None`` as an acceptable return and proceeds with
-its normal finalization. The queue is bounded and drops on overflow rather than
-backing up task completion.
+A cron job (``kb/compact.py``, 03:00 local) walks the entry tier and promotes entries
