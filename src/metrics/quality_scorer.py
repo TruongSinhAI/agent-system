@@ -71,45 +71,4 @@ def _cost_component(tokens: int, latency_ms: int, task_class: str) -> float:
 
 def _self_check_component(check_passed: bool | None) -> float:
     """Binary: the cheap self-check either ran and passed, or it did not."""
-    return 1.0 if check_passed else 0.0
-
-
-def _duplicate_component(resubmitted_within_5min: bool) -> float:
-    """1.0 when the user did not re-issue, 0.0 when they did within the window."""
-    return 0.0 if resubmitted_within_5min else 1.0
-
-
-class QualityScorer:
-    def __init__(self, medians: dict | None = None):
-        self._medians = medians or TASK_CLASS_MEDIAN
-
-    def scored(self, result: TaskResult, task: TaskSpec) -> tuple[float, dict]:
-        med = self._medians.get(task.task_class, self._medians["default"])
-        components = {
-            "retries_used": _retries_component(result.retries_used),
-            "cost_vs_task_class_median": _cost_component(
-                result.tokens_consumed, result.latency_ms, task.task_class),
-            "self_check_passed": _self_check_component(result.self_check_passed),
-            "near_duplicate_resubmit": _duplicate_component(
-                result.resubmitted_within(NEAR_DUPLICATE_MS)),
-        }
-        total_w = sum(WEIGHTS[k] for k in components)
-        score = sum(WEIGHTS[k] * v for k, v in components.items()) / total_w
-        return round(score, 4), {"components": components, "task_class": task.task_class}
-```
-
-`scored` is the only entry point; `score_task(result, task)` remains as a thin wrapper returning just
-the float for call sites that do not need the component breakdown.
-
-## 3. Persistence: `quality_score` on the task record
-
-The score is written once, at task completion, as a first-class field on the task record — there is no
-separate append-only log to reconcile.
-
-```jsonc
-{
-  "task_id": "t_
-
-## 4. Multi-dimensional scoring layer: `score_trace`
-
-`success` is no longer the whole story. On
+    return 1.0 if check_passed else

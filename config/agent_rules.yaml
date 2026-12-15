@@ -134,3 +134,26 @@ kb_writeback:
 
 - `kb_read_first` runs before planning: the top-3 knowledge entries by `task_type` similarity are injected into the system prompt as a `known procedure` block, capped at 3 entries and 400 tokens so the prompt cannot bloat; entries are dropped from the bottom of the similarity ranking first when the budget is exceeded.
 - `kb_writeback` runs after any task completes and appends a knowledge entry capturing the winning tool sequence and the cost profile whenever the `task_type` is absent from the index, or when it has occurred 5 or more times in the last 24 hours with no entry updated in the last 24 hours.
+
+## Stored-pattern execution and near-miss capture
+
+```
+stored_pattern_execution:
+  before_task:
+    match = knowledge.query(base=knowledge/base.yaml, by=task_signature)
+    if match exists and match.success_count >= 3:
+        execute match.tool_sequence verbatim
+        on mismatch or error:
+            fall back to free-form planning
+            record deviation on task trace
+
+post_task:
+  if quality_scorer(task) < 0.6:
+      append to knowledge/near_misses.yaml:
+          task_signature = hash(task.category, task.intent)
+          quality_score  = quality_scorer(task)
+          trace          = task.trace
+```
+
+- Before planning any task, `knowledge/base.yaml` is queried for a matching pattern; if a match exists with `success_count >= 3`, its stored `tool_sequence` is executed verbatim, and only a mismatch or an error during execution falls back to free-form planning (with the deviation recorded on the task trace).
+- After a task completes, any task scoring below `0.6` on `quality_scorer` is appended to `knowledge/near_misses.yaml` together with its trace, for later review.

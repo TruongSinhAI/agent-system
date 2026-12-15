@@ -7,6 +7,7 @@ Commands
   kb harvest [--dry-run] [-n N] [--min-successes K] [--since DAYS]
              [--quality-threshold F] [--quiet] [--install-cron]
   kb harvest [--window 7d] [--min-count 3] [--dry-run] [--promote <slug>]
+  kb harvest [--days 7] [--min-count 3] [--dry-run]
   kb harvest --since 7d --min-occurrences 3 --out knowledge/base.jsonl
              [--dry-run] [--apply]
   kb kb-harvest [--min-occurrences N] [--since 7d] [--dry-run] [--promote]
@@ -47,6 +48,21 @@ emits a draft playbook to `knowledge/playbooks/<slug>.md` containing:
 `kb harvest --dry-run` prints those clusters before writing anything.
 `kb harvest --promote <slug>` marks `knowledge/playbooks/<slug>.md` active so the
 planner injects it into future matching tasks.
+
+`kb harvest --days 7 --min-count 3` is the trace-log harvester. It reads the
+run-trace log, clusters successful traces by tool-sequence signature, keeps only
+clusters with >= `--min-count` occurrences (default 3), renders each surviving
+cluster as a knowledge-base YAML entry, and appends only those entries whose
+`pattern` hash is not already present in `knowledge/base.yaml`:
+
+    {pattern, tool_sequence, occurrences, first_seen, last_seen,
+     created_from: 'harvest'}
+
+After writing, it prints a diff summary -- new entries appended, existing
+entries whose occurrence counts were updated, and duplicates skipped because
+their `pattern` hash is already in `knowledge/base.yaml` -- and exits 0.
+`--dry-run` prints the same summary without touching `knowledge/base.yaml`.
+Wired into the nightly scheduler as `kb harvest --days 1`.
 
 `kb harvest --since 7d --min-occurrences 3 --out knowledge/base.jsonl` is the
 self-refilling harvester. It scans the task execution log for the requested
