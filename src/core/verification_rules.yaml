@@ -1,0 +1,102 @@
+```yaml
+success_verification:
+  # External validation of task success. A task is NOT considered successful
+  # merely because the agent reported success; it must clear the required
+  # verification tiers below. This exists so that a reported "100% success
+  # rate" is externally checkable rather than self-declared.
+
+  default_verifier: independent   # verification runs outside the agent's own process
+
+  tiers:
+    tier_1:
+      name: exit_code
+      description: >
+        Process returned exit code 0. Necessary but not sufficient on its
+        own; a clean exit says nothing about whether the intended output was
+        produced.
+      check:
+        type: process_exit_code
+        expected: 0
+      weight: 1
+
+    tier_2:
+      name: artifact_assert
+      description: >
+        Expected output files exist, are non-empty, and pass a
+        schema/format check appropriate to the task type.
+      check:
+        type: artifact_assert
+        exists: true
+        min_size_bytes: 1
+        schema_check: true
+        format_check: true
+      schema_registry: ./verification/schemas/   # e.g. json_schema, csv_header, yaml_parse, png_magic
+      weight: 2
+
+    tier_3:
+      name: semantic_check
+      description: >
+        Optional lightweight LLM judge scores the output against the task
+        intent on a 0-1 scale. Recorded as `quality_score`; does not gate the
+        pass/fail decision by default, but feeds the quality alerting below.
+      check:
+        type: llm_judge
+        model: judge/lightweight
+        scale: [0.0, 1.0]
+        rubric: ./verification/rubrics/task_intent.md
+        output_field: quality_score
+      optional: true
+      weight: 3
+
+  # Minimum default: a task only counts as successful if it clears BOTH
+  # exit_code and artifact_assert. semantic_check is advisory unless a task
+  # explicitly opts in.
+  require:
+    - exit_code
+    - artifact_assert
+
+  # Every task logs which tier it actually achieved (0-3), regardless of
+  # outcome, so coverage and quality can be audited over time.
+  logging:
+    log_per_task: true
+    fields:
+      - task_id
+      - verification_tier_achieved   # integer 0-3
+      - tiers_passed                 # list of tier names cleared
+      - quality_score                # float 0-1, null if semantic_check not run
+      - verified_by                  # verifier identity, never the agent itself
+      - timestamp
+
+  metrics:
+    verification_coverage:
+      definition: tasks_with_tier_gte_2 / total_tasks
+      description: >
+        Share of tasks validated by at least tier 2 (artifact_assert).
+        Tier-1-only or unverified tasks are excluded from the numerator.
+      window: rolling
+      target: 0.80
+
+    quality_score_mean:
+      definition: mean(quality_score) over tasks where semantic_check ran
+      window: rolling
+      target: 0.70
+
+  alerts:
+    - name: low_verification_coverage
+      condition: verification_coverage < 0.80
+      severity: warning
+      message: >
+        Verification coverage below 80%: more than one in five tasks is being
+        counted as successful without an artifact-level check.
+    - name: low_quality_score
+      condition: quality_score_mean < 0.70
+      severity: warning
+      message: >
+        Mean semantic quality_score below 0.70: outputs are passing structural
+        checks but drifting from task intent.
+    - name: self_declared_success_unverified
+      condition: agent_reported_success AND verification_tier_achieved < 2
+      severity: error
+      message: >
+        Task reported success without external artifact verification.
+```

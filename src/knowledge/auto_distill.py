@@ -6,58 +6,44 @@ The knowledge base (KB) shipped with 0 entries even though the system runs
 ~363 tasks/day: completed tasks and the knowledge they produced were
 discarded, so no learning loop existed.
 
-This module adds a post-task hook, :class:`PostTaskDistiller`, invoked on task
-completion, which distills three kinds of reusable knowledge:
+This module adds a post-task distillation pipeline, :func:`distill`, that runs
+after every completed task and writes a knowledge entry to the KB. It is
+triggered from the task-completion hook in ``src/core/task_runner.py``::
 
-1. ``procedure``          - the winning tool-call sequence
-2. ``parameter_pattern``  - parameter patterns that resolved ambiguity
-3. ``decision_rule``      - error-avoidance decisions
+    # src/core/task_runner.py  (task-completion hook)
+    from src.knowledge.distill import distill
 
-Each item is emitted as a KB entry::
+    async def _on_task_complete(self, record: TaskRecord) -> None:
+        ...
+        if record.status == "success":
+            await distill(record)
+
+Pipeline
+--------
+1. Normalize the request and embed it into ``intent_signature``.
+2. Capture the winning ``solution_trace``, ``tool_calls_used`` and
+   ``artifacts_produced``.
+3. Compare the candidate signature against existing entries by cosine
+   similarity.
+4. Similarity > ``SIMILARITY_THRESHOLD`` (0.92) -> the candidate is a
+   duplicate: increment ``hit_count`` and refresh ``last_used_at`` instead of
+   inserting a new row.
+5. Otherwise insert a fresh entry.
+
+Entry schema
+------------
+::
 
     {
-      "id":               "kb_<sha1>",
-      "kind":             "procedure" | "parameter_pattern" | "decision_rule",
-      "trigger_signature": "<sha256:task_type + normalized input>",
-      "content":          {...},
-      "source_task_id":   "task_...",
-      "confidence":       0.0..1.0,
-      "created_at":       "2024-01-01T00:00:00+00:00",
-      "use_count":        0
-    }
-
-Entries are deduplicated by ``trigger_signature``; a candidate whose content
-similarity to an existing entry with the same signature is >= 0.85 is treated
-as a duplicate and only increments ``use_count`` instead of creating a new
-entry.
-
-CLI
----
-    kb distill [--dry-run] [--tasks-file F] [--since ISO]
-    kb prune --unused-days 30 [--dry-run]
-"""
-
-from __future__ import annotations
-
-import argparse
-import hashlib
-import json
-import os
-import re
-import sys
-import time
-import uuid
-from collections import Counter
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
-
-# --------------------------------------------------------------------------- #
-# Configuration
-# --------------------------------------------------------------------------- #
-
-KB_SCHEMA_VERSION = 1
-KB_KINDS: Tuple[str, ...] = ("procedure", "parameter_pattern", "decision_rule")
-
-#: Similarity threshold above which two
+      "id":                 "kb_<sha1>",
+      "task_id":            "task_...",
+      "task_type":          "browser_research",
+      "intent_signature":   [0.12, -0.34, ...],   # embedding of normalized request
+      "solution_trace":     [{"step": 1, "action": "...", "tool": "..."}],
+      "tool_calls_used":    ["search", "click", "extract"],
+      "artifacts_produced": ["output/report.md"],
+      "duration_ms":        18234,
+      "tokens":             4096,
+      "created_at":         "2024-01-01T00:00:00+00:00",
+      "hit_count":          1,
+      "last_used_at":       "2024-01-01T00:0
