@@ -15,35 +15,22 @@ Retrieval is hybrid in three stages:
    as a recall booster and as a tie-breaker, so that entries which match the
    query lexically are never dropped before the fusion step).
 
+Entries are loaded from the JSONL corpus in ``knowledge/entries/*.jsonl`` and
+optionally mirrored into ``knowledge_base.db``; the JSONL files are the source
+of truth and are re-read when their mtime changes.  Tag filtering (explicit
+``tags``/``task_class`` arguments, or tags inferred from the query itself) is
+applied *before* scoring so that a narrow retrieval can be requested without
+paying for a full-corpus scan.
+
 The retriever also renders a ``RELEVANT PRIOR LESSONS`` block for the
 ``{{kb_context}}`` slot in ``prompts/agent_system.j2`` so that the lessons are
-injected into the agent prompt *before* execution, and it appends one JSON line
-per retrieval to ``data/metrics/retrieval.jsonl`` (hits **and** misses) so the
-relevance threshold and the fusion weights can be tuned from real traffic.
+injected into the agent prompt *before* execution.  The rendered block is
+wrapped in a clearly delimited ``<relevant_prior_experience>`` element and is
+hard-capped at ``DEFAULT_TOKEN_BUDGET`` (~800 tokens): entries are appended
+best-first until the budget is exhausted, the last entry that fits is trimmed
+mid-entry rather than overflowing, and every injected entry is truncated to
+``MAX_ENTRY_TOKENS`` so a single verbose lesson cannot starve the rest.
 
-It also provides:
-
-* ``record_outcome(entry_id, success, duration_ms, tokens)`` -- updates the
-  per-entry success statistics used to keep the knowledge base honest (and
-  therefore the historical term of the reranker meaningful).
-* ``TaskPlanner`` integration -- when the retriever returns ``k > 0`` results
-  the planner/agent prompt is augmented with the ``RELEVANT PRIOR LESSONS``
-  block and the id of the entry that informed the plan is written to the task
-  record as ``kb_entry_used``.
-"""
-
-from __future__ import annotations
-
-import hashlib
-import json
-import math
-import os
-import re
-import sqlite3
-import threading
-import time
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence
-
-try:  # numpy is
+Retrieval results are cached by the hash of the *normalized task class* (the
+query with punctuation, digits, variable identifiers and stop-words stripped,
+collapsed and hashed), so repeated plans of
