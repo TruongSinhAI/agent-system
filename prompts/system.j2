@@ -5,3 +5,9 @@ Prefer the shortest recorded tool sequence among retrieved entries unless the ta
 {% if kb_hits %}### Relevant prior knowledge (score >= 0.35)
 {% for e in kb_hits %}- [{{ e.task_type }}] {{ e.output_summary }}
 {% endfor %}{% else %}### Relevant prior knowledge: none found; proceed from first principles and emit a `kb_gap: true` flag in the result record.{% endif %}
+{% if knowledge_entries %}
+## Relevant prior solutions
+{% for e in knowledge_entries %}- [{{ e.key }}] {{ e.content }}
+{% endfor %}{% endif %}
+If you use a prior solution above, cite its key in the output as `ref:<key>`; if none apply, say so.
+Populate knowledge_entries by calling `knowledge.retrieve(task_type, query, k=5)` before rendering. Log the cited keys back into the trace so retrieval quality can be measured.

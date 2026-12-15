@@ -27,6 +27,28 @@ Typical use::
     cli/eval.py report --json out.json --format markdown
     cli/eval.py ci --emit-github-workflow
 
+Golden suite
+------------
+``golden_suite.py`` (embedded below as ``GOLDEN_CASES`` and optionally
+overridable from ``eval/golden_tasks.yaml``) holds 40-60 pinned
+``(input, expected_assertions)`` pairs sampled from real high-value tasks
+across every ``task_type``.  ``run_suite(suite, runner) -> Report`` executes
+each case through the supplied ``runner`` callable and checks the assertions:
+
+* ``exact``        — normalised string equality against the expected output
+* ``regex``        — the output must match the supplied pattern
+* ``json_schema``  — the output must parse as JSON and validate against the schema
+* ``contains_keys``— the output must parse as JSON and carry the named fields
+
+The CLI additionally supports::
+
+    python -m cli eval --suite golden --baseline eval/baselines/latest.json
+
+which diffs today's pass rate against the stored baseline and exits non-zero on
+regression.  Every run is stored as ``eval/baselines/<date>.json`` and the most
+recent result is mirrored to ``eval/baselines/latest.json``; ``ci`` emits a
+daily (03:30 UTC) workflow so the suite runs unattended.
+
 Exit codes
 ----------
 0  suite passed, no regression beyond threshold
@@ -55,4 +77,32 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional,
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+# --------------------------------------------------------------------------- #
+# Paths / defaults
+# --------------------------------------------------------------------------- #
+
+GOLDEN_SUITE_ID = "golden"
+GOLDEN_SUITE_PATH = Path("eval/golden_tasks.yaml")
+BASELINE_DIR = Path("eval/baselines")
+LATEST_BASELINE = BASELINE_DIR / "latest.json"
+LEGACY_BASELINE = Path("eval/baselines.json")
+DEFAULT_THRESHOLD = 0.20
+MIN_GOLDEN_CASES = 40
+MAX_GOLDEN_CASES = 60
+
+ASSERTION_KINDS = ("exact", "regex", "json_schema", "contains_keys")
+
+# --------------------------------------------------------------------------- #
+# Pinned golden suite — 48 (input, expected_assertions) pairs sampled from real
+# high-value tasks, at least three per task_type.
+# --------------------------------------------------------------------------- #
+
+GOLDEN_CASES: List[Dict[str, Any]] = [
+    # --- code_generation ---------------------------------------------------
+    {"id": "gen-001", "task_type": "code_generation",
+     "input": "Write a Python function `slugify(text)` that lowercases, strips accents and replaces runs of non-alphanumerics with a single hyphen.",
+     "expected_assertions": [
+         {"kind": "regex", "pattern": r"def\s+slugify\s*\(\s*text\s*\)\s*->\s*str\s*:"},
+         {"kind

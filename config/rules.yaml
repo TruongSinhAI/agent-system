@@ -212,3 +212,24 @@ success_definition:
   requires_all_of:
     - executor_returned_without_exception   # (1) no raised/propagated error
     - output_passed_task_class_validator    #
+
+# -----------------------------------------------------------------------------
+# SUCCESS CRITERIA (per task_type)
+# Makes the 100% figure auditable rather than assumed: a task counts as
+# successful only if it satisfies every criterion below for its task_type.
+# -----------------------------------------------------------------------------
+success_criteria:
+  require_output_nonempty: true
+  require_schema_valid: true
+  min_output_tokens: 20
+  max_retries: 2
+  verify_with: secondary_model_check
+  high_stakes_task_types:
+    - deployment
+    - code_edit
+    - data_query
+  high_stakes_overrides:
+    verify_with: secondary_model_check
+  note: >
+    `verify_with: secondary_model_check` applies to every task_type flagged
+    `high
