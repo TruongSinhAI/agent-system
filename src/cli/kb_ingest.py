@@ -9,6 +9,15 @@ kb ingest --since 7d [--dry-run] [--dedupe]
     schema, deduplicate by (prompt_hash, tool_chain) and append the result to
     knowledge/base.jsonl.
 
+kb ingest-traces --since 7d [--min-occurrences 3] [--dry-run]
+    Read the raw task execution trace log (traces/YYYY-MM-DD.jsonl), extract
+    per-task records (task_type, inputs hash, tool calls made, duration_ms,
+    retry_count, output_length), deduplicate by task_type + input signature and
+    write structured knowledge entries to knowledge_base/entries/*.json with
+    the schema {id, task_type, pattern, successful_approach, avg_duration_ms,
+    confidence, source_trace_ids, created_at}. Prints a summary of how many
+    new entries were created and how many duplicates were skipped.
+
 kb stats
     Print entry count, growth rate, top task types and average reuse count per
     entry.
@@ -26,7 +35,7 @@ import os
 import re
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -41,7 +50,12 @@ LOG_DIR = REPO_ROOT / "logs" / "tasks"
 KNOWLEDGE_DIR = REPO_ROOT / "knowledge"
 KNOWLEDGE_FILE = KNOWLEDGE_DIR / "base.jsonl"
 
+TRACE_DIR = REPO_ROOT / "traces"
+KNOWLEDGE_BASE_DIR = REPO_ROOT / "knowledge_base"
+KNOWLEDGE_ENTRIES_DIR = KNOWLEDGE_BASE_DIR / "entries"
+
 SCHEMA_VERSION = 1
+TRACE_SCHEMA_VERSION = 1
 
 # Relative-time suffixes accepted by --since.
 _DURATION_RE = re.compile(r"^(\d+)([smhdw])$")
@@ -52,6 +66,9 @@ _DURATION_UNITS = {
     "d": timedelta(days=1),
     "w": timedelta(weeks=1),
 }
+
+# traces/YYYY-MM-DD.jsonl
+_TRACE_FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.jsonl$")
 
 
 # --------------------------------------------------------------------------
@@ -84,6 +101,40 @@ class KnowledgeRecord:
         return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
 
 
+@dataclass
+class TraceTaskRecord:
+    """One per-task record extracted from a raw execution trace."""
+
+    trace_id: str
+    task_type: str
+    input_signature: str
+    tool_calls: List[str]
+    duration_ms: float
+    retry_count: int
+    output_length: int
+    success: bool
+    observed_at: str
+
+    def dedupe_key(self) -> Tuple[str, str]:
+        return (self.task_type, self.input_signature)
+
+
+@dataclass
+class KnowledgeEntry:
+    """Structured knowledge entry written to knowledge_base/entries/*.json."""
+
+    id: str
+    task_type: str
+    pattern: str
+    successful_approach: str
+    avg_duration_ms: float
+    confidence: float
+    source_trace_ids: List[str]
+    created_at: str
+    occurrences: int = 0
+    schema_version: int = TRACE_SCHEMA_VERSION
+
+
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
@@ -91,153 +142,3 @@ class KnowledgeRecord:
 
 def parse_since(value: str) -> datetime:
     """Parse a --since value: '7d', '36h', '2w', an ISO date, or 'all'."""
-    if value.strip().lower() in {"all", "never", "0"}:
-        return datetime(time.time() - 10 * 366 * 86400, tzinfo=timezone.utc)
-
-    m = _DURATION_RE.match(value.strip())
-    if m:
-        amount, unit = int(m.group(1)), m.group(2)
-        return datetime.now(timezone.utc) - amount * _DURATION_UNITS[unit]
-
-    try:
-        dt = datetime.fromisoformat(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            f"invalid --since value {value!r}: use 7d / 36h / 2w or an ISO date"
-        ) from exc
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt
-
-
-def prompt_hash(prompt: str) -> str:
-    return hashlib.sha256(prompt.strip().encode("utf-8")).hexdigest()[:16]
-
-
-def normalize_tool_chain(raw: Iterable[str]) -> List[str]:
-    """Lowercase, strip, drop empties and collapse consecutive duplicates."""
-    chain: List[str] = []
-    for item in raw:
-        name = str(item).strip().lower()
-        if not name or name == chain[-1]:
-            continue
-        chain.append(name)
-    return chain
-
-
-def iso(ts: float) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
-
-
-# --------------------------------------------------------------------------
-# Log scanning / normalization
-# --------------------------------------------------------------------------
-
-
-def iter_task_logs(log_dir: Path, since: datetime) -> Iterator[Path]:
-    if not log_dir.is_dir():
-        return
-    for path in sorted(log_dir.glob("*.jsonl")):
-        try:
-            mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
-        except OSError:
-            continue
-        if mtime >= since:
-            yield path
-
-
-def normalize_log_entry(entry: dict, source: Path) -> Optional[KnowledgeRecord]:
-    """Map one raw task-log entry onto the knowledge record schema."""
-    if not isinstance(entry, dict):
-        return None
-    if entry.get("event") not in (None, "task_complete", "complete", "done"):
-        return None
-
-    prompt = str(entry.get("prompt") or entry.get("request") or "").strip()
-    if not prompt:
-        return None
-
-    tools = entry.get("tool_chain") or entry.get("tools") or []
-    if isinstance(tools, str):
-        tools = [t for t in re.split(r"[,\s>]+", tools) if t]
-
-    ts = entry.get("timestamp") or entry.get("ts") or entry.get("finished_at")
-    if isinstance(ts, (int, float)):
-        created = float(ts)
-    else:
-        try:
-            created = datetime.fromisoformat(str(ts)).timestamp()
-        except (TypeError, ValueError):
-            created = time.time()
-
-    record = KnowledgeRecord(
-        record_id=f"kb-{prompt_hash(prompt)}-{abs(hash(tuple(tools))) % 10**8:08d}",
-        prompt_hash=prompt_hash(prompt),
-        tool_chain=normalize_tool_chain(tools),
-        task_type=str(entry.get("task_type") or entry.get("type") or "unknown"),
-        prompt=prompt,
-        created_at=iso(created),
-        ingested_at=iso(time.time()),
-        duration_s=float(entry.get("duration_s") or entry.get("duration") or 0.0),
-        success=bool(entry.get("success", True)),
-        source_log=str(source),
-        tags=[str(t) for t in (entry.get("tags") or [])],
-    )
-    return record
-
-
-def scan_logs(log_dir: Path, since: datetime) -> Iterator[KnowledgeRecord]:
-    for path in iter_task_logs(log_dir, since):
-        with path.open("r", encoding="utf-8") as fh:
-            for lineno, line in enumerate(fh, 1):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    print(f"warn: {path.name}:{lineno}: bad JSON, skipped", file=sys.stderr)
-                    continue
-                record = normalize_log_entry(entry, path)
-                if record is not None:
-                    yield record
-
-
-# --------------------------------------------------------------------------
-# Store: load / dedupe / append
-# --------------------------------------------------------------------------
-
-
-def load_store(path: Path = KNOWLEDGE_FILE) -> List[KnowledgeRecord]:
-    if not path.is_file():
-        return []
-    records: List[KnowledgeRecord] = []
-    with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            data.setdefault("schema_version", SCHEMA_VERSION)
-            data.setdefault("tags", [])
-            records.append(KnowledgeRecord(**data))
-    return records
-
-
-def dedupe(
-    existing: Sequence[KnowledgeRecord],
-    incoming: Iterable[KnowledgeRecord],
-) -> Tuple[List[KnowledgeRecord], int]:
-    """Merge incoming records into existing, keyed by prompt_hash + tool_chain."""
-    index = {rec.dedupe_key(): rec for rec in existing}
-    merged: List[KnowledgeRecord] = list(existing)
-    added = 0
-    for rec in incoming:
-        key = rec.dedupe_key()
-        if key in index:
-            current = index[key]
-            current.reuse_count += 1
-            if rec

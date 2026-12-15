@@ -133,19 +133,4 @@ task_record:
         tool-breadth baselines and for near-miss clustering.
     validation_result:
       type: enum
-      values: [pass, fail, skipped, empty_output, too_short]
-      required: true
-      description: >
-        Outcome of the post-condition check for this task. `pass` requires
-        verification.passed == true; `empty_output` and `too_short` are set by
-        the `require_output_nonempty` rule and force status == degraded even
-        when verification passed.
-
-    # ---- verification (replaces bare success boolean) ----
-    verification_required:
-      type: boolean
-      default: true
-      set_true_when:
-        - task touches the filesystem (create / modify / delete / move)
-        - task calls an API or any network endpoint
-        - task mutates external state (DB writes, queue publishes, infra changes,
+      values

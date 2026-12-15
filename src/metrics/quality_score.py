@@ -111,6 +111,32 @@ as ``p50`` / ``p95`` / ``mean`` / ``n``. The aggregates are exposed by the CLI:
 and by the dashboard widget ``WorstTaskTypes`` (:func:`worst_task_types_widget`),
 which renders the five lowest-scoring task types by p50 over the selected
 window.
+
+Composite per-task quality score (replaces the binary success flag)
+-------------------------------------------------------------------
+
+:func:`trace_quality_score` grades every trace 0-100 on four weighted axes and
+is the single quality signal the harness reports; the binary ``success`` flag
+is retained only as a compatibility column:
+
+    output_validated   did the output pass its schema / parse check?      (0.40)
+    efficiency         duration vs. the task-type p50 (1.0 at or below)   (0.25)
+    tool_economy       1 - tool_calls / expected_calls, floored at 0.0     (0.20)
+    no_retries         1.0 when retries == 0, else 1 / (1 + retries)      (0.15)
+
+    quality_score = 100 * (0.40*output_validated + 0.25*efficiency
+                          + 0.20*tool_economy + 0.15*no_retries)
+
+The result is exposed as ``quality_score`` on each trace record and is folded
+into the daily metrics rollup by :func:`rollup_daily_metrics`, which writes
+``avg_quality`` and ``p95_duration`` per day to
+``data/metrics/rollup_daily.json``. A regression alert fires from
+:func:`quality_regression_alert` whenever ``avg_quality`` drops by more than
+:data:`QUALITY_REGRESSION_DROP` (5.0) points day-over-day, even when the
+success rate stays at 100%; the alert is appended to ``metrics/alerts.jsonl``
+and surfaced with:
+
+    metrics rollup --last 7d --check-regressions
 """
 
 from __future__ import annotations
@@ -124,27 +150,4 @@ import sqlite3
 import sys
 import time
 from dataclasses import dataclass, field, asdict
-from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Mapping, Sequence
-
-SCHEMA_VERSION = 2
-
-# --------------------------------------------------------------------------- #
-# Weights
-# --------------------------------------------------------------------------- #
-
-COMPOSITE_WEIGHTS = {
-    "completeness": 0.35,
-    "verification": 0.25,
-    "efficiency": 0.15,
-    "revision": 0.25,
-}
-
-EFFICIENCY_WEIGHTS = {"tokens": 0.6, "latency": 0.4}
-
-# Composite quality score weights (see module docstring).
-QUALITY_WEIGHTS = {
-    "output_validity": 0.40,
-    "latency_percentile_score": 0.25,
-    "retry_count_inverted": 0.20,
-    "token_efficiency
+from

@@ -36,6 +36,27 @@ week) and covers:
 and the command applies a day-of-week guard, rendering and exiting silently on
 any day other than the configured `WEEKLY_REPORT_DOW` (default Monday).
 
+`report weekly --channel` additionally posts the rendered digest to the
+configured channel (`WEEKLY_DIGEST_CHANNEL`, e.g. a Slack webhook or topic)
+and stores a copy under `reports/` for trend diffing against the previous
+week's copy. The copy is named `reports/YYYY-Wnn.md` and is the file the
+week-over-week diff reads; posting is skipped (with a warning on stderr) when
+no channel is configured, so the local copy is always written first.
+
+`report weekly` also has its own cron entry: `--install-report-cron` /
+`--report-cron-line` install a Monday 08:00 job that runs the command with
+`--channel` so the digest is both posted and archived. The emitted
+`reports/YYYY-Wnn.md` contains:
+
+  * total tasks for the ISO week
+  * an `avg_quality` trend sparkline versus the prior weeks
+  * p50/p95 duration per top-10 task_type (ranked by volume)
+  * retry hotspots — task_types whose retry count exceeded the week's mean
+  * estimated token cost for the week, split by task_type
+  * the top 5 newly ingested knowledge entries
+  * a ranked `improvement candidates` list built from the slowest and most-
+    retried task types, each with the reason it was ranked
+
 `digest --week <n>` is the Markdown digest entry point. It writes
 `reports/digest-<week>.md` containing:
 
@@ -55,3 +76,4 @@ Usage:
     python scripts/weekly_digest.py                 # digest current week
     python scripts/weekly_digest.py --week 2024-W07 # digest a specific week
     python scripts/weekly_digest.py --dry-run       # print
+    python scripts/weekly_digest.py report weekly --channel   # post + archive
