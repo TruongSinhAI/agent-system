@@ -1,4 +1,4 @@
-"""Post-task learning pipeline.
+Post-task learning pipeline.
 
 After every task completes, an extractor turns the task record into a
 structured `KnowledgeEntry` which is:
@@ -34,23 +34,13 @@ Typical use::
 
     # src/core/scheduler.py
     wire_into_scheduler(scheduler)    # post-completion callback, every task
-"""
 
-from __future__ import annotations
+Automatic post-task extraction (``knowledge.auto_extract``)
+-----------------------------------------------------------
 
-import json
-import os
-import re
-import sqlite3
-import threading
-import time
-import uuid
-from dataclasses import dataclass, field, asdict
-from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
+A second, self-contained hook runs after *every successful* task completion.
+``PostTaskAutoExtractor`` pulls four things out of the completed task record:
 
-# --------------------------------------------------------------------------- #
-# Configuration
-# --------------------------------------------------------------------------- #
-
-DEFAULT_KB_DIR = Path(os.environ.get("KB_DIR",
+  * the task **prompt** (``prompt`` / ``instruction`` / ``query``),
+  * the **final output** (``output`` / ``final_output`` / ``result``),
+  * the

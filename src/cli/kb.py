@@ -177,3 +177,26 @@ kb <subcommand>
         the stale entries that have gone unused for more than 30 days.
 
        
+
+kb <subcommand>
+    Knowledge-base command group with four subcommands for inspecting,
+    querying, seeding, and snapshotting the store. `kb stats` is also
+    wired into the daily summary command, so knowledge growth is reported
+    alongside the task counts.
+
+    kb stats
+        Total entry count, entries added today and this week, the top 10
+        most-retrieved topics, orphan entries that have never been
+        retrieved, and the average entry age.
+
+        kb stats
+
+    kb search <query> --limit N
+        Manual retrieval that prints each match with its score, for
+        debugging what an agent would have seen for the same query.
+
+        kb search "retry flaky deploy" --limit 10
+
+    kb add <topic> --content <text> --tags a,b
+        Seed an entry by hand under a named topic. `--tags` takes a
+        comma-separated list stored on the entry for later

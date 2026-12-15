@@ -1,4 +1,4 @@
-"""Scheduled reflection agent.
+Scheduled reflection agent.
 
 Invoked by cron as::
 
@@ -45,4 +45,4 @@ A reflection run
   3. flags the intent as ``needs optimization`` when the spread of duration or
      token cost is too high (:func:`needs_optimization`),
 * writes a human-readable report to
-  ``reports/reflection-YYYY-MM-DD.md`` (:func:`
+  ``reports/reflection-YYYY-MM-DD.md`` (:func:`write
