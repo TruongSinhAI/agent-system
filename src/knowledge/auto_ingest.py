@@ -119,3 +119,38 @@ Retention window
     * set the value to 0 to retain episodes indefinitely
 
 Episodic dedupe
+
+Post-task knowledge hook
+------------------------
+A fifth ingestion path writes exactly one knowledge entry per completed task,
+successful or failed. It is wired at the very end of the task executor, after
+verification and result packaging, so ingestion is automatic and requires no
+manual curation:
+
+    orchestrator.register_hook("on_task_complete", write_knowledge_entry)
+
+Each invocation appends a single JSON line to `knowledge/entries.jsonl` and
+mirrors it into a SQLite index at `knowledge/index.db` used for retrieval:
+
+    {
+      "task_type":        "<task_type>",
+      "input_signature":  {
+        "prompt_hash":    "sha256[:16] of the normalized prompt",
+        "tool_args_hash": "sha256[:16] of the normalized tool args"
+      },
+      "plan":             [step, ...],       # resolved plan/steps, in order
+      "tool_sequence":    ["tool.tool", ...],
+      "duration_ms":      int,
+      "token_cost":       int,
+      "output_hash":      "sha256[:16] of the final verified output",
+      "timestamp":        "<iso8601 utc>"
+    }
+
+The index is created lazily on first write and holds one row per JSONL entry:
+
+    CREATE TABLE entries (
+      id                    TEXT PRIMARY KEY,   -- uuid4
+      task_type             TEXT,
+      input_signature_hash  TEXT,               -- task_type::prompt_hash::args_hash
+      output_hash           TEXT,
+      created_at            TEXT

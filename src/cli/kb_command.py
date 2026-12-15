@@ -2,14 +2,19 @@
 #!/usr/bin/env python3
 """kb — operator-facing knowledge-base CLI.
 
-Provides the ``kb`` subcommand group with four actions:
+Provides the ``kb`` subcommand group:
 
-  kb stats                              entry count, growth rate, top-retrieved
-                                        patterns and entries stale for >90d
-  kb search <query>                     top-5 ranked entries with scores
-  kb lint                               duplicate / contradictory / empty entries
-  kb promote <episode_id> --to patterns promote a captured episode into a durable
-                                        rule
+  kb search <query> [--type task_type] [--top-k N]
+                                        ranked semantic retrieval over the KB
+                                        (tf-idf cosine + tag/title/recency boosts)
+  kb stats                              entry count, growth rate, top task types,
+                                        hit/miss ratio, stale entries
+  kb promote <entry_id> [--as rule]     mark a high-reuse entry as a canonical
+                                        template and retire its duplicates
+  kb dedupe [--threshold 0.92] [--apply]
+                                        merge near-duplicate entries whose cosine
+                                        similarity exceeds the threshold
+  kb export --format md [--out PATH]    render the KB as a human-readable playbook
 
 Everything is backed by a single JSON index at ``data/knowledge/index.json``
 (override with ``KB_INDEX_PATH``).  Every subcommand accepts ``--json`` so the
@@ -52,15 +57,7 @@ DEFAULT_INDEX_PATH = os.environ.get(
 DEFAULT_SEARCH_TOP_K = 5
 DEFAULT_STALE_DAYS = 90
 DEFAULT_GROWTH_WINDOW_DAYS = 30
+DEFAULT_TOP_N = 5
 
-INDEX_VERSION = 1
-
-KIND_EPISODE = "episode"
-KIND_PATTERN = "pattern"
-KIND_RULE = "rule"
-DURABLE_KINDS = (KIND_PATTERN, KIND_RULE)
-
-# Where `kb promote <id> --to <target>` is allowed to send an episode.
-PROMOTE_TARGETS = {
-    "patterns": KIND_PATTERN,
-    "pattern": KIND_PATTERN,
+# Entries whose cosine similarity exceeds this are treated as duplicates.
+DEFAULT_DEDU
