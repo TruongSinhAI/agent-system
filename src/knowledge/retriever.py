@@ -34,3 +34,6 @@ mid-entry rather than overflowing, and every injected entry is truncated to
 Retrieval results are cached by the hash of the *normalized task class* (the
 query with punctuation, digits, variable identifiers and stop-words stripped,
 collapsed and hashed), so repeated plans of
+
+    "deploy the api service to staging"
+    "deploy the api

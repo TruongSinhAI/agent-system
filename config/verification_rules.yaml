@@ -14,4 +14,31 @@ No task may be reported as `success` on the basis of an intention, an emitted to
 
 **Rationale (self-reporting gap):** A task that grades its own output is not verified — it is merely self-certified. This specification therefore mandates (e) an **independent verification gate** in which success is established by a check the executing agent does not author or evaluate (Section 2.3), (f) a mandatory `acceptance_check` declared *before* execution, so the assertion cannot be reverse-fitted to whatever the run happened to produce, and (g) a headline metric of `verified_success_rate` reported alongside the legacy self-reported rate, so that the two can never be confused (Section 2.3.4). Self-asserted success is **removed** from the success path: the executing agent writes `reported_success`, and only the Verifier may write `verified` (Section 2.5).
 
-**Rationale (perfect-score gap):** A 100% success rate is a **warning signal, not a clean bill of health**. This specification treats a sustained zero-failure record as evidence about the *detector*, not about the *
+**Rationale (perfect-score gap):** A 100% success rate is a **warning signal, not a clean bill of health**. This specification treats a sustained zero-failure record as evidence about the *detector*, not about the *work*.
+
+---
+
+## 2. Success-Verification Contract
+
+Success is a **contract**, not an outcome. A task is `success` if and only if it satisfied a pre-declared, machine-checkable contract and an independent checker produced retrievable evidence to that effect. Everything else is a distinct, explicitly named status.
+
+### 2.1 Pre-execution: `acceptance_criteria` (mandatory)
+
+Every task must carry an `acceptance_criteria` field, populated **at emit time and before execution begins**. Criteria declared after execution starts, or after any output exists, are invalid.
+
+```json
+{
+  "task_id": "t-00417",
+  "kind": "file_edit",
+  "acceptance_criteria": [
+    {
+      "id": "ac-1",
+      "kind": "schema",
+      "target": "output/config.json",
+      "predicate": "json_schema_validate",
+      "expected": {"ref": "schemas/config.schema.json"},
+      "weight": 1.0
+    },
+    {
+      "id": "ac-2",
+      "kind": "
