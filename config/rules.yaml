@@ -225,14 +225,4 @@ retrieval_first:
     applies_when: retries_used > 2 OR tool_calls > 12
     flag: novel_pattern
     action: queue_for_curation
-    priority: high                   # curation pipeline summarizes first
-    record:
-      - retries_used
-      - tool_calls
-      - kb_hit                       # null when the lookup missed
-
-# -----------------------------------------------------------------------------
-# SILENT DEGRADATION GUARDS
-# These guards fire even when success == 1: a task can be formally successful
-# and still be pathological. Each guard emits an anomaly signal independently
-# of the outcome stamp, and
+    priority: high                   # c

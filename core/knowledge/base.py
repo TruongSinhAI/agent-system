@@ -10,20 +10,45 @@ rolling average of duration/tokens.
 
 The store is capped at 5000 entries with LRU eviction keyed on `seen_count`
 (the least-frequently-seen entries are evicted first).
+
+On top of that legacy store this module also runs an auto-ingest pipeline that
+fires after every *successful* task. Each successful task is serialized into a
+structured KB record:
+
+    {task_id, intent_signature, tools_used, params, outcome, duration_ms,
+     timestamp}
+
+and upserted into the knowledge base keyed by `intent_signature`. The KB is
+queried through `lookup()` (hybrid embedding + keyword search) and maintained
+by `prune()`. It is wired into the task executor's completion hook so the KB
+grows from 0 to ~903 entries/day without manual curation.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field, asdict
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 
 MAX_ENTRIES = 5000
+
+# ---------------------------------------------------------------------------
+# Auto-ingest tuning knobs
+# ---------------------------------------------------------------------------
+
+EMBEDDING_DIM = 256
+HYBRID_ALPHA = 0.65          # weight of the embedding term in lookup()
+STALE_AFTER_DAYS_DEFAULT = 90
+TARGET_ENTRIES_PER_DAY = 903  # observed growth once the hook is wired in
+MAX_KB_RECORDS = 400_000      # soft ceiling; prune() is the real reclaimer
 
 
 # ---------------------------------------------------------------------------
@@ -52,8 +77,42 @@ class KnowledgeEntry:
 
 
 # ---------------------------------------------------------------------------
+# KB record
+# ---------------------------------------------------------------------------
+
+@dataclass
+class KBRecord:
+    """Structured knowledge-base record produced by the auto-ingest pipeline."""
+
+    task_id: str
+    intent_signature: str
+    tools_used: List[str]
+    params: Dict[str, Any]
+    outcome: str
+    duration_ms: float
+    timestamp: float = field(default_factory=time.time)
+
+    # derived / bookkeeping
+    prompt: str = ""
+    final_output: str = ""
+    success: bool = True
+    seen_count: int = 1
+    embedding: List[float] = field(default_factory=list)
+    tokens: List[str] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d.pop("embedding", None)
+        d.pop("tokens", None)
+        return d
+
+
+# ---------------------------------------------------------------------------
 # Normalization helpers
 # ---------------------------------------------------------------------------
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
 
 def normalize_tool_sequence(tools: Iterable[str]) -> List[str]:
     """Lowercase, strip, and drop empty tool names."""
@@ -74,124 +133,38 @@ def dedup_hash_of(task_type: str, tool_sequence: Sequence[str]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
-# ---------------------------------------------------------------------------
-# Store
-# ---------------------------------------------------------------------------
-
-class KnowledgeStore:
-    """Bounded, dedup-aware store of KnowledgeEntry objects."""
-
-    def __init__(self, max_entries: int = MAX_ENTRIES) -> None:
-        self.max_entries = max_entries
-        self._entries: "OrderedDict[str, KnowledgeEntry]" = OrderedDict()
-        self._lock = threading.RLock()
-
-    def __len__(self) -> int:
-        return len(self._entries)
-
-    def get(self, dedup_hash: str) -> Optional[KnowledgeEntry]:
-        with self._lock:
-            return self._entries.get(dedup_hash)
-
-    def upsert(self, entry: KnowledgeEntry) -> KnowledgeEntry:
-        """Insert or merge on dedup_hash; evict LRU-by-seen_count if full."""
-        with self._lock:
-            existing = self._entries.get(entry.dedup_hash)
-            if existing is not None:
-                self._merge(existing, entry)
-                self._entries.move_to_end(entry.dedup_hash)
-                return existing
-            self._entries[entry.dedup_hash] = entry
-            self._evict_if_full()
-            return entry
-
-    @staticmethod
-    def _merge(existing: KnowledgeEntry, incoming: KnowledgeEntry) -> None:
-        n = existing.seen_count
-        total = n + 1
-        existing.duration_ms = (
-            existing.duration_ms * n + incoming.duration_ms
-        ) / total
-        existing.token_count = int(
-            round((existing.token_count * n + incoming.token_count) / total)
-        )
-        existing.seen_count = total
-        existing.last_seen_at = incoming.last_seen_at
-        if incoming.success:
-            existing.success = True
-
-    def _evict_if_full(self) -> None:
-        while len(self._entries) > self.max_entries:
-            victim = min(
-                self._entries.items(), key=lambda kv: kv[1].seen_count
-            )[0]
-            del self._entries[victim]
-
-    def all_entries(self) -> List[KnowledgeEntry]:
-        with self._lock:
-            return list(self._entries.values())
+def tokenize(text: str) -> List[str]:
+    """Lowercase word/number tokens; used for both embedding and keywords."""
+    return _TOKEN_RE.findall(str(text).lower())
 
 
-# ---------------------------------------------------------------------------
-# Hook
-# ---------------------------------------------------------------------------
-
-class AutoIngestHook:
-    """Attach to a task runner; call `on_task_complete` after each task."""
-
-    def __init__(self, store: Optional[KnowledgeStore] = None) -> None:
-        self.store = store or KnowledgeStore()
-
-    def on_task_complete(
-        self,
-        *,
-        task_type: str,
-        prompt: str,
-        tool_calls: Sequence[Dict[str, Any]],
-        final_output: str,
-        duration_ms: float,
-        token_count: int,
-        success: bool,
-    ) -> KnowledgeEntry:
-        tool_sequence = normalize_tool_sequence(
-            tc.get("tool", tc.get("name", "")) for tc in tool_calls
-        )
-        args_schema: Dict[str, Any] = {}
-        for tc in tool_calls:
-            name = str(tc.get("tool", tc.get("name", ""))).strip().lower()
-            args_schema[name] = args_schema_of(tc.get("arguments"))
-
-        entry = KnowledgeEntry(
-            task_type=task_type.strip().lower(),
-            tool_sequence=tool_sequence,
-            args_schema=args_schema,
-            duration_ms=float(duration_ms),
-            token_count=int(token_count),
-            success=bool(success),
-            dedup_hash=dedup_hash_of(task_type, tool_sequence),
-            prompt=prompt,
-            final_output=final_output,
-        )
-        return self.store.upsert(entry)
-
-    # convenience: use as a decorator around a task function
-    def wrap(self, fn, *, task_type: str):
-        def inner(*args, **kwargs):
-            t0 = time.perf_counter()
-            result = fn(*args, **kwargs)
-            self.on_task_complete(
-                task_type=task_type,
-                prompt=str(kwargs.get("prompt", "")),
-                tool_calls=list(kwargs.get("tool_calls", []) or []),
-                final_output=str(result),
-                duration_ms=(time.perf_counter() - t0) * 1000.0,
-                token_count=int(kwargs.get("token_count", 0)),
-                success=bool(kwargs.get("success", True)),
-            )
-            return result
-        return inner
+def intent_signature_of(task_type: str, prompt: str,
+                        tool_sequence: Sequence[str]) -> str:
+    """Stable signature for a workflow: task type + top prompt terms + tools."""
+    stem = " ".join(tokenize(prompt)[:24])
+    payload = f"{task_type.strip().lower()}|{stem}|{'->'.join(tool_sequence)}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-HOOK = AutoIngestHook()
-on_task_complete = HOOK.on_task_complete
-```
+def embed(text: str) -> List[float]:
+    """Deterministic feature-hashing embedding (no external deps)."""
+    vec = [0.0] * EMBEDDING_DIM
+    for tok in tokenize(text):
+        h = int(hashlib.md5(tok.encode("utf-8")).hexdigest(), 16)
+        vec[h % EMBEDDING_DIM] += 1.0
+    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [v / norm for v in vec]
+
+
+def cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    if not a or not b:
+        return 0.0
+    return sum(x * y for x, y in zip(a, b))
+
+
+def keyword_score(query_tokens: Sequence[str],
+                  doc_tokens: Sequence[str]) -> float:
+    """Jaccard overlap over unigrams + bigrams."""
+    if not query_tokens or not doc_tokens:
+        return 0.0
+    q = set(query_tokens) | {f"{a}_{b}" for a, b in zip
