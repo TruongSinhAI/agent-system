@@ -40,6 +40,20 @@ widget to ``reports/digest-YYYY-MM-DD.html``:
 and prints a 5-line summary to stdout.  ``--schedule`` installs the same
 23:59 crontab entry.
 
+The same digest is exposed as a standalone dashboard module so it can be
+run directly::
+
+    python -m src.dashboard.daily_digest --format md
+
+which prints a markdown table (volume trend sparkline, verified vs
+unverified success rate, p50/p95 duration, retry-count distribution,
+top 5 slowest and most-retried task types, KB entries
+added / retired / hit-count, and a "blind spots" section listing task
+types with no acceptance criteria defined) followed by the equivalent
+JSON payload.  ``--format json`` emits only the JSON payload;
+``--format both`` (the default) emits the markdown table and then the
+JSON payload under a fenced block.
+
 Usage
 -----
     report daily                         # terminal table for yesterday
@@ -57,6 +71,9 @@ Usage
     report digest --schedule             # install 23:59 cron job
     report digest --schedule-status
     report digest --schedule-remove
+
+    python -m src.dashboard.daily_digest --format md
+    python -m src.dashboard.daily_digest --format json --day 2024-05-01
 
 Data is read from JSONL event files (``$AGENT_HOME/data/*.jsonl`` by
 default).  See ``EventStore`` for the expected record schema; a
@@ -107,83 +124,5 @@ DIGEST_WOW_DAYS = 7
 DIGEST_SUMMARY_LINES = 5
 DIGEST_HTML_NAME = "digest-{day}.html"
 
-# --------------------------------------------------------------------------
-# Digest statistics
-# --------------------------------------------------------------------------
-
-
-@dataclass
-class SignatureStats:
-    """Aggregates for one task-type signature (tool + normalized intent)."""
-
-    signature: str
-    count: int = 0
-    durations: List[float] = field(default_factory=list)
-    tokens: List[int] = field(default_factory=list)
-    kb_hits: int = 0
-    success: int = 0
-    unverified: int = 0
-    failed: int = 0
-
-    @property
-    def p50(self) -> float:
-        return statistics.median(self.durations) if self.durations else 0.0
-
-    @property
-    def p95(self) -> float:
-        if not self.durations:
-            return 0.0
-        ordered = sorted(self.durations)
-        idx = min(len(ordered) - 1, int(round(0.95 * (len(ordered) - 1))))
-        return ordered[idx]
-
-    @property
-    def mean_tokens(self) -> float:
-        return statistics.fmean(self.tokens) if self.tokens else 0.0
-
-    @property
-    def kb_hit_rate(self) -> float:
-        return (self.kb_hits / self.count) if self.count else 0.0
-
-
-@dataclass
-class DigestStats:
-    """Everything the five-panel widget needs for a single day."""
-
-    day: date
-    total: int = 0
-    success: int = 0
-    unverified: int = 0
-    failed: int = 0
-    signatures: Dict[str, SignatureStats] = field(default_factory=dict)
-    previous_total: int = 0
-    previous_success: int = 0
-    previous_failed: int = 0
-    previous_p50: float = 0.0
-    previous_p95: float = 0.0
-    previous_cost: float = 0.0
-
-    @property
-    def split(self) -> Tuple[int, int, int]:
-        return (self.success, self.unverified, self.failed)
-
-    def top_by_kb(self, n: int = DIGEST_TOP_KB_SIGNATURES) -> List[SignatureStats]:
-        ranked = [s for s in self.signatures.values() if s.count]
-        ranked.sort(key=lambda s: (s.kb_hit_rate, s.count), reverse=True)
-        return ranked[:n]
-
-    def blind_spots(self, n: int = DIGEST_BLIND_SPOT_COUNT) -> List[SignatureStats]:
-        ranked = [s for s in self.signatures.values() if s.kb_hits == 0]
-        ranked.sort(key=lambda s: s.count, reverse=True)
-        return ranked[:n]
-
-    def signatures_by_volume(self, n: int) -> List[SignatureStats]:
-        ranked = sorted(self.signatures.values(), key=lambda s: s.count, reverse=True)
-        return ranked[:n]
-
-    def wow_deltas(self) -> List[Tuple[str, float, float, float]]:
-        """(metric, today, last-week, delta) rows for panel 5."""
-        cost = sum(s.mean_tokens for s in self.signatures.values())
-        rows = [
-            ("tasks", float(self.total), float(self.previous_total)),
-            ("success", float(self.success
+DIGEST_TOP_SLOW = 5
+DIGEST_TOP_RETRIED

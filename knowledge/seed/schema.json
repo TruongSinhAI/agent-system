@@ -1,0 +1,112 @@
+```markdown
+# Knowledge Base — Schema, Ingest Pipeline, Seed
+
+Files added/changed by this change:
+
+- `knowledge/SCHEMA.md` (entry contract)
+- `src/kb/ingest.py` (post-task extractor → `knowledge/staging.jsonl`)
+- `knowledge/seed/bootstrap.md` (10 highest-value known facts)
+
+---
+
+## `knowledge/SCHEMA.md`
+
+```markdown
+# KB Entry Schema
+
+One entry = one JSON object per line in `knowledge/staging.jsonl` (staged) or
+`knowledge/entries.jsonl` (approved).
+
+| field               | type                  | notes                                                        |
+|---------------------|-----------------------|--------------------------------------------------------------|
+| `id`                | str                   | `kb_<sha1(kind|trigger|content)[:12]>`, stable + dedupe key   |
+| `kind`              | enum                  | `decision` \| `pattern` \| `pitfall` \| `command` \| `config` |
+| `trigger`           | str                   | condition under which the entry should be surfaced            |
+| `content`           | str                   | the fact itself, imperative, <= 500 chars                     |
+| `evidence_task_ids` | list[str]             | task ids that produced/validated this entry                   |
+| `confidence`        | float 0..1            | 0.5 heuristic, 0.7 two signals, 0.9 human-reviewed            |
+| `created_at`        | str (ISO-8601 UTC)    | set once at staging time                                      |
+| `last_validated_at` | str (ISO-8601 UTC)    | bumped when a task re-confirms the entry                      |
+| `ttl_days`          | int                   | expiry horizon by kind                                        |
+
+Default `ttl_days` by kind: decision 180, pattern 120, pitfall 90, command 45, config 30.
+
+An entry is *stale* when `now > last_validated_at + ttl_days`; stale entries are
+re-validated or dropped, never silently trusted.
+```
+
+---
+
+## `src/kb/ingest.py`
+
+```python
+#!/usr/bin/env python3
+"""Post-task knowledge ingestion.
+
+Runs at the end of every task. Scans the task record (transcript/log + command
+history) and extracts *candidate* KB entries when any of these fire:
+
+  1. the task took more than RETRY_THRESHOLD (2) retries on the same step,
+  2. the task used a non-obvious command (see NON_OBVIOUS),
+  3. the task resolved an error (error line followed by a success line).
+
+Candidates are appended to `knowledge/staging.jsonl` for human review; nothing
+is written to `knowledge/entries.jsonl` by this module.
+
+Usage:
+    python -m src.kb.ingest --task-id T-1042 --log runs/T-1042.log
+    python -m src.kb.ingest --task-json runs/T-1042.json --dry-run
+    python -m src.kb.ingest --task-id T-1042 --log runs/T-1042.log --commit
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterable, Literal
+
+# --------------------------------------------------------------------------
+# configuration
+# --------------------------------------------------------------------------
+
+KB_ROOT = Path(os.environ.get("KB_ROOT", "knowledge"))
+STAGING_PATH = KB_ROOT / "staging.jsonl"
+ENTRIES_PATH = KB_ROOT / "entries.jsonl"
+BOOTSTRAP_PATH = KB_ROOT / "seed" / "bootstrap.md"
+
+Kind = Literal["decision", "pattern", "pitfall", "command", "config"]
+KINDS: tuple[Kind, ...] = ("decision", "pattern", "pitfall", "command", "config")
+
+DEFAULT_TTL_DAYS: dict[Kind, int] = {
+    "decision": 180,
+    "pattern": 120,
+    "pitfall": 90,
+    "command": 45,
+    "config": 30,
+}
+
+RETRY_THRESHOLD = 2          # ">2 retries" fires
+MAX_CONTENT_CHARS = 500
+
+# Commands that are not self-evident from the task name and worth recording.
+NON_OBVIOUS = re.compile(
+    r"(--no-verify|--force-with-lease|--amend|-i\b|--prune|--dry-run"
+    r"|--all-files|--no-cache|--insecure|--unsafe-perl|--frozen-lockfile"
+    r"|--legacy-peer-deps|--ignore-scripts|--keep-going|--jobs=)"
+    r"|\bsed -i\b|\bxargs\b|\btee\b|\bnc\b|\blsof\b|\bstrace\b|\bldd\b"
+    r"|\bchmod \+x\b|\bchown\b|\bexport [A-Z_]+="
+    r"|\bdocker (run|buildx|compose)[^\n]*(--privileged|--network=host|-v )"
+    r"|\bcurl[^\n]*(-X|--data|-H ')"
+    r"|\bpython -m (pdb|venv|http\.server)\b"
+    r"|\bgit (rebase|reflog|stash|clean -[a-z])\b"
+    r"|\bkill -9\b|\bpgrep\b|\btail -f\b",
+)
+
+# Commands that are obvious and should never be staged.
+TRIVIAL = re.compile(r"^(ls|cd|pwd|cat|echo|git status|git diff|pytest|make)\
