@@ -117,26 +117,4 @@ as the same learning. A match does **not** insert a duplicate; it increments ``s
 as first recorded. Only entries below the threshold are appended.
 
 Writes are append-only to ``knowledge/entries.jsonl``, one JSON object per line, with the schema
-``{id, signature, plan, tools, latency_ms, tokens, seen_count, created_at, last_used_at}``. A
-duplicate match rewrites the matched line in place with the bumped ``seen_count`` and ``last_used_at``
-rather than appending a second copy.
-
-Per-task-type knowledge capture
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-A fourth hook runs after every task completes and captures a structured record of the run itself,
-
-Post-task distillation hook
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-A fifth hook runs after every *successful* task and distils the run into a reusable pattern, appending
-a structured entry to the knowledge base only when the run exhibits one. Unlike the telemetry hook
-above it is selective: a run that is a single trivial call, or one that merely repeats a signature it
-has already recorded with identical arguments, produces no entry.
-
-Each appended entry carries::
-
-    {
-      "task_signature": "9f2c1e7b4a3d8c6051e2f0b7a4d3c9e8f7b6a504",
-      "tools_used":     ["read_file", "apply_edit", "run_shell"],
-      "
+``{id, signature, plan, tools, latency_ms, tokens, seen_count, created_at
