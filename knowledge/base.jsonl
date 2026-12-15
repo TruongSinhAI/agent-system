@@ -80,18 +80,16 @@ task, and read back by `kb.query(task_type, top_k=3)` which injects the top matc
 a `Relevant prior executions` block — with the store backfilled from the last 7 days of execution logs so the 1179
 tasks/day volume starts producing retrievable signal immediately.
 
+The empty base is now bootstrapped by an auto-capture pipeline: after every completed task a structured record
+`{task_id, timestamp, task_type, prompt_hash, tools_invoked, duration_ms, tokens_used, outcome, extracted_pattern}` is
+appended to `knowledge/base.jsonl`, a `kb capture --task <id>` hook is invoked from the task-completion handler to write
+that record, and a dedup step hashes (`task_type` + normalized prompt) so repeat occurrences are merged into a single
+entry with an incrementing `seen_count` field instead of writing duplicates.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
 - Distill module: `src/knowledge/distill.py` — exposes `distill(task_result) -> KnowledgeEntry`, extracting `(task_type, inputs_signature, winning_approach, output_hash)` from a completed task and writing the compact entry to `knowledge/base.jsonl`
 - Auto-ingest job: nightly, writes exactly one record per completed task to `knowledge/base.jsonl` using the schema
   below; `outcome` is `"success"` for completed tasks
-- Success-trace harvester: after every task completes, appends one structured record to `knowledge/base.jsonl`
-  (see below)
-- Post-task capture hook: `kb_capture` post-execution step in the task runner, appending one JSON line per completed
-  task to `knowledge/base.jsonl` (see below)
-- Automatic writer: after every task completes, appends
-- Auto-seeding pipeline: after every completed task writes one JSONL record to `knowledge/base.jsonl` with schema
-  `{id, ts, task_type, prompt_hash, tool_calls[], duration_ms, tokens_in, tokens_out, outcome}`, backfills from the last
-  7 days of run logs (1164 tasks/day => ~8k records), and exposes a `knowledge ingest --from logs/` command that dedupes
-  by `prompt_hash` and promotes any `task_type` seen >=
+- Success-trace harvester: after every task completes,

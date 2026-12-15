@@ -77,63 +77,19 @@ which appends the rule to ``rules/approved.jsonl`` and writes the source entry
 ids back into the rule so every approved rule stays traceable to the entries
 that justified it.
 
+A third job runs **nightly at 02:00**.  It reads only the day's task records,
+groups them by ``task_type``, and clusters the remaining records by *prompt
+similarity* using TF-IDF over normalized prompts (cosine similarity, greedy
+assignment against the running cluster centroid).  Any cluster with at least
+``PATTERN_MIN_CLUSTER_SIZE`` occurrences is promoted into
+``knowledge/base.jsonl`` as an entry of kind ``'pattern'`` carrying the
+cluster centroid prompt, the shared tool sequence and the median duration::
+
+    kb patterns --date 2024-05-14
+
 Side effects:
   * writes one markdown proposal per detected pattern under
     ``knowledge/proposals/``
   * writes ``kb/entries/_insights/<date>.md`` with the top
     ``INSIGHTS_TOP_N`` recurring patterns
   * writes ``reports/improvement_proposals_<date>.md`` with the five weekly
-    sections and the three ranked proposals
-  * refreshes ``dashboard/widgets/health.py`` with the four sparkline series
-  * appends a human-readable digest to ``reports/weekly_digest.md``
-  * registers/refreshes the nightly (``0 6 * * 1`` weekly roll-up) cron entry
-    in the existing scheduler config
-  * appends candidate rules to ``proposals/pending.jsonl`` and, on approval,
-    to ``rules/approved.jsonl``
-
-Only successful records participate: failures carry no trustworthy
-plan_sequence or cost signal and would bias both the modal plan and the
-median latency/token figures.  Degraded records are tracked separately, since
-they are the signal the weekly job is looking for.
-"""
-
-from __future__ import annotations
-
-import argparse
-import csv
-import hashlib
-import json
-import re
-import statistics
-import sys
-import uuid
-from collections import Counter, defaultdict
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Iterable, Iterator, Sequence
-
-# --------------------------------------------------------------------------
-# Configuration
-# --------------------------------------------------------------------------
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-RECORDS_PATH = REPO_ROOT / "data" / "task_records.jsonl"
-KB_ENTRIES_DIR = REPO_ROOT / "kb" / "entries"
-METRICS_PATH = REPO_ROOT / "metrics" / "task_metrics.jsonl"
-INSIGHTS_DIR = KB_ENTRIES_DIR / "_insights"
-PROPOSALS_DIR = REPO_ROOT / "knowledge" / "proposals"
-REJECTIONS_PATH = REPO_ROOT / "knowledge" / "rejections.jsonl"
-DIGEST_PATH = REPO_ROOT / "reports" / "weekly_digest.md"
-SCHEDULER_CONFIG = REPO_ROOT / "config" / "scheduler.yaml"
-REPORTS_DIR = REPO_ROOT / "reports"
-HEALTH_WIDGET_PATH = REPO_ROOT / "dashboard" / "widgets" / "health.py"
-
-# Rule-mining agent.
-BASE_KNOWLEDGE_PATH = REPO_ROOT / "knowledge" / "base.jsonl"
-METRIC_HISTORY_PATH = REPO_ROOT / "metrics" / "history.csv"
-PENDING_PROPOSALS_PATH = REPO_ROOT / "proposals" / "pending.jsonl"
-APPROVED_RULES_PATH = REPO_ROOT / "rules" / "approved.jsonl"
-
-MIN_SEQUENCE_COUNT = 

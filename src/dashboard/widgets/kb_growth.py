@@ -15,9 +15,15 @@ import React, { useEffect, useMemo, useState } from "react";
  *     day-over-day delta, a top-10 task-type volume bar chart with an
  *     overlaid "KB coverage %" marker, and a coverage-gap list of
  *     zero-retrieval task types whose rows open `kb ingest` pre-filled.
+ *  6. Knowledge Compounding (two-series): cumulative knowledge entries and
+ *     retrieval-hit rate (retrievals that changed a task's output divided by
+ *     total retrievals) over a 30-day window, with the top 5 entries by
+ *     retrieval-hit rate and the 5 oldest entries never retrieved listed
+ *     beneath the chart.
  *
  * Routing: mounted at /dashboard#kb (see DASHBOARD_KB_ANCHOR).
- * Digest:  rendered into the daily digest email via buildKbDigestSection().
+ * Digest:  rendered into the daily digest email via buildKbDigestSection(),
+ *          which now also appends buildKbCompoundingDigestSection().
  */
 
 export interface KnowledgeSeriesPoint {
@@ -165,8 +171,4 @@ export interface KnowledgeCompoundingPoint {
   entryDelta: number;
   /** Series 2 — share of tasks that hit >=1 KB entry at prompt assembly */
   hitRate: number;
-  /** Series 3a — median prompt tokens for KB-hit tasks */
-  hitMedianTokens: number;
-  /** Series 3b — median prompt tokens for KB-miss tasks */
-  missMedianTokens: number;
-  /** Series 
+  /** Series 3a — median
