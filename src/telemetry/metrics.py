@@ -86,3 +86,61 @@ streamed, grepped, and loaded by the rollup without parsing the richer
 Field notes:
 
 * ``ts`` — the task's ``
+
+## Rolling rollup
+
+The collector's per-task rows are folded by the rollup writer into
+``metrics/rollup.jsonl`` (override with ``$TASK_ROLLUP_PATH``).  One line is
+appended per window per bucket, so a given run produces two rows: a
+``24h`` row and a ``7d`` row.  Windows are rolling, not calendar-aligned —
+each row covers the half-open interval ``(now - window, now]`` evaluated at
+write time, and rows are superseded rather than merged, so the newest line
+for a window is the only one that should be read.
+
+    {
+      "window": "24h",
+      "generated_at": "2024-05-17T10:00:00Z",
+      "task_count": 214,
+      "success_rate": 0.9813,
+      "retry_rate": 0.1121,
+      "cache_hit_rate": 0.3318,
+      "duration_ms": {
+        "p50": 940,
+        "p95": 4120,
+        "max": 18300,
+        "median_7d": 1180
+      },
+      "tokens": {
+        "in": 684210,
+        "out": 172940,
+        "per_task_in": 3197,
+        "per_task_out": 808
+      },
+      "tool_calls": {
+        "total": 1306,
+        "per_task": 6.1
+      },
+      "token_cost": {
+        "total": 9.0412,
+        "per_task": 0.0422
+      }
+    }
+
+Percentiles are computed over ``duration_ms`` of every row inside the window
+with linear interpolation; windows with fewer than five tasks still emit a
+row but mark ``duration_ms.p95`` as ``null`` rather than reporting a
+percentile of a handful of samples.  ``median_7d`` is carried on both rows so
+that the slow-tail check below can compare a 24h p95 against the 7-day
+median without a second read.
+
+## `status --telemetry`
+
+The rollup is exposed on the CLI as ``status --telemetry``, which prints the
+current ``24h`` and ``7d`` rows side by side and exits non-zero if the rollup
+file is missing or older than one rollup interval.  ``--telemetry json``
+emits both rows verbatim for scripting; ``--telemetry window=7d`` narrows the
+output to a single window.  The flag reads only ``metrics/rollup.jsonl`` and
+never replays ``logs/telemetry.jsonl``, so it stays cheap on long-lived logs.
+
+## `TaskHealthWidget`
+

@@ -41,3 +41,47 @@ reversible::
 
 The same id is what ``kb undo <id>`` takes, which removes the entry and its event from the store and
 leaves the task record untouched.
+
+Post-task telemetry record
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A second hook runs on the same finish path and writes a structured record for **every** completed
+task -- successes as well as failures -- into ``knowledge/auto/``, one JSON file per task signature::
+
+    {
+      "task_signature":     "9f2c1e7b4a3d8c6051e2f0b7a4d3c9e8f7b6a504",
+      "task_type":          "apply_edit",
+      "tools_invoked":      ["read_file", "apply_edit", "run_shell"],
+      "input_tokens":       4821,
+      "output_tokens":      1173,
+      "duration_ms":        2914,
+      "retry_count":        1,
+      "output_schema_hash": "sha1:3d1f9a...",
+      "timestamp":          "2024-05-14T09:12:44Z",
+      "success":            true
+    }
+
+``task_signature`` is the sha1 of ``task_type`` concatenated with the normalized input template
+(literals kept, variable spans replaced by a ``{}`` placeholder, whitespace collapsed), so all runs of
+the same shape of task share one file. ``output_schema_hash`` is the sha1 of the sorted key structure
+of the task's output, which lets callers tell a re-shaped result from a merely re-run one.
+
+Deduplication is by ``task_signature``. Alongside the per-task file, a rolling aggregate is kept in
+``knowledge/auto/index.jsonl``, one line per signature::
+
+    {"task_signature": "9f2c1e7b...", "count": 37, "p50_duration_ms": 2410, "p95_duration_ms": 6180, "last_seen": "2024-05-14T09:12:44Z"}
+
+``count`` increments on every completion; ``p50_duration_ms`` and ``p95_duration_ms`` are recomputed
+over the retained duration window; ``last_seen`` is overwritten with the newest timestamp. The
+per-task file is overwritten in place for its signature, so the index is the durable history and the
+file is the latest instance.
+
+The hook is gated behind a config flag in ``config/system.yaml``::
+
+    knowledge:
+      auto_capture: true
+
+When the flag is false nothing is written and no aggregate is touched. The hook is not run inline: it
+is queued and flushed as a background job every 50 completed tasks, so it adds no latency to the hot
+path. A flush that is interrupted simply re-queues its batch, since both the per-task file and the
+index line are idempotent with respect to ``task_signature``.

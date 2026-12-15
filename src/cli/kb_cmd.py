@@ -146,15 +146,4 @@ argparse/click entrypoint alongside the existing commands::
     kb prune --stale-days 90
 
 ``kb seed`` backfills entries from the last ``30`` days of task logs using the
-new extractor, so a fresh install starts from a populated base instead of an
-empty one.  ``kb query <text> --top-k 5`` performs BM25 retrieval with an
-optional embedding backend for hybrid ranking and prints, for each hit, the
-entry, its occurrence count and its confidence.  ``kb stats`` reports the entry
-count broken down by ``task_type``, the top 10 most-reused entries and the stale
-entries older than ``30`` days.
-
-A ``kb`` subcommand group with four commands is registered in the main
-argparse/click entrypoint alongside the existing commands::
-
-    kb add --text "..." --tags a,b --source manual
-    kb search <query> [--k 
+new extractor, so a fresh install starts

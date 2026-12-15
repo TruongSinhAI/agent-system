@@ -161,10 +161,4 @@ schedule:
   catch_up: skip
   lock: reports/.retro-nightly.lock
 window:
-  days: 1                    # the just-closed day, [00:00, 24:00) local
-inputs:
-  traces: task_store         # the day's task traces (spans, tool calls, rubric scores)
-  telemetry: telemetry/      # latency + cost counters
-  kb: knowledge/base.jsonl   # existing insights, for dedupe
-outputs:
-  report
+  days: 1                    # the just-closed day, [00:

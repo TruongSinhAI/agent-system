@@ -173,45 +173,49 @@ success_definition:
       log_to: quality_review
 
 # -----------------------------------------------------------------------------
-# VERIFICATION
-# 'success' must be evidenced, not self-reported. Every task emits an explicit
-# exit-code / assertion check, carries a confidence score on its record, and
-# low-confidence tasks are diverted to a soft_success bucket for digest review.
+# SUCCESS CRITERIA (tightened)
+# Execution completing is not success. A task may only be stamped `success`
+# after all three gates below pass; a task that executes cleanly but fails a
+# gate is a `soft_failure` and is written to its own stream instead of being
+# silently folded into the success count.
 # -----------------------------------------------------------------------------
-verification:
-  require_explicit_check: true          # no implicit success on return alone
-  emit_per_task:
-    exit_code: integer                  # process/tool exit code, 0 = clean
-    assertion_result: boolean           # task-class assertion outcome
-    evidence: string                    # validator/trace reference for the check
-  on_missing_check: unverified          # treated like flag_ambiguous_success
-  on_nonzero_exit_code: failure
-
-  success_confidence:
-    field: success_confidence
-    range: 0.0-1.0
-    required: true                      # stamped on every task record
-    source: verifier                    # computed, never self-asserted
-    default: 0.0                        # absent evidence scores zero
-
-  flag_low_confidence: 0.8              # strictly below -> soft_success
-  low_confidence:
-    bucket: soft_success
-    log_to: soft_success
-    include_in_daily_digest: true
-    digest_field: soft_success_count
-    review: manual
-    counts_toward_success_rate: false
-
-  stall_guard:
-    max_duration_ms: 300000             # 5 minutes without progress
-    applies_when: elapsed_ms > max_duration_ms AND no_exception_raised
-    action: terminate_and_mark
-    mark: stalled
-    log_to: quality_review
-    counts_toward_success_rate: false
-    note: >
-      Catches tasks that hang without technically failing; a stalled task is
-      neither success nor failure and is reported separately.
-
-#
+success_criteria:
+  applies_to: all task_types
+  require_all_of:
+    # (a) output passes a schema/shape validator registered for its task_type
+    - schema_validator_pass
+    # (b) at least one non-empty verification assertion (file exists, HTTP 200,
+    #     parse succeeded, row count > 0, etc.)
+    - verification_assertion_present
+    # (c) the task did not burn its whole retry budget
+    - retry_count_lt: 3
+  gates:
+    schema_validator:
+      required: true
+      validator_by_task_type:
+        code_edit: output_shape_validator
+        code_review: review_shape_validator
+        test_generation: test_manifest_validator
+        debugging: repro_shape_validator
+        refactor: diff_shape_validator
+        documentation: doc_shape_validator
+        research: findings_shape_validator
+        data_query: result_shape_validator
+        deployment: deploy_shape_validator
+        planning: plan_shape_validator
+        unclassified: permissive_shape_validator
+      on_missing_validator: unverified       # cannot be stamped success
+      on_shape_mismatch: soft_failure
+    verification_assertions:
+      required: true
+      min_count: 1
+      allowed_assertions:
+        - file_exists
+        - http_status_200
+        - parse_succeeded
+        - schema_conforms
+        - row_count_gt_zero
+        - diff_applies_clean
+        - tests_pass
+      on_empty_assertion_set: soft_failure
+      on_failed_assertion:
