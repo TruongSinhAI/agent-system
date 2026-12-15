@@ -1,42 +1,44 @@
 """Auto-ingest pipeline for the knowledge base.
 
-Runs as a post-hook at the end of every successful task and appends a compact
-"prior solution" record to a JSONL knowledge store:
-
-    knowledge/entries.jsonl
-
-Record schema (one JSON object per line):
+Runs as a post-hook at the end of every successful task.  The hook performs
+*auto-extraction*: it parses the task's tool-call trace, final output and
+parameters into one or more candidate knowledge records
 
     {
-        "task_id":        "2025-06-02T09:14:51Z#8f3c1a2b",
-        "prompt_summary": "refactor the exporter so ...",
-        "plan_steps":     ["inspect schema", "patch writer", "run tests"],
-        "tool_calls":     ["read_file", "shell"],
-        "duration_ms":    48213,
-        "tokens_used":    18342,
-        "output_hash":    "sha1:1f4e2d...",
-        "tags":           ["python", "refactor", "exporter"],
-        "created_at":     "2025-06-02T09:15:39Z"
+        "trigger_signature": "refactor exporter writer schema",
+        "pattern":           "read_file -> edit_file -> shell(pytest) -> verify",
+        "outcome":           "success: tests_green: exporter emits csv",
+        "confidence":        0.91,
+        "source_task_id":    "2025-06-02T09:14:51Z#8f3c1a2b",
+        "tool_calls":        ["read_file", "edit_file", "shell"],
+        "tags":              ["python", "refactor", "exporter"],
+        "hit_count":         1
     }
 
-An in-memory inverted index over tags and tool names is rebuilt on load so that
+Routing rule
+------------
+    confidence >= 0.8  ->  appended to knowledge/entries.jsonl  (promoted)
+    confidence <  0.8  ->  queued in knowledge/pending/*.json   (human review)
+
+Deduplication
+-------------
+Every candidate carries a normalized `trigger_signature`.  The signature is
+canonicalised (lower-cased, absolute paths collapsed, UUID/hash/timestamp/number
+tokens replaced by placeholders, punctuation folded, whitespace collapsed) and
+then hashed with SHA-1.  The hash is the deduplication key: a repeated identical
+workflow does **not** create a second record, it increments `hit_count` on the
+existing entry and refreshes its recency/confidence instead.
+
+Records also keep an in-memory inverted index over tags and tool names so that
 retrieval never touches disk.  `KnowledgeBase.query(text, k=5)` scores entries
-with TF-IDF over tags + prompt summary (+ plan steps and tool names at lower
-weight) and the top-k results are injected into the planner prompt as a
+with TF-IDF over trigger_signature + pattern + tags (+ outcome at lower weight)
+and the top-k results are injected into the planner prompt as a
 `## Prior successful approaches` block via `planner_block()` /
 `augment_planner_prompt()`.
 
 Public API
 ----------
     kb = KnowledgeBase()                            # or KnowledgeStore()
+    kb.ingest(task_result)                          -> List[IngestDecision]
     kb.record(task_id, prompt_summary, plan_steps,
-              tool_calls, duration_ms, tokens_used,
-              output_hash, tags)                    -> KnowledgeEntry
-    kb.query(text, k=5)                             -> List[SearchHit]
-    kb.planner_block(text, k=5)                     -> "## Prior successful approaches\\n..."
-    kb.bootstrap(limit=477)                         -> back-fill from today's task logs
-
-    install(kb, runner)          # wires the post-hook into a task runner
-
-Wiring is duck-typed: `install()` will use `runner.register_post_hook`,
-`runner.add_post_hook`, `runner.post_hooks.append
+              tool_calls, duration_ms, tokens_used

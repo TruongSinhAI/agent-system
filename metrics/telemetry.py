@@ -43,9 +43,14 @@ __all__ = [
     "Report",
     "RollupStore",
     "summarize",
+    "TrendPoint",
+    "TrendLine",
+    "Dashboard",
+    "render_dashboard",
 ]
 
 DEFAULT_DB_PATH = os.environ.get("METRICS_DB_PATH", os.path.join("metrics", "history.db"))
+DEFAULT_JSONL_PATH = os.environ.get("METRICS_JSONL_PATH", os.path.join("metrics", "daily.jsonl"))
 
 # --------------------------------------------------------------------------- #
 # Complexity tiers
@@ -62,6 +67,4 @@ class ComplexityTier(str, Enum):
     UNKNOWN = "unknown"
 
 
-#: Thresholds: (max tool calls, max steps, required keywords) -> tier.
-_TIER_KEYWORDS = {
-    ComplexityTier.COMPLEX: ("refactor", "migration", "architect", "redesign", "multi-repo"),
+#: Thresholds: (max tool calls, max steps, required keywords) -> tier
