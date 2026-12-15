@@ -1,4 +1,4 @@
-"""quality/scoring.py
+quality/scoring.py
 
 Composite quality scoring for agent tasks.
 
@@ -34,6 +34,23 @@ Aggregation
 Latency and retry carry the largest weight because they are the two signals
 the alert rule watches; verification is next because a failed check is a
 real defect, and tool calls, token cost and corrections only size the waste.
+
+Post-task scorer
+----------------
+`score_post_task` runs after the success flag has been set and reduces the
+same run to a 1-5 grade from four weighted signals: verifier/assertion pass
+rate on the output, retry or self-correction count, latency against the p50
+for the task type, and token/cost against the p50 baseline. Each event is
+appended to `telemetry/events.jsonl` as
+`{task_id, task_type, success, quality_score, latency_ms, tokens, retries}`.
+
+Reporting
+---------
+`sysctl quality-report --window 7d` prints, per task type, the mean quality,
+the p50 and p95 latency, the cost per task, and flags any type whose mean
+quality is below 3.5 or whose cost per task is more than 2x the baseline.
+`sysctl quality-report --json` emits the same report as machine-readable
+JSON.
 
 Persistence
 -----------
@@ -73,6 +90,9 @@ from typing import Any, Iterable, Sequence
 QUALITY_LOG_PATH = Path(
     os.environ.get("QUALITY_LOG", "metrics/quality_log.jsonl")
 )
+TELEMETRY_EVENTS_PATH = Path(
+    os.environ.get("TELEMETRY_EVENTS", "telemetry/events.jsonl")
+)
 
 # Per-task-type budgets used by the tool-call and token-cost signals.
 TOOL_BUDGET: dict[str, int] = {
@@ -111,6 +131,20 @@ RETRY_RISE = 0.5
 WIDGET_WINDOW = timedelta(days=7)
 SPARKLINE = "▁▂▃▄▅▆▇█"
 
+# Post-task scorer: 1-5 grade from four weighted signals.
+POST_TASK_WEIGHTS: dict[str, float] = {
+    "verifier": 0.40,
+    "retry": 0.20,
+    "latency": 0.25,
+    "cost": 0.15,
+}
+POST_TASK_MIN = 1.0
+POST_TASK_MAX = 5.0
+RETRY_DECAY = 3
+LOW_QUALITY_THRESHOLD = 3.5
+COST_RATIO_LIMIT = 2.0
+DEFAULT_WINDOW = timedelta(days=7)
+
 
 # --- records ---------------------------------------------------------------
 
@@ -129,33 +163,4 @@ class TaskRun:
     verification_passed: bool
     user_correction_detected: bool
     started_at: datetime = field(
-        default_factory=lambda: datetime.now(timezone.utc)
-    )
-
-
-@dataclass
-class QualityScore:
-    """Composite score plus the per-signal breakdown behind it."""
-
-    task_id: str
-    task_type: str
-    status: str
-    quality: float
-    signals: dict[str, float]
-    weights: dict[str, float]
-    latency_ms: float
-    retry_count: int
-    tool_call_count: int
-    token_cost: int
-    verification_passed: bool
-    user_correction_detected: bool
-    p95_baseline_ms: float
-    scored_at: datetime = field(
-        default_factory=lambda: datetime.now(timezone.utc)
-    )
-
-
-# --- signal functions -------------------------------------------------------
-
-
-def _decay(value: float, budget: float, decay: float) -> float
+        default_factory=lambda:

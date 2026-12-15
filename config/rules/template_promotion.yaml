@@ -1,0 +1,33 @@
+# Template Promotion Rules
+
+## Rule 1 — Promotion to candidate template
+
+A task_type is promoted to a reusable template when **both** conditions hold in the knowledge base:
+
+1. `seen_count >= 10` for that `task_type`.
+2. Rolling mean of `quality_score >= 4.0` over the **last 50 occurrences** of that `task_type`.
+
+When both hold, auto-generate `templates/<task_type>.md` containing:
+
+- the **modal prompt** (the most frequent / highest-quality prompt variant observed),
+- the **modal tool-call sequence** (ordered list of tool calls taken across those occurrences),
+- the **recorded latency/cost baseline** (median and p95 latency, median cost, sample size).
+
+Then register the template in `templates/index.yaml` with:
+
+```yaml
+status: candidate
+```
+
+## Rule 2 — Demotion to archived
+
+If a template with `status: candidate` has its **next 20 uses** and either:
+
+- mean `quality_score < 3.5`, **or**
+- any use triggers a failure,
+
+then flip its `status` to `archived` and log the reason (quality drop vs. failure, with the offending occurrence ids).
+
+## Runner behavior
+
+Before executing a task, the runner **checks `templates/index.yaml`**. If a template exists whose `task_type` matches the task and whose `status` is not `archived`, the runner uses that template (prompt, tool-call sequence, and baseline) instead of improvising. Otherwise it executes the task normally and records the outcome for the promotion/demotion rules above.

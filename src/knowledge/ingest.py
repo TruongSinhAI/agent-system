@@ -149,23 +149,4 @@ Nine responsibilities live in this module:
 
    * ``KnowledgeBase.record(task_result)`` -- called from the task runner's
      ``finally`` block after every task (success or failure); it performs the
-     serialize + dedupe-upsert described above and never raises into the caller.
-   * ``KnowledgeBase.lookup(task_type, input_signature, k=3)`` -- retrieval
-     over the FTS5 index, returning the **k=3** best-matching captures for a
-     ``(task_type, input_signature)`` pair.
-
-   When today's logs exist, the store is backfilled from the day's **999 runs**
-   so live captures and historical traces share one consistent
-   ``seen_count``/``avg_latency_ms`` accounting.
-
-10. **Auto-ingest pipeline on task success** -- ``kb.ingest(task_record)`` is
-    called from the task executor's **success branch** (not the ``finally``
-    block, so failed tasks never pollute the store).  It extracts a five-field
-    projection of the finished task::
-
-        {
-          task_signature, tool_call_sequence, params, duration_ms,
-          output_hash
-        }
-
-    and appends one compact JSON record per task
+     serialize + ded
