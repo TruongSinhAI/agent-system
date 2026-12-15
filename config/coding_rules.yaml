@@ -6,31 +6,31 @@ verification:
     - build_ok
     - no_new_warnings
   evidence_required_for_success: true
-  success_definition:
-    replaces_implicit_self_reported_completion: true
-    self_reported_completion_is_not_success: true
-    implicit_completion_criterion_removed: true
+  success_predicate:
+    definition: machine_checkable_conjunction_of_all_required_checks
     evaluation_mode: all_required_checks_must_pass
-    required_before_marking_task_successful: true
-    required_checks:
-      test_suite:
+    self_reported_outcome_is_not_a_predicate_input: true
+    checks:
+      test_suite_exits_zero:
         requirement: project_test_suite_runs_and_exits_with_code_0
         verification_command: test_suite
         expected_exit_code: 0
         must_run: true
         skip_allowed: false
-      lint_and_type_check:
-        requirement: zero_new_errors_relative_to_pre_task_baseline
+      linter_and_type_checker_exit_zero:
+        requirement: linter_and_type_checker_exits_with_code_0
         verification_command: lint_and_type_check
-        comparison_baseline: pre_task_baseline
-        baseline_captured_at: task_start
-        expected_new_error_count: 0
-        pre_existing_errors_excluded_from_comparison: true
+        expected_exit_code: 0
         must_run: true
         skip_allowed: false
-      output_artifact:
-        requirement: claimed_output_artifact_exists_and_parses
-        applies_when: task_claims_an_output_artifact
+        new_error_tolerance:
+          comparison_baseline: pre_task_baseline
+          baseline_captured_at: task_start
+          expected_new_error_count: 0
+          pre_existing_errors_excluded_from_comparison: true
+      output_schema_validation:
+        requirement: claimed_output_passes_schema_validation_against_declared_contract
+        applies_when: task_declares_an_output_contract
         checks:
           - artifact_exists
           - artifact_parses
@@ -41,82 +41,22 @@ verification:
           - declared_schema
         verification_command: artifact_parser_and_schema_validator
         expected_exit_code: 0
-        must_run_when_artifact_claimed: true
+        must_run_when_contract_declared: true
         skip_allowed: false
+      no_silent_fallback:
+        requirement: no_silent_fallback_or_default_value_substitution_occurred
+        verification_command: fallback_and_default_substitution_detector
+        expected_exit_code: 0
+        must_run: true
+        skip_allowed: false
+        detected_conditions:
+          - silent_fallback_path_taken
+          - default_value_substituted_for_missing_input
+          - swallowed_error_returning_default
+          - hardcoded_stub_returned_in_place_of_real_result
+        any_detected_condition_status: failed
       verification_log:
         requirement: verification_commands_and_exit_codes_logged_to_per_task_record
         verification_command: per_task_verification_record_append
         expected_exit_code: 0
-        must_run: true
-        skip_allowed: false
-    success_recorded_only_when_all_required_checks_pass: true
-    any_required_check_failure_status: failure
-    any_required_check_unrunnable_status: unverifiable
-  per_task_verification_record:
-    location: per_task_record
-    append_only: true
-    required_fields:
-      - command
-      - exit_code
-      - stdout_or_artifact_reference
-      - baseline_comparison
-      - timestamp
-    logged_commands:
-      - test_suite
-      - lint_and_type_check
-      - artifact_parser_and_schema_validator
-    logged_exit_codes_required: true
-    missing_log_status: unverifiable
-    record_absent_blocks_verified_success: true
-  unverifiable:
-    definition: none_of_the_required_verification_checks_could_be_run
-    applies_when:
-      - test_suite_not_runnable_in_environment
-      - linter_or_type_checker_unavailable
-      - output_artifact_not_inspectable
-      - per_task_verification_record_not_writable
-    requires_stated_reason: true
-    requires_list_of_blocked_checks: true
-    counted_as_success: false
-    counted_as_failure: false
-    counted_in_success_rate_numerator: false
-    counted_in_success_rate_denominator: false
-    logged_distinctly_from_verified_success: true
-    logged_distinctly_from_unverified_success: true
-    logging:
-      stream_name: unverifiable_outcomes
-      never_coalesce_with_verified_success: true
-      never_coalesce_with_unverified_success: true
-    reverification_required_when_environment_available: true
-  per_task_fields:
-    self_reported_success:
-      description: agent_self_assessment_recorded_at_task_end
-      set_at: task_end
-      externally_confirmed: false
-      sufficient_for_success: false
-    verified_success:
-      description: externally_confirmed_outcome_set_only_when_evidence_check_passes
-      set_when: evidence_check_passes
-      requires_evidence: true
-      sufficient_for_success: true
-    unverifiable:
-      description: outcome_recorded_when_no_required_verification_check_could_be_run
-      set_when: no_required_check_was_runnable
-      sufficient_for_success: false
-      sufficient_for_failure: false
-  tracked_states:
-    - self_reported_success
-    - verified_success
-    - unverified_success
-    - unverifiable
-  unverified_success:
-    definition: self_reported_success_without_passing_evidence_check
-    third_tracked_state: true
-    prevents_coercion_into_success_bucket: true
-    counted_as_success: false
-    counted_as_failure: false
-    logged_distinctly_from_verified_success: true
-    logging:
-      stream_name: unverified_success_outcomes
-      never_coalesce_with_verified_success: true
-  success
+        must_run
