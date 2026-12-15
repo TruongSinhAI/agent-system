@@ -23,6 +23,10 @@ type and flags any type whose p90 has risen more than 20% week-over-week as `dri
 > `output_non_empty` / `schema_valid` / `latency_within_p95` / `no_retries` / `no_user_edit` blend.
 > Those are not implemented; the schema below replaces them.
 
+> §5 further redefines the *verdict* itself as `binary_exit_ok AND verifier_pass`. The flag keeps its
+> name and its position as the gate; what changes is that a clean exit alone no longer satisfies it.
+> The Quality Score in this section remains a pure observability signal and is never part of the gate.
+
 ## 2. `score_task`
 
 `score_task` is a single-pass, side-effect-free function. It never mutates the trace, never raises on
@@ -65,54 +69,4 @@ def score_task(trace: TaskTrace) -> Dict[str, object]:
     return {"total": total, "components": components}
 ```
 
-Each component is `0.0–1.0`; `total` is `0.0–100.0` at one decimal place. A trace with no
-`task_type` falls back to the global medians, and a trace with zero medians scores `1.0` on the three
-ratio components rather than being dropped.
-
-## 3. Persistence: `metrics/quality.jsonl`
-
-A post-task hook runs **after every task completion**, before the run is committed to the ledger. It
-is fire-and-forget: a failure inside the hook is logged and swallowed, and never alters the task's
-`success` verdict or exit code. The hook calls `score_task(trace)` and appends exactly one JSON line:
-
-```json
-{"task_id": "t-2024-0517-0042", "task_type": "repo_triage", "success": true, "quality_score": 87.5, "components": {"retries_used": 0.5, "tokens_consumed": 1.0, "wall_clock": 0.84, "knowledge_hits_used": 1.0}, "retry_count": 1, "tokens_consumed": 4120, "wall_clock_ms": 4210, "knowledge_hits": 3}
-```
-
-### 3.1 Record fields
-
-| Field | Type | Notes |
-| --- | --- | --- |
-| `task_id` | str | Unique task identifier, matches the run ledger |
-| `task_type` | str | Drives both median lookup and `--by task_type` grouping |
-| `success` | bool | Copied verbatim from the run verdict; never recomputed here |
-| `quality_score` | float | `total` from `score_task`; 0–100, one decimal place |
-| `components` | object | The four component values, verbatim from `score_task` |
-| `retry_count` | int | Number of retries observed for this task |
-| `tokens_consumed` | int | Total tokens billed for the task |
-| `wall_clock_ms` | int | Wall-clock task duration in milliseconds |
-| `knowledge_hits` | int | Knowledge-base hits used by the task |
-
-Lines are appended, never rewritten; `metrics/quality.jsonl` is rotated daily alongside the other
-metric streams.
-
-## 4. CLI: `quality report`
-
-`quality report` aggregates a trailing window of `metrics/quality.jsonl`, grouped by task type.
-
-```
-quality report --window 7d --by task_type
-```
-
-| Flag | Default | Notes |
-| --- | --- | --- |
-| `--window` | `24h` | Trailing window; accepts `h`, `d`, `w` suffixes |
-| `--by` | `task_type` | Grouping key; `task_type` is the only supported value today |
-
-Per task type the report prints the count of records, the p50 and p90 of `quality_score`, and a
-`drifting` flag set when that type's p90 has risen by more than 20% relative to the same window one
-week earlier. A type with no comparable prior window is reported as `drifting: -` rather than `false`.
-
-```
-$ quality report --window 7d --by task_type
-task_type        n    p50     p9
+Each component is `0.0–1.0`; `total` is `0.0–100.

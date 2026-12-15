@@ -223,25 +223,4 @@ regression_watch:
   trigger:
     condition: drop
     threshold_percentage_points: 10
-    comparison: short_mean < long_mean - 10
-    min_short_window_attempts: 20           # suppress on thin samples
-    min_long_window_attempts: 100
-  monitored_task_types:
-    - code_edit
-    - code
-
-# -----------------------------------------------------------------------------
-# WEEKLY QUALITY REVIEW
-# (3) Weekly flagging rule. Any task_type breaching either threshold is listed
-# for prompt review in reports/quality_weekly.md. Flagging is advisory only; it
-# does not block execution or change routing thresholds.
-# -----------------------------------------------------------------------------
-weekly_quality_review:
-  enabled: true
-  window_days: 7
-  report_path: reports/quality_weekly.md
-  min_attempts: 20                          # suppress on thin samples
-  thresholds:
-    avg_retries: 0.5                        # strictly greater than -> flag
-    success_degraded_rate: 0.10             # > 10% of attempts -> flag
-  condition: avg_retries > 0.
+    comparison: short_mean
