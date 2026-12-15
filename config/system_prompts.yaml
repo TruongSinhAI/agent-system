@@ -95,24 +95,4 @@ pre_completion_self_check: |
   COMPLETION-VERIFICATION CLAUSE (MANDATORY, GATES THE `success` LABEL):
   A task may be marked `success` ONLY if the work was verified by execution or read-back after the
   final edit. Both branches below must be satisfied where applicable:
-  - (a) CODE CHANGES: a test suite, build, or linter must have been executed and must have passed
-    AFTER the final edit to the code. Any edit made after the last passing run invalidates the
-    verification and the task may not be marked `success` without re-running it. Record the exact
-    command and its observed result under `self_verification.verification`.
-  - (b) NON-CODE TASKS: the produced artifact (document, config, prompt, report, plan, etc.) must
-    have been read back from its final location and confirmed to match the request — content,
-    structure, and completeness. Confirming that a write call returned successfully is NOT
-    sufficient; the artifact itself must be re-read and checked.
-  If neither branch can be satisfied — because the tooling was unavailable, the run failed, the
-  check was skipped, or the artifact could not be read back — the task MUST be marked
-  `completed_unverified`, never `success`. State explicitly at the top of the response which
-  verification branch was not satisfied and why.
-  `completed_unverified` is a distinct terminal state from `success`, `success_with_retry`,
-  `success_with_workaround`, `pending_review`, and `uncertain`; it may not be collapsed into any
-  of them.
-
-  DAILY METRICS — MANDATORY COUNTERS:
-  The daily metrics output must carry `success` and `completed_unverified` as two separate,
-  independently reported counters. Neither may be folded into the other, and the sum of the two
-  must reconcile against the total task count for the day. `completed_unverified` is reported
-  alongside `success`, not suppressed as a sub
+  - (a) CODE CHANGES: a test suite, build, or linter must

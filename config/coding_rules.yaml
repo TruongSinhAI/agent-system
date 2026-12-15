@@ -1,4 +1,3 @@
-```yaml
 principles:
   think_before_coding: true
   simplicity_first: true
@@ -10,6 +9,23 @@ enforcement:
   max_line_length: 120
   require_tests: true
   yagni_strict: true
+
+success_criteria:
+  require_objective_check: true
+  allowed_checks:
+    - test_suite_pass
+    - lint_clean
+    - schema_validation
+    - build_exit_0
+
+task_telemetry:
+  record:
+    - attempts
+    - retries
+    - human_corrections
+    - confidence
+    - kb_entries_used
+  count_clean_success: retries == 0
 
 failure_signal:
   near_miss_logging:
@@ -71,19 +87,28 @@ weekly_summary_report:
     aggregation: group_by_cause_with_count
   success_rate_report:
     required: true
+    reported_success_rate_redefined_as: clean_success_rate
+    rationale: retries_must_be_visible_in_headline_metric
     report_both_figures_side_by_side: true
-    headline_figure: verified_success_rate
-    headline_success_rate:
-      name: verified_success_rate
-      basis: task_records_with_machine_checkable_criterion_passed
+    headline_figure: clean_success_rate
+    clean_success_rate:
+      name: clean_success_rate
+      basis: task_records_with_machine_checkable_criterion_passed_and_retries_zero
+      success_condition: retries == 0
+      requires_objective_check: true
+      objective_check_source: success_criteria.allowed_checks
+      counts_retried_tasks_as_success: false
       excludes_self_reported: true
     secondary_figure: self_reported_success_rate
     self_reported_success_rate:
       name: self_reported_success_rate
       basis: task_records_tagged_self_reported
       includes_self_reported: true
+      includes_retried_tasks: true
     side_by_side_output_required: true
     never_report_headline_without_secondary: true
+    retries_visible: true
+    gap_between_figures_required: true
   unverified_rate:
     required: true
     first_class_tracked_metric: true
@@ -92,4 +117,3 @@ weekly_summary_report:
       - failed_tasks
     basis: task_records_with_status_unverified
     report
-```
