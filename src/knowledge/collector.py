@@ -71,6 +71,27 @@ signature with ``seen_count >= :data:`PROMOTE_MIN_SEEN_COUNT`` is written to
 ``knowledge/entries/<slug>.md`` as a durable recipe, and the promoted set is
 tracked in ``knowledge/entries/.promoted.json`` so promotion stays idempotent.
 
+Auto-capture pipeline
+---------------------
+:class:`KnowledgeCollector` is the unconditional success-branch hook.  Every
+successful task result is hashed over the tuple
+``(task_signature, tool_sequence, resolved_parameters, duration_ms)`` to form
+a ``recipe_hash``; observations are accumulated in
+``knowledge/playbooks.jsonl``.  Once the same signature has been observed
+:data:`AUTO_CAPTURE_MIN_OBSERVATIONS` times, a canonical ``playbook`` entry is
+written to the knowledge base carrying ``signature``, ``winning_recipe`` (the
+lowest-duration observed recipe), ``avg_duration``, ``success_count`` and
+``last_used``.  It is called from the task executor's success branch::
+
+    from src.core.knowledge import KnowledgeCollector
+
+    KnowledgeCollector().record(task_result)
+
+A nightly ``kb dedupe`` job (:py:meth:`KnowledgeCollector.dedupe`, scheduled
+by :class:`NightlyDeduper`) merges near-duplicate signatures whose normalised
+token similarity reaches :data:`DEDUPE_SIMILARITY_THRESHOLD`, folding the
+loser's counters into the winner and rewriting the playbook file.
+
 Wiring
 ------
 Register the hook once, at executor construction time::
@@ -94,6 +115,13 @@ fires on success and failure alike, and schedules the nightly promotion job::
 
     install_post_task_collector(task_runner)
 
+:func:`install_auto_capture` wires :meth:`KnowledgeCollector.record` into the
+executor's success branch and schedules the nightly ``kb dedupe`` job::
+
+    from src.core.knowledge import install_auto_capture
+
+    install_auto_capture(executor)
+
 Public API
 ----------
 ``Collector.record(task)``            -> append one capture record (gated)
@@ -109,52 +137,5 @@ Public API
 ``PostTaskCollector.record(task, outcome)`` -> append/merge one post-task record
 ``PostTaskCollector.promote()``       -> promote seen_count >= 3 signatures to ``*.md``
 ``install_post_task_collector(target)`` -> wire the collector into a runner's finally block
-"""
-
-from __future__ import annotations
-
-import hashlib
-import json
-import os
-import re
-import sqlite3
-import threading
-import time
-from contextlib import closing
-from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
-
-KNOWLEDGE_DIR = Path(os.environ.get("KNOWLEDGE_DIR", "knowledge"))
-ENTRIES_JSONL = KNOWLEDGE_DIR / "entries.jsonl"
-ENTRIES_YAML = KNOWLEDGE_DIR / "entries.yaml"
-INDEX_SQLITE = KNOWLEDGE_DIR / "index.sqlite"
-ENTRIES_MD_DIR = KNOWLEDGE_DIR / "entries"
-PROMOTED_MARKER = ENTRIES_MD_DIR / ".promoted.json"
-
-#: A candidate is recorded only when its score is >= this value.
-INTERESTINGNESS_THRESHOLD = 1.0
-#: An intent_class is "rare" while it has been seen fewer than this many times.
-INTENT_SEEN_THRESHOLD = 3
-#: Quantile of the recorded-duration distribution used as the "slow" bar.
-P95_QUANTILE = 0.95
-#: Window of recent durations used to estimate the p95 bar.
-P95_WINDOW = 512
-#: Clusters with at least this many occurrences become proven recipes.
-COMPACTION_MIN_OCCURRENCES = 5
-#: Interval between compaction runs.
-COMPACTION_INTERVAL = timedelta(hours=24)
-#: Characters of the task input folded into ``task_signature``.
-SIGNATURE_INPUT_PREFIX = 200
-#: Signatures with at least this many occurrences become durable ``*.md`` recipes.
-PROMOTE_MIN_SEEN_COUNT = 3
-#: Interval between post-task promotion runs.
-PROMOTION_INTERVAL = timedelta(hours=24)
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _iso(ts: datetime)
+``recipe_hash(signature, tools, params, duration_ms)`` -> tuple hash for auto-capture
+``KnowledgeCollector.record(task_result)`` -> accumulate an observation

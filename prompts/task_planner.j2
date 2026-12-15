@@ -1,3 +1,6 @@
+{% if kb_entries %}### Known-good playbooks for similar tasks (use as default plan, deviate only with justification) {% for e in kb_entries %} - {{e.signature }}: {{e.winning_recipe }} (used {{e.success_count}}x, avg {{e.avg_duration}}ms) {% endfor %}{% endif %}
+{# retrieval wiring: kb_entries = knowledge_base.retrieve(query=task_signature, top_k=3, order_by="success_count desc, avg_duration asc") #}
+{# metric: {% if kb_entries %} metrics.increment("kb_hit", value=len(kb_entries)) {% endif %} #}
 {{#if kb_matches}}## Prior successful approaches for similar tasks
 {{#each (limit kb_matches 3)}}- {{title}}: {{steps}} (used successfully {{occurrences}}x, avg {{avg_latency}}ms)
 {{/each}}{{else}}## Prior successful approaches

@@ -8,17 +8,33 @@ a compact table.
 
 Command groups
 --------------
+kb list --limit N
+    Walk the store in insertion order and print the first `N` entries as a
+    compact table (id, timestamp, tags, truncated body). `--limit` caps the
+    table; omitting it prints the whole store, which is only sane for small
+    bases, so it is the knob to reach for when skimming by hand.
+
+    kb list --limit 20
+
 kb search "<query>" --k 5
     Hybrid retrieval over `knowledge/base.jsonl`. Each entry is scored twice and
-    the two scores are fused: a BM25 pass over the entry's text and tags for
-    lexical matches, and a vector cosine pass over the entry embedding when an
-    embedding backend is configured (BM25 alone otherwise, so the same
+    the two scores are fused: a BM25 pass over the entry's title, body and tags
+    for lexical matches, and a vector cosine pass over the entry embedding when
+    an embedding backend is configured (BM25 alone otherwise, so the same
     invocation works offline and online). `--k` caps the result table at the
     top `k` matches (default 5); each row carries the entry id, the fused score,
     which of the two passes contributed it, and a snippet around the best
     matching span, so every hit is traceable back to its provenance id.
 
     kb search "how do we handle a failed migration" --k 5
+
+kb show <entry_id>
+    Print one entry in full: id, timestamp, every tag, the complete body with no
+    truncation, and the access record that retrieval scores against (last
+    access, hit count). This is the way to read a hit from `kb list` or
+    `kb search` without opening `knowledge/base.jsonl` by hand.
+
+    kb show kb-0142
 
 kb add --text "<text>" --tags <tag,...>
     Append a new entry to `knowledge/base.jsonl`, assigning it a fresh entry id
@@ -39,11 +55,39 @@ kb promote <entry_id> --to-playbook
 
     kb promote kb-0142 --to-playbook migration-safety
 
+kb seed --from-log <path>
+    Bulk-import historical successful runs from a run log at `<path>`, turning
+    the store from hand-curated entries into one bootstrapped from real work.
+    Each successful run in the log contributes its statement, the steps that
+    worked, and the tags inferred from them, and is appended with a fresh entry
+    id and the run's own timestamp rather than the import time, so growth-rate
+    and staleness accounting stay honest. Entries already present -- matched on
+    the run id recorded in the log -- are skipped, which makes seeding
+    re-runnable over the same log without duplicating the corpus.
+
+    kb seed --from-log runs/successes-2024.jsonl
+
+kb prune --older-than 90d --unused
+    Drop entries that have stopped earning their place. `--older-than 90d`
+    selects entries whose last access is older than the given window (the
+    duration is `90d`, `4w`, or a bare day count); `--unused` additionally
+    restricts the sweep to entries that have never been cited by a retrieval.
+    Pruned entries are moved to `knowledge/pruned.jsonl` rather than deleted, so
+    the store is recoverable, and the command prints how many entries it retired
+    per tag.
+
+    kb prune --older-than 90d --unused
+
 kb stats
     Print a compact summary of the store:
 
       * entry count,
+      * hit rate, i.e. the share of retrievals that returned at least one entry
+        above the score floor, so a store that is large but never cited is
+        visible as such,
       * growth rate, i.e. entries added per day over the observed window,
+      * the top 10 most reused entries, ranked by how many retrievals cited
+        each one,
       * the top 10 recurring tags, ranked by how often each tag appears across
         the store,
       * the stale-entry count, i.e. entries whose last access is more than 30
@@ -71,14 +115,16 @@ into the system prompt as a `RELEVANT PRIOR WORK` block placed ahead of the task
 body, followed by the always-on playbooks promoted with `kb promote
 --to-playbook`. The entry IDs that were actually injected are logged to the
 task's outcome record, so access recency is measured rather than guessed: those
-records are what `kb stats` counts as stale past the 30-day window and what its
-growth rate is computed over.
+records are what `kb stats` counts as stale past the 30-day window, what its
+hit rate and most-reused ranking are computed over, and what `kb prune
+--older-than 90d --unused` sweeps.
 
 Registration
 ------------
-The `kb` group is registered in the main argparse/click tree alongside the
-existing command groups, as `main.kb`, so it is reachable as `kb <subcommand>`
-from the same top-level parser, with `search`, `add`, `promote`, `stats`, and
-`export` as its verbs. The default output is a human-readable compact table;
-`--json` is accepted on every subcommand for scripting.
+The `kb` group is registered in the main argparse/click tree in
+`src/cli/main.py` alongside the existing command groups, as `main.kb`, so it is
+reachable as `kb <subcommand>` from the same top-level parser, with `list`,
+`search`, `show`, `add`, `promote`, `seed`, `prune`, `stats`, and `export` as
+its verbs. The default output is a human-readable compact table; `--json` is
+accepted on every subcommand for scripting.
 """
