@@ -12,6 +12,8 @@ No task may be reported as `success` on the basis of an intention, an emitted to
 
 **Rationale (negative-control gap):** A period in which 252/252 tasks reported `success` with 0 failures over 7 days is not evidence of health — it is evidence that the success detector has never been exercised. With zero negative examples, the detector's sensitivity is unknown. This specification therefore mandates (a) a machine-checkable completion assertion for every task type, (b) an honest `unverified` state when no assertion exists, and (c) **seeded canary tasks** that are known to fail, so the detector is provably capable of reporting failure.
 
+**Rationale (perfect-score gap):** A 100% success rate is a **warning signal, not a clean bill of health**. This specification treats a sustained zero-failure record as evidence about the *detector*, not about the *system*. Accordingly, every task must emit an explicit **expected-output assertion** before it may be marked `success` (Section 3.7), every task record must declare the depth at which it was verified (`verify_depth`, Section 5.1), and any 7-day window with 0 failures at >50 tasks/day is flagged `unverified_success_suspected` and audited via a shadow run (Section 7).
+
 ---
 
 ## 2. Verification gate
@@ -20,133 +22,7 @@ Execution order for every task:
 
 1. Execute the task.
 2. Select the task category (Section 3).
-3. Evaluate **all** criteria in `success_criteria` for that category.
-4. Assign `status` and `confidence_score` (Section 5).
-5. Append the task record to the run log (Section 6).
-
-If any criterion fails → `status: failed`.
-If any criterion is *not evaluable* (no observable check available) → `status: unverified`.
-Only if **all** criteria pass → `status: success`.
-
-Canary tasks follow the same path, with no exemption (Section 8).
-
----
-
-## 3. `success_criteria` by task category
-
-Every task category **must** define at least one machine-checkable completion assertion. A category whose assertions are all human-judgement or self-reported is not a valid category — it is `unverified` by construction.
-
-### 3.1 `file_write`
-
-| Criterion | Check |
-|---|---|
-| `file_exists` | Path resolves to a regular file, non-symlink-escaped |
-| `file_parses` | Content parses under the target format's parser (YAML/JSON/TOML/AST for code) |
-| `content_non_empty` | Size > 0 bytes |
-| `content_matches_intent` | Written bytes equal the intended payload (hash or exact compare) |
-
-### 3.2 `api_call`
-
-| Criterion | Check |
-|---|---|
-| `status_2xx` | HTTP response code ∈ [200, 299] |
-| `body_non_empty` | Response body length > 0 after decode |
-| `schema_valid` | Body validates against the declared response schema, if one exists |
-| `no_error_field` | No top-level `error` / `errors` key in a parsed JSON body |
-
-### 3.3 `code_gen`
-
-| Criterion | Check |
-|---|---|
-| `compiles` | Language's compile/type-check step exits 0 |
-| `passes_lint` | Configured linter exits 0 (no errors; warnings permitted and logged) |
-| `parses` | Snippet is syntactically valid in the target language |
-| `tests_pass` | Relevant test selector exits 0, if a test target exists for the snippet |
-
-### 3.4 `shell_command`
-
-| Criterion | Check |
-|---|---|
-| `exit_code_zero` | Process exit status == 0 |
-| `stderr_clean` | No fatal/error lines on stderr |
-| `expected_artifact` | Declared side effect (file, process, port) is observable |
-
-### 3.5 `data_transform`
-
-| Criterion | Check |
-|---|---|
-| `row_count_matches` | Output record count == expected count or documented delta |
-| `schema_preserved` | Output schema matches declared target schema |
-| `no_null_key_fields` | Declared key fields contain no nulls |
-
-### 3.6 `research` / `summarize` (non-side-effecting)
-
-| Criterion | Check |
-|---|---|
-| `source_cited` | ≥1 resolvable citation present |
-| `claim_supported` | Each claim maps to a cited source span |
-
-> If a category has no defined criteria, the task is **`unverified`** by default. Adding a category requires defining criteria first.
-
----
-
-## 4. Status vocabulary
-
-| Status | Meaning |
-|---|---|
-| `success` | All `success_criteria` evaluated and passed |
-| `failed` | At least one criterion evaluated and failed |
-| `unverified` | Outcome unknown — criteria could not be evaluated, or the category defines no criteria |
-| `skipped` | Task not attempted (precondition unmet) |
-
-**Rule:** `unverified` is a terminal, honest state. Escalating an `unverified` task to `success` without a passing verification record is a protocol violation.
-
-**Rule:** `success` is *not* the complement of `failed`. A run with 0 `failed` tasks and many `unverified` tasks is a broken verification pipeline, not a healthy one.
-
----
-
-## 5. `confidence_score`
-
-Every task record carries a `confidence_score` in `[0.0, 1.0]`:
-
-| Condition | `confidence_score` |
-|---|---|
-| Verified — all criteria evaluated and passed | `1.0` |
-| Inferred — outcome asserted without direct observation (e.g., derived from a related signal, partial evidence) | `0.6` |
-| Unverified — outcome not observed | `0.2` |
-
-Notes:
-- `confidence_score` is assigned from the status, not chosen freely.
-- A `failed` task records `0.2`.
-- A `skipped` task records `0.2`.
-- Any run whose aggregate mean `confidence_score` < `0.8` is flagged `low_confidence_run` in the log header.
-
----
-
-## 6. Run log record schema
-
-```yaml
-run_log:
-  run_id: string            # unique per run
-  started_at: ISO-8601
-  finished_at: ISO-8601
-  mean_confidence_score: float
-  flags: [low_confidence_run, canary_missed, canary_not_run]   # optional
-
-  # Counters are tracked separately and are never summed into a single
-  # "success" figure. Verified success is the only count that may be
-  # reported as success.
-  counters:
-    verified_success: int   # status == success AND all criteria result == pass
-    unverified_success: int # recorded/asserted as success with no passing
-                            # verification record (includes unverified tasks
-                            # and any success escalated without evidence)
-    canary_caught: int      # canary tasks correctly recorded as failed
-
-  tasks:
-    - task_id: string
-      category: file_write | api_call | code_gen | shell_command | data_transform | research | summarize
-      description: string
-      status: success | failed | unverified | skipped
-      confidence_score: float   # 1.0 | 0.6 | 0.2
-      is_canary: bool           # true
+3. Emit or confirm the **expected-output assertion** for that category (Section 3.7). A task with no declared assertion may not proceed to step 4 as `success`.
+4. Evaluate **all** criteria in `success_criteria` for that category.
+5. Record `verify_depth` (Section 5.1) — the highest assertion tier actually evaluated.
+6. Assign `status` and `
