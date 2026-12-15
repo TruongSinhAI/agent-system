@@ -53,6 +53,12 @@ The empty base is now bootstrapped by a versioned JSONL store whose entries carr
 clusters), and read back by a retrieval hook in the task planner that injects the top-3 matching entries into the
 system prompt before execution.
 
+The empty base is now bootstrapped by an auto-capture pipeline: after each task completes, a structured record
+`{task_type, intent, tool_sequence, inputs_hash, duration_ms, token_cost, output_signature, reused_from}` is appended to
+`knowledge/base.jsonl`, a `kb seed --last 30d` CLI command backfills the last 30 days of the 1140 daily tasks into the
+store, and a `kb query --type <task_type>` lookup injects the top-3 matching prior traces into the planner prompt as
+few-shot exemplars.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
@@ -74,14 +80,4 @@ system prompt before execution.
   `{task_id, intent, tools_used, params_hash, duration_ms, outcome, reusable_pattern}` to `knowledge/base.jsonl` (see below)
 - Compaction job: `scripts/kb_compact.py`, nightly, clusters records
 - Auto-capture pipeline: after every completed task, appends one structured record
-  `{task_id, timestamp, task_type, input_signature, tool_sequence, duration_ms, outcome, notes}` to `knowledge/base.jsonl`
-- Store writer: `KnowledgeStore.append()` in `core/knowledge_store.py` — dedupes on the `input_signature` hash and caps
-  the store at 50k entries with LRU eviction
-- Seed run: first 20 entries seeded from today's 1089 tasks by replaying the task log
-- Post-task ingest hook: `kb_ingest` — runs after every successful task and writes one entry in the strict schema
-  `{id, timestamp, task_type, prompt_hash, inputs_summary, action_taken, outcome, confidence, tags[], superseded_by}`
-  when the `task_type` is new, the duration exceeds 2x the moving average for that
-- Back-fill job: `scripts/kb_backfill.py` — seeds 200-
-- Versioned store schema: `{id, created_at, task_type, trigger_pattern, resolution, confidence, source_task_id, tags[]}` — one JSON line per entry in `knowledge/base.jsonl`
-- Seed run: the 20 most-repeated task signatures from today's 1137 executions, clustered by normalized task template and reduced to the top clusters
-- Retrieval hook: task planner step that queries the store and injects the top-3 matching
+  `{task_id, timestamp, task_type, input_signature, tool_sequence, duration_ms, outcome, notes}` to

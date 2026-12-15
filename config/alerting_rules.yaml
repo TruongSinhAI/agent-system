@@ -1,0 +1,145 @@
+```python
+"""Hourly distribution-drift alerting.
+
+Replaces the previous failure-count alert, which was dead code at 0 failures.
+All rules are evaluated on an hourly cadence; baselines are trailing 7-day
+windows computed from the same hourly series.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Iterable, Mapping, Sequence
+
+BASELINE_WINDOW = timedelta(days=7)
+SUCCESS_RATE_FLOOR = 0.995
+SUCCESS_RATE_CONSECUTIVE_HOURS = 3
+DURATION_DRIFT_LIMIT = 0.25
+COST_DRIFT_LIMIT = 0.20
+TASK_TYPE_SHARE_LIMIT = 0.40
+
+
+@dataclass(frozen=True)
+class HourBucket:
+    hour: datetime
+    durations_s: Sequence[float]
+    token_costs: Sequence[float]
+    task_types: Mapping[str, int]
+    completed: int
+    succeeded: int
+
+
+@dataclass
+class Alert:
+    rule: str
+    hour: datetime
+    observed: float
+    threshold: float
+    detail: str = ""
+
+
+def _p95(values: Sequence[float]) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, int(round(0.95 * (len(ordered) - 1))))
+    return ordered[idx]
+
+
+def _mean(values: Sequence[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
+def _baseline(series: Sequence[HourBucket], hour: datetime) -> Sequence[HourBucket]:
+    start = hour - BASELINE_WINDOW
+    return [b for b in series if start <= b.hour < hour]
+
+
+def check_duration_drift(bucket: HourBucket, baseline: Sequence[HourBucket]) -> Alert | None:
+    base = _p95([d for b in baseline for d in b.durations_s])
+    observed = _p95(bucket.durations_s)
+    if base <= 0 or observed <= base * (1 + DURATION_DRIFT_LIMIT):
+        return None
+    return Alert(
+        rule="duration_p95_drift",
+        hour=bucket.hour,
+        observed=observed / base,
+        threshold=1 + DURATION_DRIFT_LIMIT,
+        detail=f"p95 {observed:.1f}s vs baseline {base:.1f}s",
+    )
+
+
+def check_cost_drift(bucket: HourBucket, baseline: Sequence[HourBucket]) -> Alert | None:
+    base = _mean([c for b in baseline for c in b.token_costs])
+    observed = _mean(bucket.token_costs)
+    if base <= 0 or observed <= base * (1 + COST_DRIFT_LIMIT):
+        return None
+    return Alert(
+        rule="token_cost_drift",
+        hour=bucket.hour,
+        observed=observed / base,
+        threshold=1 + COST_DRIFT_LIMIT,
+        detail=f"mean cost {observed:.4f} vs baseline {base:.4f}",
+    )
+
+
+def check_task_type_concentration(bucket: HourBucket) -> Alert | None:
+    total = sum(bucket.task_types.values())
+    if total == 0:
+        return None
+    task_type, count = max(bucket.task_types.items(), key=lambda kv: kv[1])
+    share = count / total
+    if share <= TASK_TYPE_SHARE_LIMIT:
+        return None
+    return Alert(
+        rule="task_type_concentration",
+        hour=bucket.hour,
+        observed=share,
+        threshold=TASK_TYPE_SHARE_LIMIT,
+        detail=f"{task_type} at {share:.1%} of {total} tasks",
+    )
+
+
+def check_success_rate(
+    bucket: HourBucket, recent: Sequence[HourBucket]
+) -> Alert | None:
+    if bucket.completed == 0:
+        return None
+    rate = bucket.succeeded / bucket.completed
+    if rate >= SUCCESS_RATE_FLOOR:
+        return None
+    window = list(recent[-(SUCCESS_RATE_CONSECUTIVE_HOURS - 1):])
+    consecutive = all(b.completed > 0 and b.succeeded / b.completed < SUCCESS_RATE_FLOOR for b in window)
+    if not consecutive:
+        return None
+    return Alert(
+        rule="success_rate_floor",
+        hour=bucket.hour,
+        observed=rate,
+        threshold=SUCCESS_RATE_FLOOR,
+        detail=f"{SUCCESS_RATE_CONSECUTIVE_HOURS} consecutive hours below floor",
+    )
+
+
+def evaluate_hour(
+    bucket: HourBucket, series: Sequence[HourBucket]
+) -> list[Alert]:
+    baseline = _baseline(series, bucket.hour)
+    recent = [b for b in series if b.hour < bucket.hour]
+    checks = (
+        check_duration_drift(bucket, baseline),
+        check_cost_drift(bucket, baseline),
+        check_task_type_concentration(bucket),
+        check_success_rate(bucket, recent),
+    )
+    return [a for a in checks if a is not None]
+
+
+def evaluate_series(series: Iterable[HourBucket]) -> list[Alert]:
+    ordered = sorted(series, key=lambda b: b.hour)
+    alerts: list[Alert] = []
+    for bucket in ordered:
+        alerts.extend(evaluate_hour(bucket, ordered))
+    return alerts
+```

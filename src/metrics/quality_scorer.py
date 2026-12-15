@@ -50,4 +50,87 @@ TRUNCATION_MARKERS = ("...", "[truncated]", "…", "<cut>", "[cut]", "truncated]
 
 # Weights for the composite. The composite is informational; the gate is still `success`.
 WEIGHTS = {
-    "latency_z
+    "latency_z": 0.30,
+    "token_cost_z": 0.25,
+    "retry_count": 0.15,
+    "output_completeness": 0.30,
+}
+
+
+@dataclass(frozen=True)
+class QualitySubScores:
+    latency_z: float
+    token_cost_z: float
+    retry_count: int
+    output_completeness: float
+    composite: float
+
+
+def _clip(z: float) -> float:
+    return max(-Z_CLIP, min(Z_CLIP, z))
+
+
+def _completeness(artifact: Any, schema: Mapping[str, Any] | None) -> float:
+    """Three checks, one third of the score each: non-empty, schema-valid, untruncated."""
+    score = 0.0
+    if artifact:
+        score += 1 / 3
+    if schema is None or _schema_valid(artifact, schema):
+        score += 1 / 3
+    if not _has_truncation_marker(artifact):
+        score += 1 / 3
+    return score
+
+
+def _has_truncation_marker(artifact: Any) -> bool:
+    if not isinstance(artifact, str):
+        return False
+    folded = artifact.casefold()
+    return any(marker in folded for marker in TRUNCATION_MARKERS)
+
+
+class QualityScorer:
+    """Evaluates one finished run. Never raises; never touches the gate."""
+
+    def score(self, result: Mapping[str, Any], dist: Mapping[str, Any]) -> QualitySubScores:
+        latency_ms = float(result.get("latency_ms") or 0.0)
+        tokens = float(result.get("tokens_consumed") or 0.0)
+        retries = int(result.get("retry_count") or 0)
+
+        latency_z = _clip(_z(latency_ms, dist.get("latency_p50_ms"), dist.get("latency_mad_ms")))
+        token_cost_z = _clip(_z(tokens, dist.get("token_p50"), dist.get("token_mad")))
+        completeness = _completeness(result.get("artifact"), result.get("artifact_schema"))
+
+        composite = (
+            WEIGHTS["latency_z"] * _normalise_z(latency_z)
+            + WEIGHTS["token_cost_z"] * _normalise_z(token_cost_z)
+            + WEIGHTS["retry_count"] * _normalise_retries(retries)
+            + WEIGHTS["output_completeness"] * completeness
+        )
+
+        return QualitySubScores(
+            latency_z=round(latency_z, 4),
+            token_cost_z=round(token_cost_z, 4),
+            retry_count=retries,
+            output_completeness=round(completeness, 4),
+            composite=round(composite, 4),
+        )
+```
+
+## 3. Multi-dimensional `quality` score (replaces the binary flag as the reported metric)
+
+The four sub-scores above are per-run and unbounded. The metric that dashboards and reviews actually
+read is a single **multi-dimensional quality score**, which replaces the binary `success` flag as the
+reported and ranked outcome for a task. `success` is retained only as the gate in the runner's exit
+path; it is no longer what the dashboard, the review queue, or the CLI sort on.
+
+```
+quality = w1 * output_validated
+        + w2 * latency_percentile_score
+        + w3 * (1 - normalized_token_cost)
+        + w4 * user_acceptance
+```
+
+| Term | Range | Definition |
+| --- | --- | --- |
+| `output_validated` | 0–1 | 1.0 if the artifact is non-empty, schema-valid, and free of
