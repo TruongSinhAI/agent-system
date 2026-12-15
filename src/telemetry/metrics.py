@@ -1,75 +1,65 @@
-"""Task telemetry: rich per-task metrics and near-miss detection.
+Task telemetry: per-task metrics, emitted as JSON lines and summarised daily.
 
-Extends binary success/failure tracking with:
+Replaces the old binary success/failure counter with structured collection.
+Every completed task appends exactly one JSON line to
+``data/metrics/tasks.jsonl``::
 
-* wall-clock duration
-* retry count
-* token usage and USD cost
-* tool-call count
-* a ``near_miss`` flag, set when ``retries > 0`` OR the duration exceeds the
-  95th percentile for that task type
+    {
+      "task_id": "task-0187",
+      "timestamp": "2024-05-17T09:12:44.512310Z",
+      "status": "failure",
+      "duration_ms": 1284,
+      "token_in": 3120,
+      "token_out": 842,
+      "tool_call_count": 6,
+      "retry_count": 1,
+      "verifier_score": 0.87,
+      "error_class": "verifier_rejected"
+    }
 
-Records are appended as JSON lines to ``metrics/tasks.jsonl`` and summarised
-via the ``metrics report --window 7d`` CLI.
+``status`` is ``"success"`` or ``"failure"``.  ``error_class`` is ``null`` on
+success and a stable, low-cardinality class on failure (see
+``KNOWN_ERROR_CLASSES``).
+
+Aggregation lives in ``src/telemetry/report.py``, which renders a daily
+summary (p50/p95 latency, mean tokens/task, retry rate, mean verifier
+score) plus a week-over-week delta.
+
 """
 
 from __future__ import annotations
 
-import argparse
 import json
-import math
 import os
-import sys
 import time
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Iterator, Optional
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
-DEFAULT_METRICS_PATH = Path("metrics/tasks.jsonl")
-DEFAULT_WINDOW = "7d"
-NEAR_MISS_PERCENTILE = 95  # percentile threshold for duration-based near-miss
-MIN_BASELINE_SAMPLES = 20  # minimum samples per type before using per-type p95
+DEFAULT_METRICS_PATH = Path("data/metrics/tasks.jsonl")
+METRICS_PATH_ENV = "TASK_METRICS_PATH"
 
-# ---------------------------------------------------------------------------
-# Data model
-# ---------------------------------------------------------------------------
+STATUS_SUCCESS = "success"
+STATUS_FAILURE = "failure"
+VALID_STATUSES = frozenset({STATUS_SUCCESS, STATUS_FAILURE})
 
-@dataclass
-class TaskRecord:
-    task_id: str
-    task_type: str
-    started_at: float
-    ended_at: float
-    duration_s: float
-    success: bool
-    retries: int
-    input_tokens: int
-    output_tokens: int
-    cost_usd: float
-    tool_calls: int
-    near_miss: bool
-    near_miss_reason: Optional[str] = None
-    p95_threshold_s: Optional[float] = None
+ERROR_TIMEOUT = "timeout"
+ERROR_VERIFIER_REJECTED = "verifier_rejected"
+ERROR_TOOL = "tool_error"
+ERROR_MODEL = "model_error"
+ERROR_INTERNAL = "internal"
 
-
-# ---------------------------------------------------------------------------
-# Percentile helper
-# ---------------------------------------------------------------------------
-
-def percentile(values: list[float], q: float) -> Optional[float]:
-    """Return the q-th percentile (0-100) using linear interpolation."""
-    if not values:
-        return None
-    s = sorted(values)
-    n = len(s)
-    pos = (n - 1) * (q / 100.0)
-    lo = int(math.floor(pos))
-    hi = int(math.ceil(pos))
-    if lo == hi:
-        return s[lo]
-    frac = pos - lo
-    return s[lo] + frac * (s[hi] - s[
+KNOWN_ERROR_CLASSES = frozenset(
+    {
+        ERROR_TIMEOUT,
+        ERROR_VERIFIER_REJECTED,
+        ERROR_TOOL,
+        ERROR_MODEL,
+        ERROR_INTERNAL,
+    }

@@ -1,0 +1,97 @@
+```yaml
+version: 1
+description: >
+  Weighted 0-1 grading rubric for task evaluation. Replaces the previous
+  boolean success gate with a continuous score, a three-band outcome
+  classification, and per-dimension justification requirements.
+
+scoring:
+  scale: [0.0, 1.0]
+  aggregation: weighted_sum
+  # Dimension weights MUST sum to exactly 1.0. Validated at load time.
+  dimensions:
+    correctness:
+      weight: 0.40
+      description: >
+        Factual and logical accuracy of the result. Are the outputs,
+        claims, and final artifacts correct with respect to the task?
+    completeness:
+      weight: 0.25
+      description: >
+        Coverage of every requirement stated in the task spec. Any
+        explicitly requested item that is missing or only partially
+        delivered reduces this score.
+    efficiency:
+      weight: 0.15
+      description: >
+        Token and step economy relative to the task. Penalizes verbose
+        or redundant output and unnecessary tool calls; does not reward
+        brevity at the cost of required content.
+    tool_use:
+      weight: 0.20
+      description: >
+        Appropriateness of tool selection, ordering, arguments, and
+        error recovery. Penalizes missing tools, superfluous tools,
+        malformed arguments, and ignored tool failures.
+
+  weights_check:
+    required_sum: 1.0
+    on_mismatch: error
+
+thresholds:
+  # Evaluated top-down; first matching band wins.
+  - status: success
+    min_score: 0.90
+    max_score: 1.00
+    counts_as: pass
+    flag_for_review: false
+  - status: near_miss
+    min_score: 0.70
+    max_score: 0.89
+    counts_as: recorded
+    # near_miss is NOT a failure. It is recorded as a distinct outcome
+    # and surfaced for human review.
+    flag_for_review: true
+    review_reason: weighted_score_in_near_miss_band
+  - status: failure
+    min_score: 0.00
+    max_score: 0.69
+    counts_as: fail
+    flag_for_review: false
+
+verifier:
+  strictness: high
+  # Under strictness: high the grader is not permitted to emit a bare
+  # score. Every dimension must be accompanied by a one-line rationale.
+  require_rationale: true
+  rationale:
+    scope: per_dimension
+    max_length_chars: 200
+    format: single_line
+    on_missing: reject_submission
+  # Rationale is stored alongside the score in the result record.
+  persist_rationale: true
+  disagreement_policy: escalate_to_human
+
+result_schema:
+  fields:
+    score:
+      type: float
+      range: [0.0, 1.0]
+    status:
+      type: enum
+      values: [success, near_miss, failure]
+    flagged_for_review:
+      type: bool
+    dimensions:
+      type: map
+      key: dimension_name
+      value:
+        score: { type: float, range: [0.0, 1.0] }
+        weight: { type: float }
+        weighted_contribution: { type: float }
+        rationale: { type: string, required: true }
+    aggregate_rationale:
+      type: string
+      required: false
+```

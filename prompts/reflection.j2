@@ -1,0 +1,22 @@
+Before finishing, emit a structured self-critique block:
+
+```json
+{
+  "what_worked": ["<approach or action that directly advanced the task>"],
+  "what_was_wasteful": ["<exploration, retry, or tool call that produced no value>"],
+  "generalizable_rule": "WHEN <condition> THEN <action>",
+  "confidence": 0.0
+}
+```
+
+Rules for this step:
+
+- `generalizable_rule` must be a single sentence of the form `WHEN <trigger condition> THEN <concrete action>`.
+- Only emit `generalizable_rule` if it would apply to at least one future task. If the lesson is specific to this task only, emit `null` for that field.
+- `confidence` is a float in the range 0–1 reflecting how sure you are that the rule is both correct and reusable.
+
+Routing and promotion:
+
+- Non-null `generalizable_rule` values are passed to the capture pipeline in `src/knowledge/capture.py`.
+- A rule is promoted into the base only when `confidence >= 0.7`. Rules below that threshold are recorded but not promoted, so low-quality entries cannot pollute the base.
+- `null` rules are not routed to the capture pipeline.
