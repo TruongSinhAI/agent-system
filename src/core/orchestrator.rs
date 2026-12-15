@@ -2,11 +2,12 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-
 use super::task_store::{TaskStore, Task};
 use super::logger::ActionLogger;
 use super::prioritizer::Prioritizer;
 use super::eval_scorer::EvalScorer;
+use crate::utils::config::SystemConfig;
+use crate::llm::client::LlmClient;
 
 pub trait Agent: Send + Sync {
     fn execute(&self, task: &Task) -> Result<AgentResult>;
@@ -26,10 +27,20 @@ pub struct AgentOrchestrator {
     prioritizer: Prioritizer,
     eval_scorer: EvalScorer,
     agents: HashMap<String, Arc<dyn Agent>>,
+    config: SystemConfig,
+    llm_client: LlmClient,
 }
 
 impl AgentOrchestrator {
     pub fn new() -> Result<Self> {
+        let config = SystemConfig::default_config();
+        let llm_client = crate::llm::providers::get_default_provider()
+            .unwrap_or_else(|| LlmClient::new_ollama("http://localhost:11434"));
+
+        Self::new_with_config(&config, llm_client)
+    }
+
+    pub fn new_with_config(config: &SystemConfig, llm_client: LlmClient) -> Result<Self> {
         let task_store = TaskStore::new("logs/tasks.db")?;
         let logger = ActionLogger::new("logs/actions.db")?;
 
@@ -39,6 +50,8 @@ impl AgentOrchestrator {
             prioritizer: Prioritizer::new(),
             eval_scorer: EvalScorer::new(),
             agents: HashMap::new(),
+            config: config.clone(),
+            llm_client,
         })
     }
 
@@ -132,5 +145,13 @@ impl AgentOrchestrator {
             "registered_agents": self.agents.keys().collect::<Vec<_>>(),
             "timestamp": chrono::Utc::now().to_rfc3339(),
         })
+    }
+
+    pub fn get_llm_client(&self) -> &LlmClient {
+        &self.llm_client
+    }
+
+    pub fn get_config(&self) -> &SystemConfig {
+        &self.config
     }
 }
