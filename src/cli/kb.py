@@ -120,4 +120,37 @@ kb <subcommand>
         Back the dashboard widget with a read-only JSON API served on
         localhost:7777. Exposes `/entries`, `/entries/<id>`, `/stats`,
         and `/search?q=...`; it never mutates the store.
+
+kb <subcommand>
+    Knowledge-base command group with four subcommands. Every subcommand
+    accepts `--format json` so the dashboard and other agents can consume
+    the results programmatically; the default output is human-readable.
+
+    kb status
+        Entry count, growth rate over the last 7 and 30 days, the top-10
+        most reused entries, and the stale entries that have gone unused
+        for more than 30 days.
+
+        kb status --format json
+
+    kb search "<query>" --top-k 5
+        Ranked retrieval over the KB. Each hit carries its similarity
+        score plus the source task IDs it was distilled from, so every
+        result is auditable back to the trajectories that produced it.
+
+        kb search "how do I retry a flaky deploy" --top-k 5 --format json
+
+    kb distill --since 7d [--dry-run]
+        Batch backfill distillation over historical traces, seeding the KB
+        immediately instead of waiting for the nightly job. `--dry-run`
+        reports what would be distilled without writing anything.
+
+        kb distill --since 7d --dry-run --format json
+
+    kb prune --unused-days 60 --dry-run
+        Retire entries that have not been retrieved in 60 days. `--dry-run`
+        previews the retirement; without it, the changes are committed to
+        the store.
+
+        kb prune --unused-days 60 --dry-run --format json
 ```
