@@ -20,10 +20,26 @@ Pipeline
   7. wired into the main loop as `harvester.run(traces=yesterday)` right after
      the daily rollup
 
+CLI
+---
+  system kb harvest [--dry-run] [--since 7d]
+
+  reads the execution trace log, clusters successful runs by task_signature,
+  and writes/updates knowledge entries.
+
+  promotion rules
+    - a signature is promoted to a durable KB entry after 3 successful runs
+      (MIN_CLUSTER_SIZE)
+    - a signature whose runs vary by more than 2x in duration is never
+      promoted (ambiguous winner)
+    - an entry with 0 successes in the last 30 days decays to 'stale'
+
 Cron
 ----
   15 2 * * *  /usr/bin/env python3 -m knowledge_harvester --nightly >> \
               /var/log/kb/harvester.log 2>&1
+  20 2 * * *  /usr/bin/env python3 -m knowledge_harvester kb harvest \
+              --since 7d >> /var/log/kb/harvester.log 2>&1
 """
 
 from __future__ import annotations
@@ -48,9 +64,14 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 COSINE_THRESHOLD = 0.85      # min similarity to join a cluster
 MIN_CLUSTER_SIZE = 3         # occurrences required to emit a KB entry
 SHINGLE_N = 3                # n-gram size for signature shingles
+DURATION_VARIANCE_MAX = 2.0  # max (max/min) duration spread for promotion
+STALE_AFTER_DAYS = 30        # 0 successes in this window decays an entry
 TRACES_DIR = Path(os.environ.get("KB_TRACES_DIR", "/var/lib/kb/traces"))
 KB_PATH = Path(os.environ.get("KB_PATH", "/var/lib/kb/kb.jsonl"))
 STATE_PATH = Path(os.environ.get("KB_HARVESTER_STATE", "/var/lib/kb/harvester.state.json"))
+
+STATUS_DURABLE = "durable"
+STATUS_STALE = "stale"
 
 # --------------------------------------------------------------------------
 # signature normalization
@@ -106,111 +127,4 @@ def cosine(a: Dict[str, int], b: Dict[str, int]) -> float:
     return dot / (na * nb)
 
 
-def merge_vectors(vs: Iterable[Dict[str, int]]) -> Dict[str, int]:
-    out: Dict[str, int] = {}
-    for v in vs:
-        for k, w in v.items():
-            out[k] = out.get(k, 0) + w
-    return out
-
-
-def signature_hash(signature: str) -> str:
-    return hashlib.sha1(normalize_text(signature).encode("utf-8")).hexdigest()[:16]
-
-
-def params_hash(params: dict) -> str:
-    blob = json.dumps(params or {}, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
-
-
-# --------------------------------------------------------------------------
-# trace record
-# --------------------------------------------------------------------------
-
-
-@dataclass
-class Trace:
-    task_id: str
-    task_text: str
-    tool_sequence: List[dict]
-    params: dict
-    duration_ms: int
-    retry_count: int
-    ts: str
-    ok: bool = True
-
-    @classmethod
-    def from_raw(cls, raw: dict) -> "Trace":
-        return cls(
-            task_id=str(raw.get("task_id") or raw.get("id") or ""),
-            task_text=str(raw.get("task") or raw.get("text") or ""),
-            tool_sequence=list(raw.get("tools") or raw.get("tool_sequence") or []),
-            params=dict(raw.get("params") or {}),
-            duration_ms=int(raw.get("duration_ms") or 0),
-            retry_count=int(raw.get("retry_count") or 0),
-            ts=str(raw.get("ts") or ""),
-            ok=bool(raw.get("ok", True)),
-        )
-
-    def signature(self) -> str:
-        return normalize_text(self.task_text)
-
-    def extract(self) -> Tuple[str, List[dict], str, int, int]:
-        """(task_signature, tool_sequence, params_hash, duration_ms, retry_count)"""
-        return (
-            self.signature(),
-            self.tool_sequence,
-            params_hash(self.params),
-            self.duration_ms,
-            self.retry_count,
-        )
-
-
-# --------------------------------------------------------------------------
-# clustering
-# --------------------------------------------------------------------------
-
-
-@dataclass
-class Cluster:
-    members: List[Trace] = field(default_factory=list)
-    vectors: List[Dict[str, int]] = field(default_factory=list)
-    centroid: Dict[str, int] = field(default_factory=dict)
-
-    def add(self, trace: Trace, vec: Dict[str, int]) -> None:
-        self.members.append(trace)
-        self.vectors.append(vec)
-        self.centroid = merge_vectors(self.vectors)
-
-    @property
-    def size(self) -> int:
-        return len(self.members)
-
-
-def cluster_traces(traces: Sequence[Trace],
-                   threshold: float = COSINE_THRESHOLD) -> List[Cluster]:
-    """Greedy centroid clustering; a trace joins the best cluster >= threshold."""
-    clusters: List[Cluster] = []
-    for t in traces:
-        vec = vectorize(shingles(t.task_text))
-        if not vec:
-            continue
-        best, best_sim = None, 0.0
-        for c in clusters:
-            sim = cosine(vec, c.centroid)
-            if sim > best_sim:
-                best, best_sim = c, sim
-        if best is not None and best_sim >= threshold:
-            best.add(t, vec)
-        else:
-            c = Cluster()
-            c.add(t, vec)
-            clusters.append(c)
-    return clusters
-
-
-# --------------------------------------------------------------------------
-# KB entry construction
-# --------------------------------------------------------------------------
-
-
+def merge_vectors(vs: Iterable[
