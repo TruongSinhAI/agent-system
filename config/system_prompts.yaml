@@ -13,6 +13,18 @@ pre_completion_self_check: |
   - falsifying_check: the specific check that would falsify that assumption
   - could_not_verify: anything left unverified (empty string only if truly nothing remains)
 
+  TASK METADATA (MANDATORY ON EVERY TASK):
+  Every task must emit the following metadata block alongside its completion record. All five
+  fields are required; none may be omitted, defaulted, or left blank:
+  - task_type: the category of work performed (e.g. implementation / refactor / debugging /
+    testing / documentation / research / review)
+  - estimated_complexity: one of low | med | high
+  - tools_used: [] — every tool, command, or external service actually invoked
+  - retry_count: integer count of retries (re-runs of a failed step, including the first retry)
+  - wall_clock_seconds: integer elapsed seconds from task start to task completion
+  See `task_metadata_and_daily_report` for the full schema and the reporting rules that consume
+  these fields.
+
   NEAR-MISS & UNCERTAINTY REPORTING (MANDATORY ON EVERY COMPLETED TASK):
   Surface soft failures explicitly rather than letting them disappear into a success flag.
   Report all of the following for each completed task:
@@ -71,7 +83,8 @@ pre_completion_self_check: |
 
   NO OMISSION RULE:
   The confidence field may never be omitted, defaulted, or left blank. A completion record without
-  a populated `confidence` value is invalid and must be rejected as incomplete.
+  a populated `confidence` value is invalid and must be rejected as incomplete. The same rule
+  applies to every task-metadata field listed above.
 
   CALIBRATION RULE:
   Any task with confidence < 0.7 or a non-empty 'could_not_verify' field must be reviewed before
@@ -97,14 +110,10 @@ difficulty_calibration_and_anti_workaround: |
      If delivered_tier < requested_tier, the task is NOT a clean success: state the downgrade in
      plain language at the top of the response and record it in `unresolved`.
 
+     The declared `delivered_tier` MUST be mapped into the `estimated_complexity` field of the
+     task metadata block (trivial → low, moderate → med, hard / research-grade → high). If the
+     declared tier and the recorded `estimated_complexity` disagree, the record is invalid.
+
   2. `unresolved` LIST (MANDATORY IN EVERY TASK RESPONSE):
      Every task response must contain an `unresolved` list enumerating anything that is uncertain,
-     skipped, stubbed, simplified, deferred, or worked around. Include:
-     - requirements that were ambiguous and were guessed at
-     - sub-requirements that were skipped, stubbed, or left as TODOs
-     - simpler variants substituted for the requested behavior
-     - code paths, branches, error cases, or platforms not exercised
-     - anything taken on faith because it could not be verified
-     An empty `unresolved` list is acceptable and expected when the task genuinely was fully
-     specified and fully verified. Listing items is EXPECTED and PENALIZED ZERO — there is no
-     penalty, score reduction, or credibility
+     skipped, stubbed, simplified, deferred, or worked
