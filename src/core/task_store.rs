@@ -87,6 +87,60 @@ impl TaskStore {
         Ok(())
     }
 
+    pub fn start_task(&mut self, task_id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET status = 'in_progress' WHERE id = ?1",
+            params![task_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_in_progress_tasks(&self) -> Result<Vec<Task>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, description, source, priority, status, created_at, approved_by, completed_at, eval_score 
+             FROM tasks WHERE status = 'in_progress' ORDER BY created_at",
+        )?;
+
+        let tasks = stmt.query_map([], |row| {
+            Ok(Task {
+                id: row.get(0)?,
+                description: row.get(1)?,
+                source: row.get(2)?,
+                priority: row.get(3)?,
+                status: row.get(4)?,
+                created_at: row.get(5)?,
+                approved_by: row.get(6)?,
+                completed_at: row.get(7)?,
+                eval_score: row.get(8)?,
+            })
+        })?.filter_map(|r| r.ok()).collect();
+
+        Ok(tasks)
+    }
+
+    pub fn get_approved_tasks(&self) -> Result<Vec<Task>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, description, source, priority, status, created_at, approved_by, completed_at, eval_score 
+             FROM tasks WHERE status = 'approved' ORDER BY created_at",
+        )?;
+
+        let tasks = stmt.query_map([], |row| {
+            Ok(Task {
+                id: row.get(0)?,
+                description: row.get(1)?,
+                source: row.get(2)?,
+                priority: row.get(3)?,
+                status: row.get(4)?,
+                created_at: row.get(5)?,
+                approved_by: row.get(6)?,
+                completed_at: row.get(7)?,
+                eval_score: row.get(8)?,
+            })
+        })?.filter_map(|r| r.ok()).collect();
+
+        Ok(tasks)
+    }
+
     pub fn reject_task(&mut self, task_id: i64, reason: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE tasks SET status = 'rejected' WHERE id = ?1",

@@ -79,7 +79,7 @@ impl AgentOrchestrator {
         }
 
         // Execute approved tasks
-        let approved_tasks = self.task_store.get_pending_tasks()?;
+        let approved_tasks = self.task_store.get_approved_tasks()?;
 
         for task in approved_tasks {
             if task.status == "approved" {
@@ -106,6 +106,9 @@ impl AgentOrchestrator {
                 code_quality: "unknown".to_string(),
             }
         };
+
+        self.task_store.start_task(task.id)?;
+        println!("Started task {}: {}", task.id, &task.description.chars().take(50).collect::<String>());
 
         let duration_ms = start_time.elapsed().as_millis() as i64;
 

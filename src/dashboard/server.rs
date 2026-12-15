@@ -33,6 +33,7 @@ pub struct ActionInfo {
 pub struct SystemStats {
     pub total_tasks: i64,
     pub pending_tasks: i64,
+    pub in_progress_tasks: i64,
     pub approved_tasks: i64,
     pub completed_tasks: i64,
     pub failed_tasks: i64,
@@ -146,6 +147,7 @@ impl DashboardServer {
         
         let total_tasks: i64 = conn.query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0)).unwrap_or(0);
         let pending_tasks: i64 = conn.query_row("SELECT COUNT(*) FROM tasks WHERE status = 'pending'", [], |row| row.get(0)).unwrap_or(0);
+        let in_progress_tasks: i64 = conn.query_row("SELECT COUNT(*) FROM tasks WHERE status = 'in_progress'", [], |row| row.get(0)).unwrap_or(0);
         let approved_tasks: i64 = conn.query_row("SELECT COUNT(*) FROM tasks WHERE status = 'approved'", [], |row| row.get(0)).unwrap_or(0);
         let completed_tasks: i64 = conn.query_row("SELECT COUNT(*) FROM tasks WHERE status = 'completed'", [], |row| row.get(0)).unwrap_or(0);
         let failed_tasks: i64 = conn.query_row("SELECT COUNT(*) FROM tasks WHERE status = 'failed'", [], |row| row.get(0)).unwrap_or(0);
@@ -157,6 +159,7 @@ impl DashboardServer {
         let stats = SystemStats {
             total_tasks,
             pending_tasks,
+            in_progress_tasks,
             approved_tasks,
             completed_tasks,
             failed_tasks,
