@@ -35,17 +35,12 @@ resolve to the newest entry for that task type.
 On first use the store backfills the last 30 days of task logs, so a knowledge
 base that currently holds 0 entries is seeded immediately without any manual
 import step.
-"""
 
-from __future__ import annotations
+Post-task knowledge capture
+---------------------------
 
-import hashlib
-import json
-import os
-import re
-import threading
-import time
-import uuid
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Callable, Dict,
+On top of the reflection entry above, :func:`attach_to_executor` installs an
+automatic capture hook on the task executor's completion callback. For every
+successful task completion it:
+
+1. extracts the task
