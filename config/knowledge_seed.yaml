@@ -1,0 +1,198 @@
+```yaml
+# config/knowledge_seed.yaml
+#
+# Bootstrap knowledge base seed for the agent memory subsystem.
+#
+# Purpose
+# -------
+# The KB is useless on day one: it only accumulates value after months of
+# organic task traffic. This file seeds the minimum viable knowledge set so
+# that task parsing, procedure selection, and failure attribution are useful
+# from the very first execution.
+#
+# Load with:
+#   kb seed --from config/knowledge_seed.yaml
+#
+# Seeding is idempotent: entries are keyed by (category, key) and are
+# inserted only when absent unless --force is passed. Seeded entries are
+# tagged `origin: seed` so that promoted organic entries can supersede them.
+#
+# Enforcement
+# -----------
+# `startup_check` below is evaluated by the agent bootstrap. See the
+# `enforcement` block for the exact gating contract.
+
+apiVersion: kb.seed/v1
+kind: KnowledgeSeed
+metadata:
+  name: bootstrap-knowledge-base
+  version: 1.0.0
+  description: >
+    Curated initial knowledge covering domain vocabulary, known-good
+    procedures for the highest-frequency task signatures, and a standardized
+    failure taxonomy required for verdict attribution.
+  owner: platform-agent-team
+  last_reviewed: 2025-01-01
+  review_cadence_days: 90
+
+# ---------------------------------------------------------------------------
+# Load / enforcement contract
+# ---------------------------------------------------------------------------
+seed:
+  source: config/knowledge_seed.yaml
+  target_store: kb
+  mode: merge            # merge | replace
+  idempotency_key: [category, key]
+  on_conflict: skip      # skip | overwrite | fail
+  tag: origin=seed
+  dry_run_supported: true
+
+startup_check:
+  # The KB is considered "empty" when zero entries exist in ANY of the three
+  # required categories below.
+  required_categories:
+    - domain_vocabulary
+    - procedures
+    - failure_taxonomy
+  min_entries_per_category:
+    domain_vocabulary: 1
+    procedures: 10
+    failure_taxonomy: 7
+  # Log a warning after N tasks have executed against a still-empty KB.
+  warn_after_n_tasks: 25
+  check_interval_tasks: 5      # re-check every N tasks, not just once
+  on_empty:
+    level: warning             # warning | error | fatal
+    emit_metric: kb_empty_after_n_tasks
+    message: >
+      Knowledge base is empty after {tasks_completed} tasks. Task parsing is
+      running without domain disambiguation, no curated procedures are
+      available for the top task signatures, and non-success verdicts cannot
+      be attributed to a standardized failure class. Run:
+      `kb seed --from config/knowledge_seed.yaml`
+    block_execution: false     # warn-only; flip to true once seed is mandatory
+  on_missing_category:
+    level: warning
+    emit_metric: kb_category_missing
+    message: >
+      Knowledge base category '{category}' is missing or below its minimum
+      entry count ({found}/{required}) after {tasks_completed} tasks.
+
+# ---------------------------------------------------------------------------
+# CATEGORY 1 — domain definitions and vocabulary
+# ---------------------------------------------------------------------------
+# Consumed by the task parser. Without these, ambiguous terms resolve to the
+# wrong tool, the wrong entity, or the wrong scope.
+
+entries:
+
+  - category: domain_vocabulary
+    key: domain.product_surface
+    type: definition
+    term: product_surface
+    definition: >
+      The externally reachable interface a task may target: `cli`, `http_api`,
+      `web_ui`, `email`, `webhook`, `scheduled_job`. Task parsing must resolve
+      a surface before selecting a transport tool.
+    aliases: [surface, interface, channel]
+    disambiguation:
+      - when: "instruction mentions 'endpoint' or 'URL'"
+        resolve_to: http_api
+      - when: "instruction mentions 'command' or 'flag'"
+        resolve_to: cli
+      - when: "instruction mentions 'inbox' or 'reply'"
+        resolve_to: email
+    notes: Surface selection determines retry semantics; http_api and webhook
+      are idempotent-safe, email is not.
+
+  - category: domain_vocabulary
+    key: domain.task_signature
+    type: definition
+    term: task_signature
+    definition: >
+      A normalized triple `(intent, object_class, constraint_class)` used to
+      group tasks. Signatures — not raw prompts — are the lookup key for
+      curated procedures.
+    aliases: [signature, intent_key]
+    normalization:
+      - lower_case
+      - strip_punctuation
+      - expand_synonyms_via_vocabulary
+      - drop_identifiers_and_dates
+    example: "intent=fetch, object_class=url_document, constraint_class=single"
+
+  - category: domain_vocabulary
+    key: domain.object_class
+    type: definition
+    term: object_class
+    definition: >
+      The coarse type of the thing a task operates on. Every task must resolve
+      to exactly one object class; unresolved objects abort parsing with
+      `schema_violation`.
+    values:
+      - url_document
+      - database_table
+      - filesystem_path
+      - email_thread
+      - calendar_event
+      - code_symbol
+      - csv_dataset
+      - api_resource
+      - pdf_report
+    disambiguation:
+      - when: "path contains a scheme (http/https)"
+        resolve_to: url_document
+      - when: "path is relative or absolute without scheme"
+        resolve_to: filesystem_path
+      - when: "instruction contains SELECT/FROM"
+        resolve_to: database_table
+
+  - category: domain_vocabulary
+    key: domain.constraint_class
+    type: definition
+    term: constraint_class
+    definition: >
+      Cardinality and side-effect profile of the task: `single`, `batch`,
+      `mutating`, `read_only`. Mutating tasks require an explicit confirmation
+      gate before the write step executes.
+    aliases: [cardinality, side_effect_profile]
+    values: [single, batch, mutating, read_only]
+
+  - category: domain_vocabulary
+    key: domain.verdict
+    type: definition
+    term: verdict
+    definition: >
+      The success detector's output for a completed task. Exactly one of
+      `success` or `non_success`. Every `non_success` verdict MUST carry a
+      `failure_class` drawn from the failure_taxonomy category.
+    aliases: [outcome, result_state]
+    values: [success, non_success]
+    invariant: >
+      non_success.verdict => non_success.verdict.failure_class is not null
+      and failure_class in failure_taxonomy.keys()
+
+  - category: domain_vocabulary
+    key: domain.procedure
+    type: definition
+    term: procedure
+    definition: >
+      A known-good ordered tool sequence bound to one task signature, with
+      per-step expected-output assertions and a declared terminal output
+      contract.
+    aliases: [runbook, recipe, play]
+
+  - category: domain_vocabulary
+    key: domain.tool
+    type: definition
+    term: tool
+    definition: >
+      An addressable capability with a name, argument schema, and output
+      schema. Tools are referenced by fully qualified name
+      (`namespace.operation`) in procedure steps.
+    aliases: [capability, action]
+
+  - category: domain_vocabulary
+    key: domain.expected_output
+    type: definition
+    term: expected

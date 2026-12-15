@@ -153,4 +153,31 @@ The index is created lazily on first write and holds one row per JSONL entry:
       task_type             TEXT,
       input_signature_hash  TEXT,               -- task_type::prompt_hash::args_hash
       output_hash           TEXT,
-      created_at            TEXT
+      created_at            TEXT,
+      embedding             BLOB,               -- float32[n], L2-normalized
+      confidence            REAL,
+      status                TEXT,               -- candidate|promoted|quarantined
+      provenance_json       TEXT
+    );
+
+    CREATE INDEX entries_status_conf ON entries (status, confidence DESC);
+
+Trajectory distillation CLI
+---------------------------
+A sixth ingestion path turns *trajectories* -- the recorded traces written by
+the success trace distiller -- into curated knowledge entries. Unlike the
+hooks above, which fire one entry per task, this path is deliberately batch
+oriented and is driven by an explicit CLI so a human stays in the loop before
+anything becomes retrievable:
+
+    kb ingest --last 7d --dry-run     # preview, writes nothing
+    kb ingest --last 7d --apply       # commits the entries to the store
+
+`--last` accepts a relative window (`7d`, `24h`, `30d`) or an explicit
+`--since <iso8601>`; `--dry-run` is the default when neither mode flag is
+passed.
+
+Pipeline
+--------
+1. **Collect** successful task traces from the last N days from
+   `data/kb.sqlite3` (`traces` table, filtered on `status = 'success'

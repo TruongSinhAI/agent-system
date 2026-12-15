@@ -35,4 +35,5 @@ This module provides:
      (``added / retrieved``) per bucket.
 
   A red banner is emitted when ``unverified_rate`` exceeds 20% over the
-  selected window, or when the learning ratio is ``
+  selected window, or when the learning ratio is ``< 0.1``.
+* :class:`QualityTrendDetail
