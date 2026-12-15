@@ -1,29 +1,37 @@
-```ts
 /**
  * reports:digest
  *
- * Renders a markdown daily/weekly digest of agent activity:
- *   - total tasks
- *   - verified vs unverified success split
- *   - p50 / p95 task duration + 7-day trend
- *   - knowledge base (KB) growth curve
- *   - reuse rate (% of tasks matched to a prior pattern)
- *   - top 5 task categories by volume
- *   - novelty backlog: top 10 signature clusters seen < 3 times
+ * Renders a markdown daily digest of agent activity and writes it to
+ * `reports/digest_YYYY-MM-DD.md`, optionally posting the same markdown to a
+ * configured webhook.
+ *
+ * Sections:
+ *   1. Task volume and quality-score p50/p95 vs. the trailing 7-day baseline
+ *   2. Top 10 recurring task signatures by frequency, with avg duration
+ *   3. `automation_candidates` — signatures with >= 10 occurrences/day and a
+ *      deterministic tool sequence, ranked by estimated hours saved per month
+ *   4. KB growth curve and top reused KB entries
+ *   5. A one-line recommended action
+ *
+ * Scheduling:
+ *   Run from the scheduler *after* `ingest_trace_to_kb.py` so the digest always
+ *   reflects freshly ingested traces. The scheduler entry is:
+ *     reports:digest --out reports/digest_YYYY-MM-DD.md --webhook
  *
  * Flags:
- *   --period daily|weekly   digest window (default: daily)
- *   --date <ISO>            anchor date for the period (default: now)
- *   --send                  post the rendered digest to the configured channel
- *   --baseline              diff against the prior period and call out any
- *                           metric that worsened by more than 10%
- *   --out <path>            write markdown to a file instead of stdout
- *   --channel <id>          override the configured channel for --send
- *   --threshold <pct>       regression threshold for --baseline (default: 10)
+ *   --date <ISO>        anchor date for the digest day (default: now)
+ *   --send / --webhook  post the rendered digest to the configured webhook
+ *   --baseline          diff against the prior 7-day window and call out any
+ *                       metric that worsened by more than --threshold
+ *   --out <path>        write markdown to a file (default: reports/digest_<date>.md)
+ *   --threshold <pct>   regression threshold for --baseline (default: 10)
  *
  * Usage:
- *   reports:digest --period weekly --baseline --send
+ *   reports:digest --webhook
  */
+
+import * as fs from 'fs';
+import * as path from 'path';
 
 import type { ChannelAdapter } from '../adapters/channel';
 import { getChannelAdapter } from '../adapters/channel';
@@ -37,15 +45,12 @@ import { logger } from '../util/logger';
 // Types
 // ---------------------------------------------------------------------------
 
-export type Period = 'daily' | 'weekly';
-
 export interface DigestOptions {
-  period?: Period;
   date?: string;
   send?: boolean;
+  webhook?: boolean;
   baseline?: boolean;
   out?: string;
-  channel?: string;
   threshold?: number;
 }
 
@@ -56,11 +61,15 @@ export interface TaskRecord {
   durationMs: number | null;
   category: string;
   signature: string;
+  /** Ordered tool calls emitted by the run; used to detect determinism. */
+  toolSequence: string[];
   /** Set when the run matched a previously recorded pattern. */
   matchedPatternId: string | null;
   /** Set when the task outcome was confirmed by a verifier. */
   verified: boolean;
   succeeded: boolean;
+  /** 0..100 quality score assigned by the verifier, when available. */
+  qualityScore: number | null;
 }
 
 export interface KBDailyCount {
@@ -69,11 +78,29 @@ export interface KBDailyCount {
   cumulative: number;
 }
 
+export interface KBReuseEntry {
+  entryId: string;
+  title: string;
+  reuseCount: number;
+}
+
 export interface SignatureCluster {
   signature: string;
   count: number;
+  avgDurationMs: number | null;
   lastSeen: Date;
   exampleTaskIds: string[];
+  /** True when every observed run emitted the identical tool sequence. */
+  deterministic: boolean;
+  toolSequence: string[];
+}
+
+export interface AutomationCandidate {
+  signature: string;
+  occurrencesPerDay: number;
+  avgDurationMs: number | null;
+  toolSequence: string[];
+  estimatedHoursSavedPerMonth: number;
 }
 
 export interface MetricDelta {
@@ -89,36 +116,46 @@ export interface MetricDelta {
 }
 
 export interface Digest {
-  period: Period;
+  date: string;
   windowStart: Date;
   windowEnd: Date;
-  priorStart: Date | null;
-  priorEnd: Date | null;
+  baselineStart: Date;
+  baselineEnd: Date;
   totalTasks: number;
   verifiedSuccesses: number;
   unverifiedSuccesses: number;
   failures: number;
   verifiedRate: number;
-  p50DurationMs: number | null;
-  p95DurationMs: number | null;
-  durationTrend: Array<{ day: string; p50: number | null; p95: number | null }>;
+  qualityP50: number | null;
+  qualityP95: number | null;
+  baselineQualityP50: number | null;
+  baselineQualityP95: number | null;
+  topSignatures: SignatureCluster[];
+  automationCandidates: AutomationCandidate[];
   kbGrowth: KBDailyCount[];
   kbNetGrowth: number;
-  reuseRate: number;
-  reuseCount: number;
-  topCategories: Array<{ category: string; count: number }>;
-  noveltyBacklog: SignatureCluster[];
+  topReusedKB: KBReuseEntry[];
   deltas: MetricDelta[];
   regressions: MetricDelta[];
+  recommendedAction: string;
 }
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const BASELINE_DAYS = 7;
+const AUTOMATION_MIN_PER_DAY = 10;
+const AUTOMATION_SAVINGS_FACTOR = 0.8;
+const DAYS_PER_MONTH = 30;
+const REPORT_DIR = 'reports';
 
 // ---------------------------------------------------------------------------
 // Period helpers
 // ---------------------------------------------------------------------------
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-function resolveWindow(period: Period, anchorInput?: string): { start: Date; end: Date } {
+function resolveWindow(anchorInput?: string): { start: Date; end: Date } {
   const anchor = anchorInput ? new Date(anchorInput) : new Date();
   if (Number.isNaN(anchor.getTime())) {
     throw new Error(`Invalid --date value: ${anchorInput}`);
@@ -126,74 +163,20 @@ function resolveWindow(period: Period, anchorInput?: string): { start: Date; end
   const end = new Date(anchor);
   end.setHours(23, 59, 59, 999);
   const start = new Date(end);
-  if (period === 'weekly') {
-    start.setTime(end.getTime() - 6 * DAY_MS);
-  }
   start.setHours(0, 0, 0, 0);
   return { start, end };
 }
 
-function shiftWindow(start: Date, end: Date, period: Period): { start: Date; end: Date } {
-  const span = end.getTime() - start.getTime();
-  const priorEnd = new Date(start.getTime() - 1);
-  const priorStart = new Date(priorEnd.getTime() - span);
-  if (period === 'weekly') {
-    priorStart.setHours(0, 0, 0, 0);
-    priorEnd.setHours(23, 59, 59, 999);
-  }
-  return { start: priorStart, end: priorEnd };
+function shiftBackDays(start: Date, end: Date, days: number): { start: Date; end: Date } {
+  const baselineEnd = new Date(start.getTime() - 1);
+  const baselineStart = new Date(baselineEnd);
+  baselineStart.setHours(0, 0, 0, 0);
+  baselineStart.setTime(baselineStart.getTime() - (days - 1) * DAY_MS);
+  return { start: baselineStart, end: baselineEnd };
 }
 
 function dayKey(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-function enumerateDays(start: Date, end: Date): string[] {
-  const out: string[] = [];
-  for (let t = start.getTime(); t <= end.getTime(); t += DAY_MS) {
-    out.push(dayKey(new Date(t)));
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------------------
-// Statistics helpers
-// ---------------------------------------------------------------------------
-
-function percentile(sorted: number[], p: number): number | null {
-  if (sorted.length === 0) return null;
-  if (sorted.length === 1) return sorted[0];
-  const rank = (p / 100) * (sorted.length - 1);
-  const lo = Math.floor(rank);
-  const hi = Math.ceil(rank);
-  if (lo === hi) return sorted[lo];
-  const frac = rank - lo;
-  return sorted[lo] * (1 - frac) + sorted[hi] * frac;
-}
-
-function pct(part: number, whole: number): number {
-  if (whole <= 0) return 0;
-  return (part / whole) * 100;
-}
-
-function fmtMs(ms: number | null): string {
-  if (ms === null) return 'n/a';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const s = ms / 1000;
-  if (s < 90) return `${s.toFixed(1)}s`;
-  const m = s / 60;
-  if (m < 90) return `${m.toFixed(1)}m`;
-  return `${(m / 60).toFixed(1)}h`;
-}
-
-function fmtPct(n: number | null): string {
-  return n === null ? 'n/a' : `${n.toFixed(1)}%`;
-}
-
-function fmtInt(n: number | null): string {
-  return n === null ? 'n/a' : String(Math.round(n));
-}
-
-function deltaPct(current: number | null, previous: number | null): number | null {
-  if (current === null || previous === null) return null;
-  if (previous === 0) return current === 0
+function enumerateDays(start

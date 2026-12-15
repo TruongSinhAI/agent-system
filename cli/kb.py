@@ -81,4 +81,24 @@ The verbs that cover the day-to-day knowledge workflow are:
   removing the candidate so it cannot be promoted twice.
 - `kb prune --older-than 90d --dry-run` — removes entries whose `created_at` is
   older than the given duration. `--older-than` accepts a bare day count or an
-  `Nd` / `Nw` / `Nm` duration and
+  `Nd` / `Nw` / `Nm` duration and is rejected as a usage error when it is not a
+  positive duration; `--dry-run` lists the entries that would be removed without
+  touching the index.
+
+The `kb` subcommand group is registered in the same argparse entrypoint as the
+existing command groups, in cli/main.py, and exposes five verbs:
+
+- `kb search <query>` — BM25 scoring over the entries under knowledge/entries/,
+  with an optional tag filter, returning the top 5 matches together with each
+  entry's `pattern_signature` and `success_count` so a caller can weigh a
+  precedent by how often it has actually worked.
+- `kb show <id>` — prints one entry in full by id: its text, tags,
+  `pattern_signature`, `success_count`, provenance and timestamps.
+- `kb promote <id> --confidence 0.9` — marks an entry canonical, stamping the
+  given confidence (default 0.9) so the planner prefers it over lower-confidence
+  matches when a plan is built.
+- `kb prune --stale-days 30 --min-success 3` — archives low-use entries to
+  knowledge/archive/: an entry is archived when it has not been retrieved within
+  `--stale-days` (default 30) and its `success_count` is below `--min-success`
+  (default 3). Archived entries are moved out of knowledge/entries/ rather than
+  deleted,
