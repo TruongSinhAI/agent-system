@@ -112,3 +112,34 @@ above.  Panels:
      KB entry, ranked by occurrence count with the number of tasks affected.
 
 Each panel has its own threshold (``--volume-floor``, ``--p
+
+``dashboard`` (terminal widget)
+-------------------------------
+
+``dashboard`` also renders a standalone terminal widget of four panels,
+derived entirely from the existing on-disk artefacts: it reads ``traces/``
+and ``kb/`` only and writes no new storage, so it is safe to run from cron
+without disturbing the metrics pipeline.
+
+  1. Throughput sparkline -- tasks per day over the trailing 14 days, drawn
+     with eight-level braille blocks and annotated with the 14-day total and
+     the mean daily rate, so a quiet fortnight is visible at a glance.
+  2. Success vs. silent degradation -- the headline success rate beside two
+     degradation indicators computed from the same traces: the retry rate
+     (tasks that were re-run after a failed attempt) and p95 drift, the
+     change in p95 duration between the first and second half of the window.
+     A run can hold a 100% success rate while both indicators climb; the
+     panel flags that combination as *silent degradation* rather than
+     reporting green.
+  3. KB growth curve -- entries added per day across the window with the
+     running total, plus the current candidate count (entries awaiting
+     promotion from ``kb/``), so a growing-but-unpromoted KB is distinguishable
+     from a flat one.
+  4. Top task types -- the top 5 task types by volume and, separately, the top
+     5 by latency cost (tasks x p95 duration), each with its share of the
+     window, so expensive-but-rare work is not hidden behind busy-but-cheap
+     work.
+
+``--json`` emits the same payload as a single object (``throughput``,
+``degradation``, ``kb_growth``, ``top_task_types``) for piping into
+monitoring.

@@ -59,4 +59,45 @@ success_thresholds:
 
 | Band | Condition | Tier |
 |---|---|---|
-| validated success | `score >= 0.75
+| validated success | `score >= 0.75` **and** assertion ran and passed | `SUCCESS` |
+| unverified success | `score >= 0.75` **and** no assertion executed | `SUCCESS_UNVERIFIED` |
+| failure | `score < 0.75` **or** assertion ran and failed | `FAILURE` |
+
+---
+
+## 4. Non-binary quality gates
+
+Tier classification is necessary but not sufficient: a run can post `success_rate == 1.0` and still
+be degrading. The following gates are evaluated independently of the outcome tiers and **fire even
+when `success_rate == 1.0`**. Each rule emits to the same alert channel as failures
+(`alerts/failures`, same routing, severity, and dedup keys), tagged with its `rule` field so it can
+be filtered without changing delivery.
+
+```yaml
+quality_gates:
+  latency_regression:
+    metric: p95_latency_ms
+    scope: task_type
+    window_days: 7
+    baseline: rolling_7d
+    threshold_pct: 25            # alert if p95 > baseline_p95 * 1.25
+  retry_burden:
+    metric: retry_count
+    scope: task_type
+    threshold_runs_pct: 5        # alert if > 5% of runs have retry_count > 0
+  kb_growth_stall:
+    metric: kb_entry_count
+    scope: global
+    stall_days: 7                # alert if no increase over 7 days
+  alert_channel: alerts/failures
+```
+
+| Gate | Fires when | Baseline / window | Emits to |
+|---|---|---|---|
+| `latency_regression` | a task_type's `p95` latency rises **> 25%** over its 7-day rolling baseline | 7-day rolling baseline per task_type | `alerts/failures` |
+| `retry_burden` | any task_type has `retry_count > 0` on **more than 5%** of its runs | current reporting window per task_type | `alerts/failures` |
+| `kb_growth_stall` | KB entry count has **not increased in 7 days** | 7-day trailing count | `alerts/failures` |
+
+Gate alerts are additive to tier counts: they do not reclassify any task and do not alter
+`success_rate`, `unverified_rate`, or failure metrics. They exist so that a perfect outcome rate
+cannot mask latency drift, retry pressure, or knowledge-base stagnation.

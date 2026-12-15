@@ -136,3 +136,19 @@ task IDs are the highest-p95 members of the cluster.
 
 **`kb_playbook`** — chosen when the cluster's failures are heterogeneous but recur across sessions.
 The proposal
+
+---
+
+## 5. Nightly retro agent
+
+A second scheduled agent runs every night and performs the same cluster-then-write loop over a
+single day, but its output is not a proposal — it is a **candidate knowledge entry**. The nightly
+agent reads that day's traces plus any recorded failures, clusters them, and for every cluster with
+`sample_count >= 5` writes a candidate KB entry into `kb/candidates/`. Candidates are promoted to
+`kb/entries.jsonl` automatically once `confidence >= 0.8`, or by a human via
+`kb approve <id>`.
+
+### 5.1 Agent definition
+
+```yaml
+# agents/retro-nightly.yaml
