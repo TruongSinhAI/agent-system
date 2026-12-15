@@ -43,7 +43,67 @@ On top of the reflection entry above, :func:`attach_to_executor` installs an
 automatic capture hook on the task executor's completion callback. For every
 successful task completion it:
 
-1. extracts the task
+1. extracts the task record -- ``task_type``, ``inputs_hash``,
+   ``approach_taken``, ``tools_used``, ``duration_s`` and
+   ``output_quality_score``;
+2. builds a *task signature* from the normalized
+   ``(task_type, inputs_hash, approach_taken)`` triple and embeds it;
+3. searches the knowledge base for an entry whose signature embedding is at
+   least ``0.88`` cosine-similar to the new one;
+4. upserts a structured entry with the schema below, keyed by that signature.
+
+Entry shape -- ``knowledge/entries/<signature_hash>.json``::
+
+    {
+      "id":            "cap_01HZ8Y...",
+      "signature":     "<normalized task signature>",
+      "approach":      "<winning approach or prompt fragment>",
+      "evidence_refs": ["task_9f2c1e", "run_4ab21c"],
+      "success_count": 1,
+      "last_used":     "2024-05-01T12:00:00Z",
+      "confidence":    0.62
+    }
+
+Upsert semantics:
+
+* a signature at or above the ``0.88`` similarity threshold matches an existing
+  entry, which is updated in place -- ``success_count`` is incremented,
+  ``last_used`` is refreshed to the completion timestamp, ``evidence_refs``
+  gains the new task/run reference, and ``confidence`` is nudged upward;
+* no match means a new entry is appended with ``success_count = 1`` and the
+  initial confidence for a single observation.
+
+Because the match is made on embedding similarity of the task signature rather
+than on an exact hash, 300 tasks executed in a day collapse into a small number
+of reusable patterns instead of 300 near-identical rows. ``approach`` and
+``evidence_refs`` are what make each surviving pattern actionable: the approach
+is the fragment that worked, and the refs point back at the runs that proved it.
+
+Wiring
+^^^^^^
+
+The hook is registered as a callback in the task runner's completion path, so
+nothing else needs to call it. Dispatch is non-blocking: the capture runs on a
+background thread and the runner waits at most ``200`` ms for it. If the write
+does not finish inside that budget the capture is abandoned (the entry is
+dropped, never half-written) and the task completion returns immediately, so
+the hook never degrades throughput. Failures are logged and swallowed -- a
+broken knowledge base cannot fail a task.
+
+Example::
+
+    from knowledge.capture import attach_to_executor
+
+    attach_to_executor(
+        executor,
+        similarity_threshold=0.88,
+        timeout_ms=200,
+    )
+
+    # Later, at completion, the runner calls the hook on a background thread:
+    #   extract(task_type, inputs_hash, approach_taken, tools_used,
+    #           duration_s, output_quality_score)
+    #   embed signature -> match at >= 0.88 -> upsert, else append.
 
 Episodic memory writer
 ----------------------
@@ -65,75 +125,4 @@ meets at least one capture criterion:
 Routine, fast, first-try, well-scoring tasks are skipped so the log stays
 biased toward informative episodes.
 
-Entry shape -- one JSON object per line in ``data/knowledge/entries.jsonl``::
-
-    {
-      "id":               "ep_01HZ8Y...",
-      "ts":               "2024-05-01T12:00:00Z",
-      "task_type":        "sql.generate",
-      "prompt_hash":      "<sha256[:16] of the normalized prompt>",
-      "strategy_used":    "retrieve-then-compose",
-      "tools_used":       ["sql.lint", "db.explain"],
-      "outcome":          "success" | "partial" | "failure",
-      "score":            0.82,
-      "reusable_insight": "<<= 200 chars, truncated on write>",
-      "tags":             ["slow", "retried", "sql"]
-    }
-
-Field notes:
-
-* ``id`` -- ``ep_`` prefix plus a ULID, monotonically ordered with ``ts``.
-* ``ts`` -- UTC ISO-8601 timestamp taken at completion.
-* ``prompt_hash`` -- hash of the normalized prompt; used with ``task_type`` as
-  the deduplication key.
-* ``strategy_used`` -- the winning strategy label chosen by the planner.
-* ``tools_used`` -- ordered list of tools invoked during the task.
-* ``score`` -- validation/quality score in ``[0.0, 1.0]``.
-* ``reusable_insight`` -- hard-capped at 200 characters; longer text is
-  truncated (never expanded) before write.
-* ``tags`` -- derived from which capture criteria fired (``slow``, ``retried``,
-  ``low_score``, ``novel_task_type``) plus the ``task_type`` itself.
-
-Deduplication
-^^^^^^^^^^^^^
-
-Episodes are deduplicated by the pair ``(task_type, prompt_hash)``. If an entry
-with the same pair already exists in ``entries.jsonl`` it is *not* appended a
-second time; instead the existing record is rewritten in place with the newest
-``ts``, ``outcome``, ``score``, ``strategy_used``, ``tools_used`` and
-``reusable_insight``, keeping the original ``id`` so references stay stable.
-Rewrites are done with an atomic replace of the JSONL file, so a crash mid-write
-cannot leave a torn line.
-
-Tag index
-^^^^^^^^^
-
-``data/knowledge/tag_index.json`` maps each tag to the ids of the entries
-carrying it::
-
-    {
-      "slow":            ["ep_01HZ8Y...", "ep_01HZ90..."],
-      "retried":         ["ep_01HZ8Y..."],
-      "sql.generate":    ["ep_01HZ8Y...", "ep_01HZ90...", "ep_01HZ91..."]
-    }
-
-The index is rebuilt incrementally on every append or rewrite and is safe to
-regenerate from the JSONL with :func:`rebuild_tag_index` if it is missing or
-corrupt.
-
-Example::
-
-    from knowledge.episodic import attach_episodic_memory_writer
-
-    attach_episodic_memory_writer(
-        executor,
-        entries_path="data/knowledge/entries.jsonl",
-        tag_index_path="data/knowledge/tag_index.json",
-        p95_window=200,
-        insight_max_chars=200,
-    )
-
-    # Later, at completion, the writer evaluates the criteria itself:
-    #   duration_s > p95  OR  retry_count > 0  OR
-    #   validation_score < 7  OR  task_type unseen in last 30 entries
-    # and appends (or rewrites) the episode accordingly.
+Entry shape --
