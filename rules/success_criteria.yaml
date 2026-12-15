@@ -1,0 +1,48 @@
+# Task Outcome Rubric
+
+## 1. Outcome Tiers
+
+Every task run resolves to exactly one of three outcomes. The previous binary definition (exit code 0 = success) is retired.
+
+| Outcome | Condition |
+|---|---|
+| `success` | Exit code `0` **AND** output validates against the task_type's declared output schema **AND** no `WARN`-or-higher log lines emitted during the run. |
+| `success_degraded` | Exit code `0` **AND** output validates against the declared schema **AND** at least one degradation signal present (see §2). |
+| `failure` | Non-zero exit code **OR** output fails schema validation **OR** output is missing/unparseable. |
+
+Evaluation order: exit code → schema validation → log scan. The first tier whose conditions are fully satisfied wins; if exit is `0` and schema is valid but a degradation signal fired, the run is `success_degraded`, never `success`.
+
+## 2. Degradation Signals (`success_degraded` triggers)
+
+A run with exit `0` and valid output is classified `success_degraded` if any of the following occurred:
+
+- **Retry:** any step, sub-call, or tool invocation was retried at least once.
+- **Fallback:** a primary path, model, endpoint, cache, or data source was abandoned in favour of a secondary one.
+- **Slow:** wall-clock duration exceeded the task_type's declared `p95_budget_ms`, or any single step exceeded its declared `step_budget_ms`.
+- **Partial coverage:** output is schema-valid but a declared optional section is absent while `degraded_if_missing` lists it.
+
+## 3. Dashboard Accounting
+
+`success_degraded` is a **first-class outcome**, not a folded-in success.
+
+- Reported success rate = `count(success) / count(all runs)`.
+- `success_degraded` appears in the denominator and is **not** in the numerator.
+- Dashboards must render three stacked series — `success`, `success_degraded`, `failure` — and must never collapse `success_degraded` into `success` in any aggregate, trend line, or alert threshold.
+- Alerts keyed on "success rate" therefore fire on degraded runs; a separate `degradation_rate = count(success_degraded) / count(all runs)` metric is published alongside it.
+
+## 4. Required Output Schema Declaration
+
+Each `task_type` **must** declare an `output_schema` used for validation in §1. A task_type without a declared schema is a configuration error: the runner rejects it at load time, and any run against it is recorded as `failure` with reason `schema_undeclared`.
+
+```yaml
+task_type: <string>
+output_schema:            # required
+  format: json | jsonl | csv | text
+  schema_ref: <path-or-inline-schema>
+  required_fields: [<field>, ...]
+p95_budget_ms: <int>      # required; drives the "slow" signal
+step_budget_ms: <int>     # optional; per-step ceiling
+degraded_if_missing: [<field>, ...]   # optional
+```
+
+Validation is strict: unknown fields are rejected when `additionalProperties: false` is set, and type mismatches count as schema-invalid, routing the run to `failure`.

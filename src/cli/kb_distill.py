@@ -1,4 +1,4 @@
-"""`kb distill` — mine recent task-execution traces into reusable procedures.
+`kb distill` — mine recent task-execution traces into reusable procedures.
 
 `kb distill` reads the tail of the task-execution trace log, clusters task
 records by *prompt signature* (the normalised user prompt) plus the ordered
@@ -25,6 +25,39 @@ Every mining run prints a table of
 persists a ``distilled_at`` watermark so later runs only look at new traces.
 ``kb distill --prune`` separately flags live KB entries that recorded zero
 retrieval hits over the last 30 days.
+
+``kb distill`` — CLI command
+----------------------------
+
+``kb distill`` is the command-line entry point for mining the knowledge base.
+It reads ``knowledge/base.jsonl``, clusters entries by *normalized
+``input_signature``* — the hash of ``task_type`` plus the sorted list of
+top-level argument keys — and, for every cluster with at least ``--min-cluster``
+members (default: 5), writes a new entry back into ``knowledge/base.jsonl`` of
+type ``recipe``.
+
+Each emitted recipe carries:
+
+* the **median tool chain** for the cluster (the per-position median of the
+  ordered tool-call sequences, so a single outlier call does not shift the
+  recipe),
+* the **median duration** across cluster members,
+* the **most common argument shape** (the modal set of argument keys, types and
+  default-presence flags observed in the cluster).
+
+Flags:
+
+* ``--min-cluster N`` — minimum cluster size before a recipe is promoted
+  (default: 5).
+* ``--dry-run`` — compute and print the clusters and recipes without writing
+  anything to ``knowledge/base.jsonl``.
+* ``--prune-stale 30d`` — drop recipes that have recorded no retrieval hits in
+  the last 30 days.
+
+The run prints a summary table of clusters **promoted**, **merged** (folded into
+an existing recipe with the same signature), and **pruned**.
+
+    kb distill [--min-cluster 5] [--dry-run] [--prune-stale 30d]
 
 ``kb-distill`` — playbook emitter
 ---------------------------------

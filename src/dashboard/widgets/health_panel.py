@@ -34,6 +34,19 @@ import is optional so the module stays standalone) and exposes a JSON
 endpoint at ``/api/health`` for programmatic polling.
 
     curl -s http://localhost:8080/api/health | jq .
+
+Health Panel
+------------
+A third widget — ``health-panel`` — renders four panels:
+
+  1. throughput sparkline of tasks/hour over the last 24 hours
+  2. p50 / p95 / p99 duration per top-5 task_type
+  3. near-miss count by kind over 7 days
+  4. knowledge base growth curve with hit-rate — recipes retrieved and
+     actually used vs. retrieved and ignored — plus a red flag when the
+     hit-rate falls below 40% for two consecutive days.
+
+    curl -s http://localhost:8080/api/health-panel | jq .
 """
 
 from __future__ import annotations
@@ -96,6 +109,30 @@ WASTEFUL_KINDS = frozenset(
 )
 
 # --------------------------------------------------------------------------
+# Health Panel constants
+# --------------------------------------------------------------------------
+
+HP_WIDGET_ID = "health-panel"
+HP_WIDGET_TITLE = "Health Panel"
+HP_WIDGET_PRIORITY = 25
+HP_WIDGET_TAGS = ("health", "throughput", "latency", "knowledge-base")
+
+HP_THROUGHPUT_HOURS = 24
+HP_DURATION_TOP_N = 5
+HP_NEAR_MISS_WINDOW_DAYS = 7
+HP_KB_GROWTH_WINDOW_DAYS = 30
+HP_HIT_RATE_FLOOR = float(os.environ.get("HP_HIT_RATE_FLOOR", "0.40"))
+HP_HIT_RATE_FLAG_DAYS = 2
+
+NEAR_MISS_KINDS = (
+    "retried_after_error",
+    "partial_output",
+    "timeout_recovered",
+    "schema_mismatch",
+    "empty_result",
+)
+
+# --------------------------------------------------------------------------
 
 
 # --------------------------------------------------------------------------
@@ -114,4 +151,27 @@ def sparkline(values: Sequence[float]) -> str:
         if span <= 0:
             idx = len(SPARK_BLOCKS) // 2
         else:
-            idx = int(round((v - lo) / span * (len(SPARK_BLOCKS) - 
+            idx = int(round((v - lo) / span * (len(SPARK_BLOCKS) - 1)))
+        out.append(SPARK_BLOCKS[idx])
+    return "".join(out)
+
+
+def percentile(values: Sequence[float], pct: float) -> float:
+    """Linear-interpolated percentile; 0.0 for empty input."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return float(ordered[0])
+    pos = (len(ordered) - 1) * max(0.0, min(1.0, pct))
+    lo = int(pos)
+    hi = min(lo + 1, len(ordered) - 1)
+    frac = pos - lo
+    return float(ordered[lo] * (1 - frac) + ordered[hi] * frac)
+
+
+def fmt_int(value: float) -> str:
+    return f"{int(round(value)):,}"
+
+
+def fmt_pct(value: float, digits: int =

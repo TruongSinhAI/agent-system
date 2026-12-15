@@ -18,6 +18,99 @@ KB starts compounding on day one.
 - Dedupe: embedding-similarity threshold 0.92, collapsed into one canonical entry with `seen_count`
 - Throughput: ~539 tasks/day, deduped into a growing, queryable pattern library
 
+## Bootstrap ingestion pipeline
+
+The store starts empty, so it is seeded by a bootstrap ingestion pipeline in
+`src/knowledge/bootstrap.py`. On **every completed task** it appends exactly one JSONL record to
+`knowledge/base.jsonl`, using the same task-completion hook as the capture path:
+
+```python
+try:
+    return executor.run(task)
+finally:
+    bootstrap_ingest(task, result)   # one record per completed task, every exit path
+```
+
+Record shape (one line per completed task):
+
+```json
+{
+  "task_id": "7b3d1f02-9c4e-4a11-8f6b-0d2e5c9a4b77",
+  "timestamp": "2026-02-11T14:07:33Z",
+  "task_type": "refactor",
+  "tool_chain": ["read", "edit", "bash:test"],
+  "input_signature": "refactor:http-client:retry-wrapper",
+  "output_signature": "patch:src/http/client.py:tests-green",
+  "duration_ms": 10370,
+  "tokens_used": 18240,
+  "retry_count": 1
+}
+```
+
+Field notes:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `task_id` | uuid | run-scoped identifier; idempotency key for the append |
+| `timestamp` | iso8601 | write time, stamped at append; drives recency for eviction |
+| `task_type` | str | normalised task type, e.g. `refactor`, `fix`, `docs` |
+| `tool_chain` | [str] | tool invocations in execution order, deduplicated |
+| `input_signature` | str | normalised `<task_type>:<target>:<intent>` key for clustering |
+| `output_signature` | str | normalised result key (`patch:<path>:<verification>`) |
+| `duration_ms` | int | wall-clock duration of the run |
+| `tokens_used` | int | total tokens consumed |
+| `retry_count` | int | retries attempted before the run settled |
+
+Properties:
+
+1. Appends are single-write and line-buffered; the file is never rewritten in place, so the seed
+   log stays append-only and crash-safe.
+2. The hook is idempotent on `task_id`; a retried or re-entered completion cannot emit a duplicate
+   line.
+3. Ingestion never blocks or fails the task: exceptions are caught, logged, and the record dropped.
+4. Backfill of historical traces is available via `scripts/backfill_bootstrap.py --since 7d`,
+   oldest-first so recency ordering matches wall-clock order.
+
+## Seeding distilled entries
+
+`kb seed --since 7d` turns the raw bootstrap log into reusable knowledge. It reads every record in
+the window, groups them by `task_type`, and emits **one distilled entry per high-frequency cluster**
+(>= 5 occurrences):
+
+```bash
+kb seed --since 7d
+```
+
+Emitted entry shape:
+
+```json
+{
+  "pattern_id": "pat-refactor-0007",
+  "trigger_signature": "refactor:http-client:retry-wrapper",
+  "recommended_recipe": "read call site -> extract retry helper -> exponential backoff -> verify with suite",
+  "avg_duration_ms": 9840,
+  "hit_count": 23
+}
+```
+
+Field notes:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `pattern_id` | str | stable cluster identifier, `pat-<task_type>-<n>` |
+| `trigger_signature` | str | the shared `input_signature` of the cluster |
+| `recommended_recipe` | str | distilled, transferable step recipe for retrieval |
+| `avg_duration_ms` | int | mean `duration_ms` across the cluster's records |
+| `hit_count` | int | number of source records in the cluster (>= 5 by construction) |
+
+Properties:
+
+1. Clusters below the `>= 5` threshold are skipped and left in the raw log to accumulate.
+2. Re-running `kb seed` over an overlapping window upserts by `pattern_id`, so `hit_count` and
+   `avg_duration_ms` are recomputed rather than duplicated.
+3. Seeding is read-only over `knowledge/base.jsonl`; distilled entries are written to the store,
+   never back into the raw log.
+
 ## Auto-ingest hook
 
 `src/knowledge/ingest.py` exposes a single entry point:
@@ -66,97 +159,4 @@ Record shape (one line, compact by design):
 
 ```json
 {
-  "task_id": "9f2c4be6-1d47-4a05-9c3e-7b1a8d0e5f21",
-  "intent": "refactor: extract retry wrapper around the http client",
-  "resolved_steps": ["read call site", "extract wrapper", "rewrite retry loop", "run tests"],
-  "tools_invoked": ["read", "edit", "bash"],
-  "duration_ms": 10370,
-  "tokens": 18240,
-  "reusable_pattern": "wrap-until-success: read call site -> extract retry helper -> exponential backoff -> verify with suite"
-}
-```
-
-Field notes:
-
-| Field | Type | Notes |
-| --- | --- | --- |
-| `task_id` | uuid | run-scoped identifier; the dedupe/idempotency key |
-| `intent` | str | normalised task intent, e.g. `<task_type>: <one-line summary>` |
-| `resolved_steps` | [str] | ordered step names that actually resolved the task |
-| `tools_invoked` | [str] | tool names called, in order, deduplicated |
-| `duration_ms` | int | wall-clock duration of the run |
-| `tokens` | int | total tokens consumed |
-| `reusable_pattern` | str | distilled, transferable pattern for retrieval |
-
-Properties:
-
-1. Only `outcome: "success"` runs are captured; failures and near misses stay in
-   `kb/insights.jsonl` only.
-2. Exactly one line per
-
-## Auto-capture pipeline
-
-`src/knowledge/autocapture.py` writes one JSONL record per **completed** task, appending to
-`kb/captures.jsonl`. It is wired into the executor's task-completion hook, so capture is automatic
-and requires no caller-side bookkeeping:
-
-```python
-try:
-    return executor.run(task)
-finally:
-    autocapture(task, result)   # one record per completed task
-```
-
-Record shape (one line per completed task):
-
-```json
-{
-  "task_id": "4c1e7a90-3b52-4f18-9d6c-2a7f0b8e5d13",
-  "ts": "2026-02-11T14:07:33Z",
-  "task_type": "refactor",
-  "prompt_hash": "sha256:1f9c…b42e",
-  "plan": ["read call site", "extract wrapper", "rewrite retry loop", "run tests"],
-  "tool_calls": ["read", "edit", "bash:test"],
-  "args": {"path": "src/http/client.py", "mode": "retry"},
-  "result_summary": "retry wrapper extracted; suite green in 41s",
-  "duration_ms": 10370,
-  "tokens": 18240,
-  "verification_score": 0.94
-}
-```
-
-Field notes:
-
-| Field | Type | Notes |
-| --- | --- | --- |
-| `task_id` | uuid | run-scoped identifier; idempotency key for the append |
-| `ts` | iso8601 | write time, stamped at append; drives recency for eviction |
-| `task_type` | str | normalised task type, e.g. `refactor`, `fix`, `docs` |
-| `prompt_hash` | str | `sha256` of the normalised prompt; groups near-identical requests |
-| `plan` | [str] | ordered plan steps as executed |
-| `tool_calls` | [str] | tool invocations, in order, deduplicated |
-| `args` | obj | tool arguments, truncated per key to 2 KB |
-| `result_summary` | str | one-line outcome summary |
-| `duration_ms` | int | wall-clock duration of the run |
-| `tokens` | int | total tokens consumed |
-| `verification_score` | float | 0–1 confidence that the result was verified |
-
-Properties:
-
-1. Seeded today by backfilling the **617 tasks run today** via `scripts/backfill_captures.py`,
-   oldest-first so recency ordering matches wall-clock order.
-2. Appends on every task-completion hook in the executor; the hook is idempotent on `task_id`, so a
-   retried or re-entered completion cannot emit a duplicate line.
-3. Capture never blocks or fails the task: exceptions are caught, logged, and the record dropped.
-4. Cap of **5,000 records**; on overflow, LRU eviction by recency (`ts`) removes the oldest lines.
-   Eviction is a single rewrite performed off the hot path, never during an append.
-
-## Precedent retrieval
-
-`kb.search(query, k=5)` returns the top-`k` analogous past tasks and is injected into the prompt as
-`precedent` context before the model sees the new task:
-
-```python
-from knowledge import kb
-
-precedents = kb.search("flaky retry around http client", k=5)
+  "task_id": "
