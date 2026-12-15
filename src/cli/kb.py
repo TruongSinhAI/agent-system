@@ -108,6 +108,13 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
 
 Subcommand group added for the operator surface:
 
-    python -m src.cli kb add --text "..." [--tags a,b] [--source <task_id>]
+    python -m src.cli kb add --text "..." [--tags a,b] [--source <task
         Write one entry from a free-text body. `--text` is the rule body,
-        `--tags` takes a comma-separated tag list, and `--source <task
+        `--tags` takes a comma-separated tag list, and `--source <task_id>`
+        records where the entry came from; `--source human` marks it as an
+        operator-authored lesson rather than something distilled from a
+        trace. The entry is written under `kb/entries/` with a fresh id,
+        status `candidate`, and hit count zero.
+
+    python -m src.cli kb search <query> [--k 5]
+        Rank the store against `<query>` and print the top-K entries,

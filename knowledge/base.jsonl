@@ -3,13 +3,14 @@
 Append-only JSONL store of reusable task insights. One record per line.
 
 The store used to be empty (0 entries) while tasks completed successfully — 100% of the system's learning signal
-was being discarded. It is now bootstrapped: a nightly auto-ingest job appends one structured record per completed
+was being discarded. It is now bootstrapped with a versioned JSONL store: a nightly auto-ingest job appends one structured record per completed
 task, a success-trace harvester appends one record per successful task completion, and the base is seeded by
 backfilling the last 7 days of run logs (1005 tasks), so it starts with 1005 records instead of 0. The health report
 now carries a `kb_stats` block so `Total entries: 0` can no longer occur silently.
 
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
+- Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
 - Auto-ingest job: nightly, writes exactly one record per completed task to `knowledge/base.jsonl` using the schema
   below; `outcome` is `"success"` for completed tasks
 - Success-trace harvester: after every task completes, appends one structured record to `knowledge/base.jsonl`
@@ -17,13 +18,56 @@ now carries a `kb_stats` block so `Total entries: 0` can no longer occur silentl
 - Seed flag: `--seed-kb` performs the backfill from the last 7 days of run logs (1005 tasks) idempotently (dedupe on
   the dedupe key)
 - Cap: 5,000 entries
-- Eviction: LRU by least-referenced count — the least-referenced entries are dropped first when the cap is hit
+- Eviction: LRU by least-referenced count — the least-referenced entries are dropped first when the cap is hit; `evict(stale_days=90)` drops
+  entries not hit within the window
 - Promotion job: nightly, clusters entries by `task_type` and promotes qualifying clusters into permanent
   `pattern` records (see below)
 - Playbooks: `knowledge/playbooks/<intent_slug>.md` (consolidated entries emitted by `kb-compact`)
-- Retrieval hook: before planning a new task, queries the base by task-class and injects the top-3 highest-confidence
-  entries into the system prompt as a `prior art` block
+- Retrieval hook: before planning a new task, queries the store via `top_k` and injects the top-3 highest-confidence
+  entries into the system prompt as a `Relevant prior solutions` block before the task runs
 - Health report: emits a `kb_stats` block (see below)
+
+## Versioned JSONL store
+
+`src/knowledge/store.py` owns the knowledge base. Every record is a single JSON line with a fixed, versioned schema:
+
+```json
+{"id": "<uuid>", "ts": "<ISO8601>", "task_signature": "<sha256(normalized task text + tool_calls)>", "task_text": "<task prompt>", "tool_calls": ["..."], "duration_ms": 0, "tokens": 0, "outcome": "success", "confidence": 0.0, "tags": ["..."], "source": "auto", "hits": 0, "last_hit_ts": "<ISO8601 or null>"}
+```
+
+- `id` — stable record identifier; the unit of `promote(id)` and `evict`
+- `ts` — ISO8601 timestamp of first write
+- `task_signature` — dedupe signature over normalized task text plus tool calls
+- `task_text` — the task prompt as captured
+- `tool_calls` — ordered list of tools invoked
+- `duration_ms` — integer wall-clock duration
+- `tokens` — integer tokens consumed
+- `outcome` — `"success"` or the failure class
+- `confidence` — float in `[0, 1]`; gates retrieval via `min_score`
+- `tags` — free-form labels used by promotion and playbooks
+- `source` — `"auto"` for machine-captured records, `"human"` for hand-written ones
+- `hits` — retrieval counter, drives LRU eviction
+- `last_hit_ts` — ISO8601 timestamp of the most recent retrieval, `null` if never retrieved
+
+### API
+
+`src/knowledge/store.py` exposes four functions:
+
+- `upsert(query, payload)` — writes or updates the entry for `query`; if a record with the same `task_signature`
+  exists, it is updated in place and its `seen_count`/`hits` counters advance, otherwise a new line is appended.
+  `payload` carries `task_text`, `tool_calls`, `duration_ms`, `tokens`, `outcome`, `confidence`, `tags`, and `source`.
+- `top_k(query, k=5, min_score=0.7)` — returns up to `k` records ranked by similarity to `query`, dropping any with
+  `confidence < min_score`; each returned record has `hits` and `last_hit_ts` bumped.
+- `promote(id)` — marks the record identified by `id` as a permanent `pattern` record, exempt from the 5,000-entry cap.
+- `evict(stale_days=90)` — drops records whose `last_hit_ts` is older than `stale_days` (or never hit), returning the
+  number of lines removed.
+
+## Executor wiring
+
+The task executor calls the store on every completed task: after a task finishes, the executor issues one
+`upsert(query, payload)` with the task's prompt, tool calls, duration, token count, outcome, and confidence, so every
+completed task writes exactly one entry. Before the task runs, the executor calls `top_k(query, k=3)` and injects the
+matching entries into the system prompt as a `Relevant prior solutions` block, placed above the task instructions.
 
 ## Auto-ingest record schema (append-only JSONL)
 
@@ -67,49 +111,4 @@ The harvester is seeded by back-filling the last 7 days of run logs so the 1005 
 
 `--seed-kb` backfills `knowledge/base.jsonl` from the last 7 days of run logs (1005 tasks) so the empty knowledge base
 starts with 1005 records instead of 0. The backfill is idempotent: it dedupes on the dedupe key, so re-running the
-flag never appends a second line for a key already present. Records already in the base are skipped; only unseen keys
-are appended.
-
-## Nightly auto-ingest job
-
-The nightly job walks every task completed since the last run and appends exactly one record per task to
-`knowledge/base.jsonl`. Tasks with no completion event append nothing.
-
-## Nightly promotion job
-
-The nightly job clusters entries by `task_type` and promotes any cluster with `n >= 5` and 100% success into a
-permanent record:
-
-- `type` — `"pattern"`
-- `task_type` — the cluster's normalized task type
-- `n` — number of supporting entries in the cluster
-- `confidence` — `n/(n+5)`
-- `rule` — the cluster's distilled heuristic
-
-Promoted `pattern` records are permanent: they are not subject to the 5,000-entry LRU cap that applies to raw ingest
-records.
-
-## Retrieval hook
-
-Before planning a new task, query the base by task-class and inject the top-3 highest-confidence entries into the
-system prompt as a `prior art` block.
-
-## Health report `kb_stats`
-
-The health report now carries a `kb_stats` block so an empty base can no longer pass silently as
-`Total entries: 0`:
-
-- `total_entries` — line count of `knowledge/base.jsonl`
-- `backfilled` — number of records written by the last `--seed-kb` run
-- `ingested_last_night` — records appended by the last auto-ingest run
-- `patterns` — count of promoted `pattern` records
-- `by_task_type` — per-class entry counts
-- `stale_days` — days since the newest record's `ts`
-
-`total_entries: 0` is reported as a warning rather than an informational line.
-
-## Dedupe
-
-Dedupe key is `prompt_hash + tool_calls`. On a re-run that produces the same key, repeated task shapes collapse into
-one entry whose `seen_count` counter is incremented instead of appending a duplicate line; a new key appends a new
-line. `--seed-kb` uses the same key and skips rather than increments for keys already present.
+flag never appends a second line for a key already present. Records already in

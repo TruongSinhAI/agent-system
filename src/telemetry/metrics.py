@@ -124,3 +124,8 @@ completed task.  Every field is copied from the row already written to
 narrow row, the daily file, and the rollup can never disagree::
 
 *
+
+## Non-binary outcome telemetry
+
+The old counter could only say whether a task ended in ``true`` or ``false``.
+That is
