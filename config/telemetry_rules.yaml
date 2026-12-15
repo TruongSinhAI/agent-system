@@ -108,4 +108,69 @@ task_record:
         description: total tokens consumed by the task (prompt + completion)
       cost_usd:
         type: number
-        format
+        format: currency
+        description: >
+          Estimated spend for the task in USD, derived from tokens_used and the
+          active model pricing table. Recorded for every task, including
+          failures, retries, and aborted runs.
+
+    quality_score:
+      type: number
+      range: [0.0, 1.0]
+      description: >
+        Composite score blending verification outcome, retry pressure, and
+        silent-failure signals. A task with no verification evidence scores 0.0.
+
+  # ---- structured telemetry (collected for EVERY task) ----
+  telemetry:
+    description: >
+      Structured telemetry is mandatory for every task record, regardless of
+      status, cost, or whether verification was required. Telemetry is
+      collected unsampled so that silent failures and cost regressions remain
+      measurable across the whole population of tasks.
+
+    required_fields:
+      - task_type
+      - tool_sequence
+      - token_estimate
+      - cost_estimate_usd
+      - wall_clock_duration_ms
+      - retry_count
+      - outcome
+
+    fields:
+      task_type:
+        type: enum
+        values:
+          - file_edit
+          - codegen
+          - refactor
+          - api_call
+          - data_query
+          - test_run
+          - deployment
+          - infra_change
+          - research
+          - chat
+          - other
+        description: coarse classification of the work performed
+      tool_sequence:
+        type: list
+        item_type: string
+        description: >
+          Ordered, deduplicated log of tool calls made during the task
+          (e.g. ["read_file", "edit_file", "run_shell", "edit_file"]).
+          Tool arguments are never recorded here; only tool names and call
+          order, so that loop and thrash patterns are visible.
+      token_estimate:
+        type: integer
+        unit: tokens
+        description: prompt + completion tokens; estimated from the provider
+          usage field, or from a tokenizer fallback when usage is unavailable
+      cost_estimate_usd:
+        type: number
+        format: currency
+        description: per-task spend estimate using the active pricing table
+      wall_clock_duration_ms:
+        type: integer
+        unit
