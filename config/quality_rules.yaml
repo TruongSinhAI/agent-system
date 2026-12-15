@@ -3,16 +3,16 @@
 ## 1. Overview
 
 Every completed task is scored against a **weighted rubric** and then classified into exactly one
-outcome class. Scoring happens at task termination, after retries and fallbacks have been
-exhausted or succeeded. There is no binary pass/fail gate: the rubric produces a continuous
-`score ∈ [0.0, 1.0]`, and the score is banded by `success_thresholds`.
+of three outcome tiers: **SUCCESS**, **SUCCESS_UNVERIFIED**, or **FAILURE**. Scoring happens at
+task termination, after retries and fallbacks have been exhausted or succeeded. There is no binary
+pass/fail gate and no "success with no evidence" tier: a task is only `SUCCESS` if an explicit
+output assertion ran and passed.
 
-| Class | Meaning | Score band | Recorded in |
+| Tier | Meaning | Condition | Recorded in |
 |---|---|---|---|
-| `hard_failure` | Task did not produce a usable result | `score < 0.50` | daily report — failure metrics |
-| `near_miss` | Task landed in the uncertain band: not good enough to count as success, not bad enough to count as failure | `0.50 ≤ score < 0.75` | `logs/near_misses.jsonl` + daily report — near-miss rate |
-| `soft_failure` | Task scored as success but quality/efficiency signals are degraded | `score ≥ 0.75` + ≥ 1 degrading signal | `knowledge/soft_failures.jsonl` + daily report — `degraded_rate` |
-| `clean_success` | Task scored as success with no degrading signals | `score ≥ 0.75` + 0 degrading signals | daily report — success metrics |
+| `SUCCESS` | Task completed **and** its output was validated by an explicit assertion | `score ≥ 0.75` **and** assertion ran and passed | daily report — success metrics |
+| `SUCCESS_UNVERIFIED` | Task completed, but no assertion ran (none declared, or the assertion could not execute) | `score ≥ 0.75` **and** no assertion executed | `logs/unverified_queue.jsonl` + nightly re-validation queue + daily report — `unverified_rate` |
+| `FAILURE` | Task did not produce a usable result, or its assertion ran and failed | `score < 0.75` **or** assertion failed | daily report — failure metrics |
 
 ---
 
@@ -41,125 +41,22 @@ validated at report build time.
 score = Σ (weight_i × normalized_score_i)
 ```
 
-If no determinable output is produced at all, `score = 0.0` and the task is a hard failure
+If no determinable output is produced at all, `score = 0.0` and the task is a `FAILURE`
 regardless of the rubric.
 
 ---
 
 ## 3. `success_thresholds`
 
-The binary success gate is replaced by three bands.
+The binary success gate is replaced by three tiers.
 
 ```yaml
 success_thresholds:
-  min_score: 0.75        # score >= 0.75 counts as success
-  near_miss_band: [0.50, 0.75]   # 0.50 <= score < 0.75 is flagged 'near_miss'
-  failure_below: 0.50    # score < 0.50 is a failure
+  success_min_score: 0.75        # score >= 0.75 + passing assertion => SUCCESS
+  unverified_min_score: 0.75     # score >= 0.75 + no assertion run  => SUCCESS_UNVERIFIED
+  failure_below: 0.75            # score < 0.75, or assertion failed => FAILURE
 ```
 
-| Band | Condition | Class |
+| Band | Condition | Tier |
 |---|---|---|
-| success | `score >= 0.75` | `soft_failure` or `clean_success` (see §5) |
-
----
-
-## 4. `success_definition`
-
-Exit code alone is **not** success. A task counts as `success` only if it passes all three gates
-below; otherwise it is recorded as `degraded` (and, where the rubric score lands below `0.75`,
-as `near_miss` or `hard_failure` per §3).
-
-```yaml
-success_definition:
-  gate_1_exit_code:
-    rule: exit_code == 0
-    on_fail: hard_failure
-
-  gate_2_post_conditions:
-    description: declared post-condition assertions must all pass
-    assertions:
-      - output_file_exists: true
-      - output_file_non_empty: true          # size_bytes > 0
-      - schema_matches_expected: true        # columns/types per task-type contract
-      - row_count_matches_expectation: true  # within task-type tolerance
-      - no_error_string_in_stderr: true      # stderr must not match error_patterns
-    on_fail: degraded
-
-  gate_3_latency_budget:
-    rule: elapsed_ms <= task_type.budget_ms
-    on_fail: degraded
-```
-
-| Gate | Failing gate ⇒ recorded as |
-|---|---|
-| 1 — exit code | `hard_failure` |
-| 2 — post-condition assertions | `degraded` (never `success`) |
-| 3 — latency budget | `degraded` (never `success`) |
-
-Any task failing gate 2 or gate 3 is recorded as `degraded`, not `success`, and counts toward the
-degrading-signal count used by the `degraded_rate` metric in §1.
-
----
-
-## 5. Near-miss detection rule set
-
-A 100% `success_rate` is not evidence of health: it can hide fragility. Any task that scores
-`≥ 0.75` (i.e. would otherwise be `clean_success`) is re-classified as `soft_failure` if **any**
-of the following degrading signals fires. The signals are evaluated independently and are
-disjunctive — one hit is enough.
-
-```yaml
-soft_failure_signals:
-  retry_used:
-    rule: retry_count > 0
-    signal: retry_used
-
-  self_correction_spam:
-    rule: self_correction_count > 1
-    signal: self_correction_spam
-
-  latency_outlier:
-    rule: total_latency > 3 * p95_latency[intent_cluster]
-    signal: latency_outlier
-
-  post_hoc_validation_fail:
-    rule: final_output_failed_schema_or_validation_check
-    signal: post_hoc_validation_fail
-```
-
-| Signal | Fires when | Why it indicates fragility |
-|---|---|---|
-| `retry_used` | `retry_count > 0` | The first attempt was not good enough; success was recovered, not produced |
-| `self_correction_spam` | `self_correction_count > 1` | The task needed repeated self-repair before stabilizing |
-| `latency_outlier` | `total_latency > 3 × p95` for its intent cluster | Correct but pathologically slow relative to peers |
-| `post_hoc_validation_fail` | Final output failed a post-hoc schema/validation check | The result only looked acceptable at the in-loop gate |
-
-Classification after signal evaluation:
-
-- `score ≥ 0.75` **and** 0 signals ⇒ `clean_success`
-- `score ≥ 0.75` **and** ≥ 1 signal ⇒ `soft_failure`
-- `0.50 ≤ score < 0.75` ⇒ `near_miss`
-- `score < 0.50` ⇒ `hard_failure`
-
-### 5.1 Reporting
-
-`soft_failure_rate` is reported **alongside** `success_rate` in the daily summary, never as a
-separate or optional metric:
-
-```
-success_rate      = (clean_success + soft_failure) / total_tasks
-soft_failure_rate = soft_failure / total_tasks
-```
-
-A day with `success_rate = 1.0` and `soft_failure_rate > 0` is reported as fully successful **and**
-degraded, so the two numbers are always read together.
-
-### 5.2 Knowledge-base auto-filing
-
-Every `soft_failure` is auto-filed into the KB as an `error_avoidance` entry with
-`confidence: 0.5`:
-
-```yaml
-kb_auto_file:
-  trigger: outcome_class == soft_failure
-  entry_type: error_avoidance
+| validated success | `score >= 0.75

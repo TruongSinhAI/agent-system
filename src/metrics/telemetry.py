@@ -156,3 +156,17 @@ scored. Each axis is captured raw, per task, and is appended to
      reporting purposes while ``success`` is retained as a derived mirror
      (``status == "ok"``)
   2
+
+Per-task-type breakdown
+-----------------------
+The aggregate metrics above collapse every task type into a single set of
+counters and percentiles, which hides the fact that a healthy global success
+rate can coexist with one task type that is slow and unreliable. The collector
+therefore also emits a **per-task-type breakdown**, bucketed by hour, into::
+
+    metrics/by_type.jsonl
+
+Each line is a single JSON object with an hour bucket and one row per
+``task_type`` observed in that bucket:
+
+  * ``hour`` -- ISO-8601 hour bucket (UTC, ``YYYY-MM-DDTHH:00:
