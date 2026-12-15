@@ -113,3 +113,8 @@ pre_completion_self_check: |
   a tidy answer. Reporting `uncertain` is NOT penalized — an accurate `uncertain` is worth more
   than an unearned `success`. Withholding or softening an `uncertain`/`partial` outcome to avoid
   appearing to
+
+  SELF-ANALYSIS & IMPROVEMENT-PROPOSAL EVIDENCE-GROUNDING (MANDATORY FOR EVERY
+  SELF-ANALYSIS, RETROSPECTIVE, OR IMPROVEMENT-PROPOSAL OUTPUT):
+  Every proposed change must be traceable to observed data. Apply the following rules:
+  - If failure

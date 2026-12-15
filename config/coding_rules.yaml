@@ -12,11 +12,65 @@ enforcement:
 
 success_criteria:
   require_objective_check: true
+  replaces_implicit_binary_task_completed: true
+  evaluation_mode: all_required_conditions_must_hold
   allowed_checks:
     - test_suite_pass
     - lint_clean
     - schema_validation
     - build_exit_0
+  required_conditions:
+    test_suite_passes: true
+    lint_and_type_checks_zero_errors: true
+    diff_non_empty: true
+    diff_within_reviewable_size_bound: true
+    stated_acceptance_criteria_individually_verified: true
+  condition_details:
+    test_suite:
+      check: test_suite_pass
+      verification_command: test_suite
+      expected_exit_code: 0
+    lint_and_type_checks:
+      check: lint_clean
+      verification_command: lint_and_typecheck
+      expected_exit_code: 0
+      zero_errors_required: true
+      includes_type_checks: true
+    diff_scope:
+      check: diff_non_empty
+      min_changed_lines: 1
+      max_changed_lines: 400
+      bound_name: reviewable_size_bound
+      empty_diff_outcome: UNVERIFIED
+      bound_exceeded_outcome: UNVERIFIED
+    acceptance_criteria:
+      check: acceptance_criteria_individually_verified
+      verify_each_criterion_separately: true
+      any_unverified_criterion_outcome: UNVERIFIED
+  outcome_states:
+    - success
+    - failure
+    - unverified
+  unverified:
+    definition: task_reached_completion_without_passing_all_required_conditions
+    logged_distinctly_from_success_and_failure: true
+    counts_as_success: false
+    counts_as_failure: false
+    logging:
+      separate_stream: true
+      stream_name: unverified_outcomes
+      never_coalesce_with_success_or_failure: true
+      record_fields:
+        - task_id
+        - outcome
+        - unverified_reason
+        - failed_checks
+        - diff_size
+        - acceptance_criteria_status
+      required_reason_field: unverified_reason
+    promotion_to_success_requires:
+      - rerun_verification_command
+      - all_required_conditions_met
 
 task_acceptance:
   declare_before_execution: true
@@ -34,15 +88,20 @@ task_acceptance:
     - FAIL
     - PARTIAL
     - BLOCKED
+    - UNVERIFIED
   rules:
     record_success_only_if_verification_passed: true
     success_conditions:
       - verification_command_exits_with_expected_exit_code
       - named_test_suite_passes
+      - lint_and_type_checks_report_zero_errors
+      - diff_non_empty_and_within_reviewable_size_bound
+      - each_stated_acceptance_criterion_individually_verified
     success_without_passing_verification: forbidden
     undeclarable_verification_outcome: BLOCKED
     blocked_is_not_success: true
     partial_is_not_success: true
+    unverified_is_not_success: true
     acceptance_declared_after_execution: invalid
 
 task_telemetry:
@@ -101,76 +160,3 @@ knowledge_capture:
   task_closure_gate:
     reject_task_closure_if_no_entry_written: true
     rejection_reason: missing_knowledge_entry
-
-weekly_summary_report:
-  near_miss_count:
-    required: true
-    value: count_of_task_records_with_near_miss_true
-  near_miss_causes:
-    required: true
-    type: list
-    source: near_miss_logging_record_cause
-    one_line_per_cause: true
-    aggregation: group_by_cause_with_count
-  success_rate_report:
-    required: true
-    reported_success_rate_redefined_as: clean_success_rate
-    rationale: retries_must_be_visible_in_headline_metric
-    report_both_figures_side_by_side: true
-    headline_figure: clean_success_rate
-    clean_success_rate:
-      name: clean_success_rate
-      basis: task_records_with_machine_checkable_criterion_passed_and_retries_zero
-      success_condition: retries == 0
-      requires_objective_check: true
-      objective_check_source: success_criteria.allowed_checks
-      acceptance_gate_source: task_acceptance.rules.success_conditions
-      counts_retried_tasks_as_success: false
-      counts_blocked_tasks_as_success: false
-      excludes_self_reported: true
-    secondary_figure: self_reported_success_rate
-    self_reported_success_rate:
-      name: self_reported_success_rate
-      basis: task_records_tagged_self_reported
-      includes_self_reported: true
-      includes_retried_tasks: true
-    side_by_side_output_required: true
-    never_report_headline_without_secondary: true
-    retries_visible: true
-    gap_between_figures_required: true
-  unverified_rate:
-    required: true
-    first_class_tracked_metric: true
-    tracked_alongside:
-      - success_rate
-      - failed_tasks
-    basis: task_records_with_status_unverified
-    report
-
-knowledge_base_policy:
-  kb_read_before_start: true
-  kb_read_miss_handling:
-    log_event: kb_miss
-    log_when_lookup_returns_zero_results: true
-    proceed_silently_on_zero_results: false
-  kb_write_on_completion: true
-  kb_write_gate:
-    write_entry_only_for_tasks_that_passed_verification_gate: true
-    verification_gate_source: success_criteria.require_objective_check
-  kb_promote_threshold: 3
-  kb_promotion:
-    auto_promote: true
-    promote_when_signature_observed_in_rolling_window_gte_threshold: true
-    rolling_window_days: 14
-    promoted_entry_fields:
-      - task_signature
-      - inputs
-      - resolution
-      - verification_command
-      - last_verified
-  seed_corpus:
-    bootstrap_empty_kb: true
-    source: today_completed_tasks
-    task_count: 109
-    method: replay_through_signature_extractor
-    expected_yield: starting_set_of_high_frequency_patterns
