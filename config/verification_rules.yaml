@@ -100,20 +100,4 @@ For the first **7 days** after this rule is enabled, `fallback: warn` is in effe
 - Reported success rates are **not** changed during the window; `unverified` is recorded but does not yet move the headline metric.
 - The window exists so the rule can be tuned — check kinds, per-type minimums, and the 15s timeout — before it starts affecting reported success rates.
 
-After day 7 the fallback expires automatically and `on_no_check_passed: success: unverified` becomes enforced. Expiry is a deliberate, logged event; extending the window requires an explicit override with a stated end date, and the override is itself recorded in the run log.
-
----
-
-## 2.10 `success_definition` (mandatory — success is never self-reported)
-
-`success` is a **verifier-emitted verdict**, not a claim by the executing agent. Every task type must declare an explicit verifier step, every outcome must be classified into one of four named states, and a skipped verification must be visible rather than silent.
-
-```yaml
-success_definition:
-  strict_verification: true          # default for any task_type that writes files or calls external APIs
-  verifier_required_per_task_type: true
-  allowed_verifier_kinds:
-    - exit_code_zero                 # process exit code == 0
-    - file_exists_and_non_empty      # path exists and size > 0 bytes
-    - schema_validates               # output validates against declared schema
-    - llm_judge_rub
+After day 7 the fallback expires automatically and `on_no_check_passed: success: unverified` becomes enforced. Expiry is a deliberate, logged event; extending the window requires an explicit override with a stated end date, and the override is itself recorded in
