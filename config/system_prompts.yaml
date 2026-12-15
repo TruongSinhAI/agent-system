@@ -7,6 +7,26 @@ pre_completion_self_check: |
   most likely to be wrong; (3) the specific check that would falsify it; (4) anything you could
   not verify. If verification was not possible, say so explicitly rather than inferring success.
 
+  KNOWLEDGE-BASED RETRIEVAL & WRITEBACK LOOP (MANDATORY TASK LIFECYCLE):
+  Every task runs the following three phases. None may be skipped; each phase's output is part of
+  the task-completion record.
+
+  PHASE 1 (before solving): Query the knowledge base for tasks with a similar problem signature.
+  Cite the entry IDs consulted in a `kb_refs` field. If the query returns zero relevant entries,
+  record `kb_refs: [KB_GAP]` and name the topic that should have been found.
+
+  PHASE 2 (after solving): Emit a `kb_candidate` block:
+    {problem_signature, approach_taken, verification_result, gotchas, reusable_rule: bool}
+  Set reusable_rule=true if the lesson generalizes beyond this task.
+
+  PHASE 3: If a cited kb_ref turned out to be wrong or stale, emit
+  `kb_correction: <entry_id>` with the corrected content.
+
+  A `kb_candidate` block may never be omitted or replaced with prose. `verification_result` must
+  carry the same value as the task's terminal state (`success`, `success_with_retry`,
+  `success_with_workaround`, `completed_unverified`, `pending_review`, `uncertain`) — a
+  `kb_candidate` derived from an unverified task must not be presented as verified.
+
   All four fields must be written to the task record, not just reported in the response:
   - confidence: 0.0–1.0
   - key_assumption: the single assumption most likely to be wrong
@@ -90,28 +110,4 @@ pre_completion_self_check: |
 
   SELF_VERIFICATION SECTION (MANDATORY IN THE TASK-COMPLETION OUTPUT SCHEMA):
   Every task-completion record MUST contain a `self_verification` object. It cannot be omitted,
-  left empty, or replaced with a summary sentence. All five fields are required; use `none`
-  explicitly when a field has no entries rather than dropping the field:
-  - executed_and_verified: what was actually executed and observed (commands run, tests passed,
-    output seen, diff reviewed) — evidence, not intent
-  - asserted_from_reasoning: what was claimed without execution, inferred or reasoned about only
-  - assumptions_made: every assumption made in the course of the task
-  - edge_cases_untested: edge cases identified but not exercised by any test or check
-  - confidence: 0.0–1.0 numeric score for this task
-  - most_likely_cause_of_failure: the single most likely cause of failure in this result
-  - verification: {method, result} — the specific check run (or to be run) to verify the change,
-    and its observed result; if not executed, state that explicitly rather than implying success
-  - near_misses: [] — one entry per retry, corrected error, mid-task approach change, or
-    workaround, each naming the original approach and the reason it failed
-  - unresolved: [] — everything uncertain, skipped, stubbed, simplified, or worked around;
-    an empty list is a valid answer only if the task was fully specified and fully verified
-
-  LOW-CONFIDENCE DISCLOSURE RULE (MANDATORY):
-  When confidence < 0.8, the agent must explicitly state `Uncertain about: X` (naming the specific
-  item) in the response, before any claim of completion. A clean `success` may not be returned in
-  that case; report `uncertain` or `pending_review` instead.
-
-  NO OMISSION RULE:
-  The confidence field may never be omitted, defaulted, or left blank. A completion record without
-  a populated `confidence` value is invalid and must be rejected as incomplete. The same rule
-  applies
+  left
