@@ -28,3 +28,70 @@ Success is a **contract**, not an outcome. A task is `success` if and only if it
 
 Every task must carry an `acceptance_criteria` field, populated **at emit time and before execution begins**. Criteria declared after execution starts, or after any output exists, are invalid.
 
+---
+
+## 3. Outcome-Verification Rule Set
+
+Success is judged on **outcomes, not on the absence of an exception**. A task that returns quietly without producing what it promised is a **silent partial failure**; this section converts every such case into an explicit, named, logged failure.
+
+### 3.1 Rule OV-1 — Mandatory outcome assertion
+
+Every task must declare at least one **outcome assertion** in its `acceptance_criteria`. A task with no outcome assertion **fails** with reason code `OV1_NO_ASSERTION`; it may not be recorded `success`, `unverified`, or any other terminal state.
+
+Accepted assertion classes (one or more required):
+
+| Class | Field | Example |
+|---|---|---|
+| Non-empty output | `assert.output_nonempty` | `{"path": "result.text", "min_bytes": 1}` |
+| Expected schema / fields | `assert.schema` | `{"path": "result", "required": ["id","status","rows"], "types": {"rows": "array"}}` |
+| Exit code | `assert.exit_code` | `{"in": [0]}` |
+| Artifact existence | `assert.artifact` | `{"path": "out/report.pdf", "min_bytes": 1, "must_exist": true}` |
+
+Rules:
+
+- Assertions are evaluated **after** the task returns, by the Verifier (Section 2.3), never by the executing agent.
+- An assertion that is declared but **cannot be evaluated** (missing path, unparsable output, absent artifact) is a failure, not a pass — reason code `OV1_ASSERTION_UNEVALUABLE`.
+- Partial satisfaction of a multi-assertion contract is a failure. The unmet assertions are enumerated in `failed_assertions[]` so that the failure is explicit rather than aggregate.
+
+### 3.2 Rule OV-2 — Suspicious-success heuristics
+
+A task that *would* otherwise pass is flagged **`suspicious_success`** when its execution profile is not consistent with real work having been done. Flag conditions:
+
+| Reason code | Condition |
+|---|---|
+| `OV2_DURATION_TOO_FAST` | `duration_ms < 0.01 × p50_duration(task_type)` over the trailing 30-day window |
+| `OV2_NO_TOOL_INVOCATION` | Task returned without invoking **any** tool (zero tool-call events in its span) |
+| `OV2_NO_OUTPUT_DELTA` | Task returned `success` with no output delta and no declared artifact |
+| `OV2_P50_WINDOW_MISSING` | Fewer than 20 historical runs of the task type exist, so no p50 baseline is available; the timing check cannot be run and the task cannot be cleared on timing grounds |
+
+Rules:
+
+- p50 is computed **per task type**, from runs that passed OV-1, over the trailing 30 days. Types with fewer than 20 qualifying runs use `OV2_P50_WINDOW_MISSING` rather than a default threshold.
+- Flags are **independent of** assertion results: a task may pass OV-1 and still be flagged, or fail OV-1 and also be flagged. All flags are collected, not short-circuited.
+- Flagging is not an accusation of misconduct; it is a routing decision that prevents an unexercised detector from recording an unearned pass.
+
+### 3.3 Rule OV-3 — Routing to `needs_review`
+
+Tasks that fail OV-1 or are flagged by OV-2 are routed to **`needs_review`** and are **not** recorded as `success`.
+
+Routing table:
+
+| Outcome | Status |
+|---|---|
+| OV-1 assertion unmet or unevaluable | `needs_review` (reason `OV1_*`) |
+| OV-2 flag raised | `needs_review` (reason `OV2_*`) |
+| OV-1 passed, no OV-2 flag, evidence present (Section 2.2.1) | `success` |
+| OV-1 passed, no OV-2 flag, evidence absent | `success_unverified` (excluded from headline rate) |
+
+`needs_review` is a **terminal state for the run** and a **non-terminal state for the record**: a flagged task may be re-verified by the Verifier and promoted to `success` only with a written review note and reason-code resolution. It is never auto-promoted, and it never counts toward `verified_success_rate` while in `needs_review`.
+
+### 3.4 Rule OV-4 — Flag logging
+
+Every flag raised by OV-1, OV-2, or OV-3 is appended to **`metrics/events.jsonl`** as a single JSON object. Logging is synchronous and must not be swallowed by task-level exception handlers; a logging failure fails the task.
+
+Event schema:
+
+```json
+{
+  "event": "outcome_verification_flag",
+  "ts": "2024-01-01T00
