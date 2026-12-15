@@ -54,7 +54,31 @@ Alerting moves off `failure_rate` onto `degraded_rate`.
 - Alerts suppress for 30 minutes after firing and re-arm once
   `degraded_rate` returns to ≤ 5% (hysteresis band) for 15 minutes.
 
-## 4. Migration Notes
+## 4. Anomaly Rules
+
+These rules run alongside the outcome-based alerting in §3 and are evaluated on
+the same cadence.
+
+- **`volume_anomaly`:** daily task volume deviating more than 2.5x the 7-day
+  rolling mean triggers a `volume_anomaly` alert. The 7-day rolling mean is
+  computed over the trailing seven completed days, excluding the day under
+  evaluation; 732 tasks today is the baseline to compare against. The deviation
+  is two-sided — a collapse to under ~0.4x the mean is equally anomalous and
+  fires the same alert.
+- **`regression_watch`:** success rate dropping below 97% over any 1-hour
+  window triggers `regression_watch`. This is evaluated per task class and
+  globally; the 1-hour window slides continuously rather than aligning to clock
+  hours. `regression_watch` is a watch signal, not a page: it does not escalate
+  on its own, but it is included in the daily health digest and pre-arms the
+  §3 sustained-pressure escalation.
+- **`capture_stalled`:** knowledge base entry count flat for 7 consecutive
+  days while task volume exceeds 500 triggers `capture_stalled`, indicating the
+  capture hook has silently stopped firing. "Flat" means zero net new entries
+  (additions minus deletions) across each of the 7 days. The 500-task volume
+  gate is evaluated as a rolling 7-day total, not a daily figure, so low-volume
+  days do not spuriously hold the alert open.
+
+## 5. Migration Notes
 
 - The `outcome` field replaces `status` in run records. `status` remains
   populated during the transition window and must be dual-written.
@@ -64,3 +88,6 @@ Alerting moves off `failure_rate` onto `degraded_rate`.
 - Any existing dashboards or alerts keyed on `failure_rate` must be repointed
   to `degraded_rate` before this policy is enabled, or the change will silence
   all health alerting.
+- The §4 anomaly rules require the daily volume series and the knowledge base
+  entry count to be exposed as queryable metrics before they can be enabled;
+  until then they are defined but inert.
