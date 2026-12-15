@@ -1,0 +1,262 @@
+```python
+#!/usr/bin/env python3
+"""Success-distillation pipeline.
+
+Mines the task ledger for recurring execution patterns and writes them into
+the knowledge base.
+
+Pipeline
+--------
+1. Cluster completed tasks by normalized intent embedding.
+2. For clusters with >= 3 occurrences, extract the winning execution trace
+   (tool sequence, prompts, parameters, final output shape).
+3. Render a knowledge entry with fields: pattern, trigger_conditions,
+   proven_recipe, observed_success_rate, sample_task_ids, last_validated.
+4. Dedupe by cosine similarity > 0.92 against existing entries; merge into the
+   existing entry instead of appending a duplicate.
+
+Runs nightly via cron; `kb distill --dry-run` previews candidates before commit.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import dataclass, field, asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable, Sequence
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+LEDGER_PATH = Path(".kb/ledger.jsonl")
+KB_PATH = Path(".kb/knowledge.jsonl")
+
+MIN_CLUSTER_OCCURRENCES = 3
+DEDUPE_COSINE_THRESHOLD = 0.92
+EMBEDDING_DIM = 768
+SUCCESS_STATUSES = frozenset({"succeeded", "completed", "resolved"})
+
+
+# ---------------------------------------------------------------------------
+# Data model
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class TaskRecord:
+    task_id: str
+    intent: str
+    status: str
+    tools: list[str] = field(default_factory=list)
+    prompts: list[str] = field(default_factory=list)
+    parameters: dict = field(default_factory=dict)
+    output_shape: dict = field(default_factory=dict)
+    embedding: list[float] = field(default_factory=list)
+    finished_at: str = ""
+
+
+@dataclass
+class KnowledgeEntry:
+    pattern: str
+    trigger_conditions: list[str]
+    proven_recipe: dict
+    observed_success_rate: float
+    sample_task_ids: list[str]
+    last_validated: str
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), sort_keys=True)
+
+
+# ---------------------------------------------------------------------------
+# Ledger IO
+# ---------------------------------------------------------------------------
+
+
+def load_ledger(path: Path = LEDGER_PATH) -> list[TaskRecord]:
+    if not path.exists():
+        return []
+    records = []
+    with path.open() as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            records.append(TaskRecord(**json.loads(line)))
+    return records
+
+
+def load_kb(path: Path = KB_PATH) -> list[KnowledgeEntry]:
+    if not path.exists():
+        return []
+    with path.open() as fh:
+        return [KnowledgeEntry(**json.loads(line)) for line in fh if line.strip()]
+
+
+def write_kb(entries: Sequence[KnowledgeEntry], path: Path = KB_PATH) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w") as fh:
+        for entry in entries:
+            fh.write(entry.to_json() + "\n")
+    tmp.replace(path)
+
+
+# ---------------------------------------------------------------------------
+# Embeddings
+# ---------------------------------------------------------------------------
+
+
+def normalize(vec: Sequence[float]) -> list[float]:
+    mag = sum(v * v for v in vec) ** 0.5
+    if mag == 0.0:
+        return list(vec)
+    return [v / mag for v in vec]
+
+
+def cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    if len(a) != len(b):
+        return 0.0
+    return sum(x * y for x, y in zip(a, b))
+
+
+def embed_intent(text: str) -> list[float]:
+    """Normalized intent embedding. Swap for the production encoder."""
+    raise NotImplementedError("wire to the intent encoder")
+
+
+# ---------------------------------------------------------------------------
+# Clustering
+# ---------------------------------------------------------------------------
+
+
+def cluster_by_intent(records: Sequence[TaskRecord]) -> dict[str, list[TaskRecord]]:
+    """Greedy centroid clustering over normalized intent embeddings."""
+    clusters: dict[str, list[TaskRecord]] = {}
+    centroids: dict[str, list[float]] = {}
+
+    for rec in records:
+        if not rec.embedding:
+            continue
+        vec = normalize(rec.embedding)
+        best_key, best_sim = None, -1.0
+        for key, centroid in centroids.items():
+            sim = cosine(vec, centroid)
+            if sim > best_sim:
+                best_key, best_sim = key, sim
+        if best_key is not None and best_sim >= 0.85:
+            clusters[best_key].append(rec)
+            members = clusters[best_key]
+            n = len(members)
+            centroids[best_key] = normalize(
+                [
+                    c + (v - c) / n
+                    for c, v in zip(centroids[best_key], vec)
+                ]
+            )
+        else:
+            key = rec.task_id
+            clusters[key] = [rec]
+            centroids[key] = vec
+
+    return clusters
+
+
+# ---------------------------------------------------------------------------
+# Trace extraction
+# ---------------------------------------------------------------------------
+
+
+def pick_winning_trace(members: Sequence[TaskRecord]) -> TaskRecord:
+    """Winning trace = most complete successful execution in the cluster."""
+
+    def score(rec: TaskRecord) -> tuple:
+        return (
+            1 if rec.status in SUCCESS_STATUSES else 0,
+            len(rec.tools),
+            len(rec.parameters),
+        )
+
+    return max(members, key=score)
+
+
+def render_entry(pattern: str, members: Sequence[TaskRecord]) -> KnowledgeEntry:
+    winner = pick_winning_trace(members)
+    successes = sum(1 for m in members if m.status in SUCCESS_STATUSES)
+    return KnowledgeEntry(
+        pattern=pattern,
+        trigger_conditions=sorted({m.intent for m in members}),
+        proven_recipe={
+            "tool_sequence": winner.tools,
+            "prompts": winner.prompts,
+            "parameters": winner.parameters,
+            "final_output_shape": winner.output_shape,
+        },
+        observed_success_rate=round(successes / len(members), 4) if members else 0.0,
+        sample_task_ids=[m.task_id for m in members[:10]],
+        last_validated=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Dedupe / merge
+# ---------------------------------------------------------------------------
+
+
+def merge_entries(existing: KnowledgeEntry, candidate: KnowledgeEntry) -> KnowledgeEntry:
+    """Fold a candidate into an existing entry rather than duplicating it."""
+    total = existing.observed_success_rate * len(existing.sample_task_ids) + \
+        candidate.observed_success_rate * len(candidate.sample_task_ids)
+    n_ids = len(existing.sample_task_ids) + len(candidate.sample_task_ids)
+    return KnowledgeEntry(
+        pattern=existing.pattern,
+        trigger_conditions=sorted(
+            set(existing.trigger_conditions) | set(candidate.trigger_conditions)
+        ),
+        proven_recipe=existing.proven_recipe,
+        observed_success_rate=round(total / n_ids, 4) if n_ids else 0.0,
+        sample_task_ids=(existing.sample_task_ids + candidate.sample_task_ids)[:10],
+        last_validated=candidate.last_validated,
+    )
+
+
+def dedupe(
+    candidates: Sequence[KnowledgeEntry],
+    existing: Sequence[KnowledgeEntry],
+) -> tuple[list[KnowledgeEntry], list[KnowledgeEntry]]:
+    """Return (appends, merges). Merges replace the entry at its index."""
+    appends: list[KnowledgeEntry] = []
+    merges: dict[int, KnowledgeEntry] = {}
+
+    for cand in candidates:
+        best_idx, best_sim = None, -1.0
+        for idx, entry in enumerate(existing):
+            sim = cosine(
+                embed_intent(entry.pattern), embed_intent(cand.pattern)
+            )
+            if sim > best_sim:
+                best_idx, best_sim = idx, sim
+        if best_idx is not None and best_sim > DEDUPE_COSINE_THRESHOLD:
+            merges[best_idx] = merge_entries(existing[best_idx], cand)
+        else:
+            appends.append(cand)
+
+    merged = [merges.get(i, e) for i, e in enumerate(existing)]
+    return appends, merged
+
+
+# ---------------------------------------------------------------------------
+# Driver
+# ---------------------------------------------------------------------------
+
+
+def distill(dry_run: bool = False) -> int:
+    records = [r for r in load_ledger() if r.status in SUCCESS_STATUSES or True]
+    clusters = cluster_by_intent(records)
+
+    candidates = [
+        render_entry(key,

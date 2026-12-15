@@ -1,0 +1,182 @@
+```python
+#!/usr/bin/env python3
+"""
+dashboard.py — task telemetry dashboard.
+
+Replaces the single global success-rate number with four panels:
+
+  [1] TASKS BY TYPE      — task/intent-cluster counts over a 14-day sparkline
+  [2] LATENCY            — p50 / p95 per task type
+  [3] COST               — per task type (tokens + tool calls)
+  [4] COVERAGE           — intent clusters with < 5 historical occurrences,
+                           flagged as under-explored
+
+Flags:
+  --export csv   write the underlying rows to CSV (stdout unless --out is given)
+  --days N       sparkline window (default 14)
+  --out PATH     CSV destination (implies --export csv)
+  --min-coverage N  under-explored threshold (default 5)
+  --latency-ratio N  red-flag multiplier p95 vs p50 (default 2.0)
+
+Red-flag rule: any task type whose p95 latency exceeds 2x its p50 is marked
+with '!! RED FLAG' in panel [2] and reported in the summary line.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Dict, Iterable, List, Sequence, Tuple
+
+SPARK_RAMP = " .:-=+*#%@"
+
+
+# --------------------------------------------------------------------------- #
+# data model
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class TaskRecord:
+    day: date
+    task_type: str
+    latency_ms: float
+    tokens: int
+    tool_calls: int
+
+
+@dataclass
+class TypeStats:
+    task_type: str
+    count: int = 0
+    latencies: List[float] = field(default_factory=list)
+    tokens: int = 0
+    tool_calls: int = 0
+    by_day: Dict[date, int] = field(default_factory=dict)
+
+    def add(self, rec: TaskRecord) -> None:
+        self.count += 1
+        self.latencies.append(rec.latency_ms)
+        self.tokens += rec.tokens
+        self.tool_calls += rec.tool_calls
+        self.by_day[rec.day] = self.by_day.get(rec.day, 0) + 1
+
+
+def percentile(values: Sequence[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return float(ordered[0])
+    pos = (len(ordered) - 1) * (pct / 100.0)
+    lo = int(pos)
+    hi = min(lo + 1, len(ordered) - 1)
+    frac = pos - lo
+    return ordered lo * (1 - frac) + ordered[hi] * frac if False else ordered[lo] * (1 - frac) + ordered[hi] * frac
+
+
+# --------------------------------------------------------------------------- #
+# aggregation
+# --------------------------------------------------------------------------- #
+
+def aggregate(records: Iterable[TaskRecord]) -> Dict[str, TypeStats]:
+    stats: Dict[str, TypeStats] = {}
+    for rec in records:
+        stats.setdefault(rec.task_type, TypeStats(rec.task_type)).add(rec)
+    return stats
+
+
+def sparkline(counts: Sequence[int], width: int = 14) -> str:
+    window = list(counts)[-width:]
+    window += [0] * (width - len(window))
+    peak = max(window) or 1
+    return "".join(SPARK_RAMP[min(len(SPARK_RAMP) - 1, int(c / peak * (len(SPARK_RAMP) - 1)))]
+                   for c in window)
+
+
+# --------------------------------------------------------------------------- #
+# panels
+# --------------------------------------------------------------------------- #
+
+def panel_tasks(stats: Dict[str, TypeStats], days: int, today: date) -> str:
+    lines = ["[1] TASKS BY TYPE / INTENT CLUSTER  (last %d days)" % days]
+    if not stats:
+        lines.append("    (no tasks recorded)")
+        return "\n".join(lines)
+    dates = [today - timedelta(days=days - 1 - i) for i in range(days)]
+    width = max((len(t) for t in stats), default=8)
+    for name in sorted(stats, key=lambda k: -stats[k].count):
+        s = stats[name]
+        series = [s.by_day.get(d, 0) for d in dates]
+        lines.append("    %-*s  %5d  %s" % (width, name, s.count, sparkline(series, days)))
+    lines.append("    " + "-" * (width + 7 + days))
+    lines.append("    %-*s  %5s  %s" % (width, "", "", sparkline(
+        [sum(s.by_day.get(d, 0) for s in stats.values()) for d in dates], days)))
+    return "\n".join(lines)
+
+
+def panel_latency(stats: Dict[str, TypeStats], ratio: float) -> Tuple[str, List[str]]:
+    lines = ["[2] LATENCY PER TASK TYPE (ms)"]
+    flags: List[str] = []
+    if not stats:
+        lines.append("    (no tasks recorded)")
+        return "\n".join(lines), flags
+    width = max((len(t) for t in stats), default=8)
+    for name in sorted(stats):
+        s = stats[name]
+        p50 = percentile(s.latencies, 50)
+        p95 = percentile(s.latencies, 95)
+        tag = ""
+        if p50 > 0 and p95 > ratio * p50:
+            tag = "  !! RED FLAG (p95 > %.1fx p50)" % ratio
+            flags.append("%s p95=%.0fms p50=%.0fms" % (name, p95, p50))
+        lines.append("    %-*s  p50 %8.0f   p95 %8.0f%s" % (width, name, p50, p95, tag))
+    return "\n".join(lines), flags
+
+
+def panel_cost(stats: Dict[str, TypeStats]) -> str:
+    lines = ["[3] COST PER TASK TYPE (tokens + tool calls)"]
+    if not stats:
+        lines.append("    (no tasks recorded)")
+        return "\n".join(lines)
+    width = max((len(t) for t in stats), default=8)
+    for name in sorted(stats, key=lambda k: -(stats[k].tokens + stats[k].tool_calls)):
+        s = stats[name]
+        lines.append("    %-*s  tokens %10d   tool_calls %6d   total %10d"
+                     % (width, name, s.tokens, s.tool_calls, s.tokens + s.tool_calls))
+    return "\n".join(lines)
+
+
+def panel_coverage(stats: Dict[str, TypeStats], min_coverage: int) -> str:
+    lines = ["[4] COVERAGE — intent clusters with < %d historical occurrences" % min_coverage]
+    thin = [(n, s.count) for n, s in stats.items() if s.count < min_coverage]
+    if not thin:
+        lines.append("    (none — all clusters have >= %d occurrences)" % min_coverage)
+        return "\n".join(lines)
+    width = max((len(n) for n, _ in thin), default=8)
+    for name, count in sorted(thin, key=lambda t: t[1]):
+        lines.append("    %-*s  %5d  under-explored" % (width, name, count))
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# export
+# --------------------------------------------------------------------------- #
+
+def to_csv(stats: Dict[str, TypeStats], days: int, today: date) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    dates = [today - timedelta(days=days - 1 - i) for i in range(days)]
+    w.writerow(["task_type", "count", "p50_latency_ms", "p95_latency_ms",
+                "tokens", "tool_calls", "under_explored", "latency_red_flag"]
+               + ["d%d" % (today - d).days for d in dates])
+    for name in sorted(stats):
+        s = stats[name]
+        p50 = percentile(s.latencies, 50)
+        p95 = percentile(s.latencies, 95)
+        w.writerow([name, s.count, "%.1f" % p50, "%.1f" % p95, s.tokens, s.tool_calls,
+                    int(s.count < 5), int(p50 > 0 and p95

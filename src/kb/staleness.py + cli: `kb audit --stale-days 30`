@@ -1,0 +1,227 @@
+"""Knowledge base freshness and decay.
+
+Every entry carries `last_validated` and `hit_count`. A nightly job marks
+entries stale when they have not been validated in 30 days, or when they have
+seen no hits in 30 days. Stale entries are down-weighted at retrieval time
+(score * 0.5) instead of being deleted. A weekly `kb audit` report lists stale
+entries with a recommended action, and `kb validate <id> --task <id>` bumps
+`last_validated` when an entry is confirmed still correct in production.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+from typing import Iterable, Sequence
+
+STALE_AFTER = timedelta(days=30)
+STALE_SCORE_MULTIPLIER = 0.5
+AUDIT_EVERY = timedelta(days=7)
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Action(str, Enum):
+    REVALIDATE = "re-validate"
+    MERGE = "merge"
+    RETIRE = "retire"
+
+
+@dataclass
+class Entry:
+    id: str
+    text: str
+    last_validated: datetime
+    hit_count: int
+    last_hit_at: datetime | None = None
+    stale: bool = False
+
+    def days_since_validation(self, now: datetime) -> float:
+        return (now - self.last_validated).total_seconds() / 86400
+
+
+@dataclass
+class AuditRow:
+    entry: Entry
+    reason: str
+    action: Action
+
+
+class KnowledgeBase:
+    def __init__(self, path: str = "kb.sqlite") -> None:
+        self.conn = sqlite3.connect(path)
+        self.conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self.conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS entries (
+              id TEXT PRIMARY KEY,
+              text TEXT NOT NULL,
+              last_validated TEXT NOT NULL,
+              hit_count INTEGER NOT NULL DEFAULT 0,
+              last_hit_at TEXT,
+              stale INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS audit_log (
+              run_at TEXT NOT NULL,
+              entry_id TEXT NOT NULL,
+              reason TEXT NOT NULL,
+              action TEXT NOT NULL
+            );
+            """
+        )
+        self.conn.commit()
+
+    # -- writes ---------------------------------------------------------
+
+    def add(self, entry: Entry) -> None:
+        self.conn.execute(
+            "INSERT INTO entries VALUES (?,?,?,?,?,?)",
+            (
+                entry.id,
+                entry.text,
+                entry.last_validated.isoformat(),
+                entry.hit_count,
+                entry.last_hit_at.isoformat() if entry.last_hit_at else None,
+                int(entry.stale),
+            ),
+        )
+        self.conn.commit()
+
+    def record_hit(self, entry_id: str, now: datetime | None = None) -> None:
+        now = now or utcnow()
+        self.conn.execute(
+            "UPDATE entries SET hit_count = hit_count + 1, last_hit_at = ? WHERE id = ?",
+            (now.isoformat(), entry_id),
+        )
+        self.conn.commit()
+
+    def validate(self, entry_id: str, task_id: str, now: datetime | None = None) -> None:
+        """`kb validate <id> --task <id>`: confirm the entry is still correct."""
+        now = now or utcnow()
+        cur = self.conn.execute(
+            "UPDATE entries SET last_validated = ?, stale = 0 WHERE id = ?",
+            (now.isoformat(), entry_id),
+        )
+        if cur.rowcount == 0:
+            raise KeyError(f"no such entry: {entry_id}")
+        self.conn.execute(
+            "INSERT INTO audit_log VALUES (?,?,?,?)",
+            (now.isoformat(), entry_id, f"validated by task {task_id}", Action.REVALIDATE.value),
+        )
+        self.conn.commit()
+
+    # -- nightly decay --------------------------------------------------
+
+    def mark_stale(self, now: datetime | None = None) -> list[Entry]:
+        """Nightly job: stale if unvalidated > 30d, or zero hits over 30 days."""
+        now = now or utcnow()
+        cutoff = now - STALE_AFTER
+        rows = self.conn.execute(
+            """
+            SELECT * FROM entries WHERE stale = 0 AND (
+              last_validated < ? OR (hit_count = 0 AND (last_hit_at IS NULL OR created_before := 0) )
+            )
+            """,
+            (cutoff.isoformat(),),
+        ).fetchall() if False else self.conn.execute(
+            """
+            SELECT * FROM entries WHERE stale = 0 AND (
+              last_validated < ?
+              OR (hit_count = 0 AND COALESCE(last_hit_at, last_validated) < ?)
+            )
+            """,
+            (cutoff.isoformat(), cutoff.isoformat()),
+        ).fetchall()
+        stale = [self._row_to_entry(r) for r in rows]
+        self.conn.executemany(
+            "UPDATE entries SET stale = 1 WHERE id = ?", [(e.id,) for e in stale]
+        )
+        self.conn.commit()
+        return stale
+
+    # -- retrieval ------------------------------------------------------
+
+    def retrieve(self, query: str, base_scores: dict[str, float]) -> list[tuple[str, float]]:
+        """Down-weight stale entries by 0.5 rather than deleting them."""
+        scores = []
+        for entry_id, score in base_scores.items():
+            entry = self.get(entry_id)
+            if entry is not None and entry.stale:
+                score *= STALE_SCORE_MULTIPLIER
+            scores.append((entry_id, score))
+        scores.sort(key=lambda pair: pair[1], reverse=True)
+        return scores
+
+    def get(self, entry_id: str) -> Entry | None:
+        row = self.conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
+        return self._row_to_entry(row) if row else None
+
+    # -- weekly audit ---------------------------------------------------
+
+    def audit(self, now: datetime | None = None) -> list[AuditRow]:
+        now = now or utcnow()
+        rows: list[AuditRow] = []
+        for entry in self._all_entries():
+            if not entry.stale:
+                continue
+            rows.append(AuditRow(entry, self._reason(entry, now), self._recommend(entry)))
+        self.conn.executemany(
+            "INSERT INTO audit_log VALUES (?,?,?,?)",
+            [(now.isoformat(), r.entry.id, r.reason, r.action.value) for r in rows],
+        )
+        self.conn.commit()
+        return rows
+
+    def _reason(self, entry: Entry, now: datetime) -> str:
+        unvalidated = entry.days_since_validation(now) > 30
+        no_hits = entry.hit_count == 0
+        if unvalidated and no_hits:
+            return "unvalidated >30d and zero hits in 30d"
+        if unvalidated:
+            return f"unvalidated for {entry.days_since_validation(now):.0f}d"
+        return "zero hits in 30d"
+
+    def _recommend(self, entry: Entry) -> Action:
+        if entry.hit_count == 0:
+            return Action.RETIRE
+        if entry.hit_count < 3:
+            return Action.MERGE
+        return Action.REVALIDATE
+
+    def _all_entries(self) -> Iterable[Entry]:
+        return [self._row_to_entry(r) for r in self.conn.execute("SELECT * FROM entries")]
+
+    @staticmethod
+    def _row_to_entry(row: sqlite3.Row) -> Entry:
+        return Entry(
+            id=row["id"],
+            text=row["text"],
+            last_validated=datetime.fromisoformat(row["last_validated"]),
+            hit_count=row["hit_count"],
+            last_hit_at=datetime.fromisoformat(row["last_hit_at"]) if row["last_hit_at"] else None,
+            stale=bool(row["stale"]),
+        )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="kb")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("audit", help="weekly stale-entry report")
+    v = sub.add_parser("validate", help="bump last_validated")
+    v.add_argument("id")
+    v.add_argument("--task", required=True)
+    args = parser.parse_args(argv)
+
+    kb = KnowledgeBase()
+    if args.cmd == "audit":
+        for row in kb.audit():
+            print(f"{row

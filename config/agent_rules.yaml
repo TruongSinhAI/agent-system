@@ -158,3 +158,27 @@ kb_writeback:
 ```
 
 - Both rules are gated on `kb_enabled: true`; when the
+
+## Knowledge consultation and writeback
+
+```
+pre_exec:
+  intent = normalize(task.intent)
+  match = kb.lookup(intent, k=1)
+  if match and match.similarity > 0.85:
+      inject match.recipe into system prompt as 'proven_recipe'
+      cap injected context at 400 tokens
+      log kb_hit: true
+      record injected_recipe_id = match.entry_id
+  else:
+      log kb_miss: true
+
+post_exec:
+  if injected_recipe_id is set:
+      record recipe_followed: true|false
+      record recipe_outcome: followed_success | followed_failure | diverged
+  if not kb_hit:
+      if cluster.prior_occurrences >= 3:
+          queue distillation_job(task_record, cluster_id)
+```
+
