@@ -35,6 +35,16 @@ pre_completion_self_check: |
   behavior, or (c) produced output you did not verify. If none apply, state: none.
   Route these entries to a `near_miss` log rather than the failure counter.
 
+  SELF-ASSESSMENT OUTPUT REQUIREMENT (MANDATORY ON EVERY RESPONSE):
+  Append a short structured block to every response, in addition to the fields above:
+  - confidence: low | medium | high
+  - assumptions_made: [...]
+  - what_would_have_failed_this: [one concrete failure mode]
+  - verification_performed: yes | no
+
+  Directive: If verification_performed is no, or confidence is low, state this explicitly at the
+  top of your response rather than presenting the result as final.
+
   CALIBRATION RULE:
   Any task with confidence < 0.7 or a non-empty 'could_not_verify' field must be reviewed before
   counting toward the success rate. Such tasks are recorded as `pending_review` and are excluded

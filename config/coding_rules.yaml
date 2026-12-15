@@ -49,6 +49,8 @@ success_definition:
   never_reclassify_unverified_as_success: true
 
 verification:
+  success_criteria_version: 2
+  replaces_implicit_model_self_report_criterion: true
   required_for_completed_tasks: true
   record_fields:
     - verification_method
@@ -63,6 +65,28 @@ verification:
   none_method_outcome: unverified
   never_classify_none_as_success: true
   success_requires_non_none_method: true
+  require_executable_check: true
+  executable_check_applies_to: tasks_producing_code
+  accepted_executable_checks:
+    - build
+    - lint
+    - typecheck
+    - executed_test
+  executable_check_must_be_run_not_asserted: true
+  executable_check_pass_condition: exit_code_zero
+  executable_check_missing_outcome: unverified
+  require_output_assertion: true
+  output_assertion_applies_to: tasks_producing_artifacts
+  required_output_assertions:
+    - artifact_exists
+    - artifact_non_empty
+    - artifact_parses_as_expected_format
+  output_assertion_missing_outcome: unverified
+  no_success_without_evidence: true
+  minimum_attached_verification_signals: 1
+  missing_evidence_outcome: unverified
+  unverified_excluded_from_success_counts: true
+  never_reclassify_unverified_as_success: true
 
 success_criteria:
   evaluated_before_marking_successful: true
@@ -194,31 +218,4 @@ reporting:
   counters:
     retries_to_success:
       definition: attempts_consumed_before_the_first_success
-      counted_when: task_reaches_success_after_one_or_more_failed_attempts
-      excluded_when: first_attempt_succeeds
-      aggregation: sum
-      window: weekly
-      denominator: succeeded
-      report_average: true
-    partial_completion:
-      definition: tasks_closed_with_verification_skipped_or_deferred
-      counted_when:
-        - verification_skipped
-        - verification_deferred
-        - verification_command_not_run
-      aggregation: count
-      window: weekly
-      denominator: total
-  metrics_output:
-    - succeeded
-    - failed
-    - retried
-    - escalated
-    - abandoned
-    - verified_success_rate
-    - unverified_count
-    - retries_to_success
-    - partial_completion
-  dashboard:
-    required_widgets:
-      - verified
+      counted_when: task_reaches_success_after
