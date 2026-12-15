@@ -8,6 +8,15 @@ cli/main.py, so every verb is reachable as `python -m cli.main kb <verb>`
 (and equivalently as `agent kb <verb>`); each verb inherits the shared
 `--json` / `--quiet` output flags from the root parser.
 
+The group also carries the distillation pipeline itself: records accumulated by
+the distiller are clustered by intent and promoted into reusable playbooks by
+`kb distill`, held for human sign-off in `kb review`, previewable with
+`kb recall`, cleaned up by `kb prune`, and summarised — including coverage —
+by `kb stats`. `kb distill` is wired into the nightly cron alongside the daily
+report job (`python -m cli.main kb distill --window 7d --min-support 3`), so
+candidate playbooks accumulate between manual review passes and the coverage
+figure in `kb stats` is fresh every morning.
+
 CLI surface:
 
     kb add <key> --content <text> [--tags a,b] [--confidence 0.9]
@@ -48,25 +57,3 @@ CLI surface:
                                  and last-used timestamp
     kb promote <id> --confidence <float>
                                  raise trust in a proven entry: the stored
-                                 confidence is overwritten with the supplied
-                                 value (validated to the 0.0–1.0 range), the
-                                 curated flag is set so the distiller will not
-                                 re-derive it, the entry's retrieval weight is
-                                 recomputed from the new confidence, and the
-                                 entry is re-indexed in the shared
-                                 FTS5/embedding index
-    kb retire <id>
-                                 soft-delete a single entry: it is moved to the
-                                 `archived` tier and excluded from planner
-                                 injection and retrieval, but its row, vector
-                                 and FTS5 record are retained so it stays
-                                 exportable and can be restored. Retiring an
-                                 already-archived entry is a no-op
-    kb stats
-                                 print knowledge-base health: total entry count
-                                 (live vs archived), the top-10 entries by
-                                 hit_count, every entry with zero hits (the
-                                 long tail that has never earned a retrieval),
-                                 and the stale entries untouched for more than
-                                 90 days, each with confidence and last-used
-                                 timestamp

@@ -2,39 +2,108 @@
 
 Append-only JSONL store of reusable task insights. One record per line.
 
-The store starts empty (0 entries). The pipeline below is what populates it: a post-task
-hook that runs a *lesson extractor* step after every successful task and writes one
-record per task, plus a one-time backfill that seeds the first batch from existing traces.
+The store starts empty (0 entries). It is bootstrapped by an append-only JSONL schema plus an
+auto-ingest hook: a `record_run` call wired into the task executor's `finally:` block writes one
+record per task, and a one-time backfill script seeds the first batch from existing traces so the
+KB starts compounding on day one.
 
 - File: `kb/insights.jsonl`
 - Cap: 500 entries
 - Eviction: LRU-by-`seen_count * recency`
-- Provenance: `auto` (post-task hook, backfill) | `human` (manual curation)
-- Throughput: ~429 tasks/day, deduped into a growing, queryable pattern library
+- Provenance: `auto` (ingest hook, backfill) | `human` (manual curation)
+- Throughput: ~539 tasks/day, deduped into a growing, queryable pattern library
 
-## Post-task extraction pipeline
+## Auto-ingest hook
 
-1. A task finishes with `outcome: success`.
-2. The completion hook invokes the **lesson extractor**, which reads the trace
-   (intent, tool calls, steps, touched files, timings) and emits one JSONL record.
-3. The record is written to `kb/insights.jsonl` with `ts` stamped at extraction time.
-4. A dedupe pass collapses repeated task shapes into a single entry (see Dedupe below).
-5. The extractor never blocks the task: on failure it logs and drops the record, so the
-   task result is unaffected.
+`src/knowledge/ingest.py` exposes a single entry point:
+
+```python
+def record_run(result: TaskResult) -> None: ...
+```
+
+The task executor calls it from its `finally:` block, so **every one of the 539 daily runs writes
+exactly one record** — successes, near misses, and failures alike:
+
+```python
+try:
+    return executor.run(task)
+finally:
+    record_run(result)   # exactly once per run, on every exit path
+```
+
+Properties:
+
+1. `record_run` serialises the `TaskResult` into one JSONL line and appends it to
+   `kb/insights.jsonl`, stamping `ts` at write time.
+2. Appends are single-write and line-buffered; the file is never rewritten in place, so the log
+   stays append-only and crash-safe.
+3. The hook never blocks or fails the task: any exception is caught, logged, and the record is
+   dropped. The task result is unaffected.
+4. Idempotency is keyed on `result.run_id`; a retried or re-entered finally-block cannot emit a
+   duplicate line for the same run.
 
 ## Record schema
 
 ```json
 {
-  "id": "trace-20250114-093207",
+  "id": "9f2c4be6-1d47-4a05-9c3e-7b1a8d0e5f21",
   "ts": "2025-01-14T09:32:07Z",
-  "task_class": "refactor",
-  "intent_summary": "rewrote the retry loop as a bounded backoff wrapper",
-  "tools_used": ["bash", "edit", "read"],
-  "steps": ["read call site", "extract wrapper", "rewrite retry loop", "run tests"],
-  "artifacts": ["src/retry.py", "tests/test_retry.py"],
-  "duration_ms": 48210,
-  "tokens": 18240,
-  "retries": 1,
+  "task_type": "refactor",
+  "intent_hash": "sha256:1c9f0a…",
+  "inputs_digest": "sha256:7ab3e1…",
+  "plan": ["read call site", "extract wrapper", "rewrite retry loop", "run tests"],
+  "tool_calls": [
+    {"tool": "read", "args_digest": "sha256:04d2…", "latency_ms": 310, "status": "ok"},
+    {"tool": "edit", "args_digest": "sha256:be55…", "latency_ms": 1240, "status": "ok"},
+    {"tool": "bash", "args_digest": "sha256:91cc…", "latency_ms": 8820, "status": "ok"}
+  ],
   "outcome": "success",
-  "reusable_pattern": "wrap the whole call site, not each
+  "retries": 1,
+  "tokens": 18240,
+  "cost_usd": 0.4127,
+  "tags": ["retry", "backoff", "python"],
+  "provenance": "auto"
+}
+```
+
+Field notes:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | run-scoped identifier, unique per record |
+| `ts` | ISO8601 | stamped at write time, UTC |
+| `task_type` | str | coarse class: `refactor`, `bugfix`, `feature`, `test`, `ops`, … |
+| `intent_hash` | str | digest of the task intent; the dedupe key |
+| `inputs_digest` | str | digest of the inputs/artifacts touched |
+| `plan` | [str] | ordered step names as executed |
+| `tool_calls` | [{…}] | per-call `tool`, `args_digest`, `latency_ms`, `status` |
+| `outcome` | enum | `success` \| `near_miss` \| `fail` |
+| `retries` | int | retries before the run settled |
+| `tokens` | int | total tokens consumed |
+| `cost_usd` | float | total spend for the run |
+| `tags` | [str] | free-form labels, used for retrieval |
+| `provenance` | enum | `auto` (hook or backfill) \| `human` (manual curation) |
+
+`args_digest` and `inputs_digest` are hashes, never raw payloads — records stay small and carry no
+secrets.
+
+## Dedupe
+
+Repeated task shapes collapse into a single entry keyed on `intent_hash`. The first writer wins the
+line; later runs bump `seen_count` and refresh recency instead of appending a near-identical record.
+`provenance: human` entries are exempt from eviction and from dedupe collapsing.
+
+## Backfill
+
+The hook only sees runs from the moment it ships, so history is seeded once by:
+
+```
+scripts/backfill_kb.py --days 30 --source logs/
+```
+
+- Reads 30 days of traces from `logs/`, one file per run.
+- Emits the same schema as the live hook, with `provenance: "auto"` and `ts` taken from the original
+  trace timestamp rather than the backfill time.
+- Runs before the KB starts compounding, so the cap and eviction policy operate over a populated
+  store rather than a cold one.
+- Re-runnable: existing `id`s are skipped

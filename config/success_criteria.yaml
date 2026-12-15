@@ -1,57 +1,54 @@
-# Task Outcome Rubric v3 — machine-checkable, three-state success definition
+# Task Outcome Rubric v4 — machine-checkable, graded contract per task type
 # File: rubric/verification_rubric.yaml
 #
-# Replaces two prior implicit success definitions:
-#   1. "no exception raised"           (deprecated in v2)
-#   2. "exit code == 0"                (deprecated in v3 — the binary rule)
+# Replaces three prior implicit/flat success definitions:
+#   1. "no exception raised"                        (deprecated in v2)
+#   2. "exit code == 0"                             (deprecated in v3 — the binary rule)
+#   3. "three-state verdict PASS | FAIL | UNVERIFIED" (deprecated in v4 — flat, not per task type)
 #
-# Outcome is now an explicit, evidence-backed, THREE-STATE verdict:
-#   PASS | FAIL | UNVERIFIED
+# Outcome is now a FOUR-STATE, GRADED verdict declared per task type:
+#   SUCCESS | SUCCESS_WITH_WARNINGS | DEGRADED | FAIL
 #
-# UNVERIFIED is a first-class state, not a silent pass. A task is PASS only
-# when (a) its definition declares an explicit `success_criteria` block and
-# (b) at least one registered machine-checkable assertion evaluated to `pass`.
-# Everything else is FAIL or UNVERIFIED. Nothing defaults to PASS.
+# Every task type must declare its own contract before it may be executed:
+#   assertions: []  (must be non-empty), max_retries: N, p95_latency_ms: N,
+#   max_tokens: N, non_empty_output: true
+#
+# The executor FAILS CLOSED: a task type with no declared assertions is never
+# executed and never scored. There is no silent pass and no UNVERIFIED limbo.
 
-schema_version: "3.0"
+schema_version: "4.0"
 rubric_id: task_outcome_rubric
 replaces:
-  - "implicit_success: no_exception_raised"   # deprecated, see metrics.aliases
-  - "binary_success: exit_code == 0"          # deprecated, see legacy_exit_code_rule
+  - "implicit_success: no_exception_raised"     # deprecated, see metrics.aliases
+  - "binary_success: exit_code == 0"            # deprecated, see legacy_exit_code_rule
+  - "flat_verdict: PASS | FAIL | UNVERIFIED"    # deprecated, see outcome_states
 
 # ---------------------------------------------------------------------------
-# 0. Three-state outcome rule (replaces binary exit-code rule)
+# 0. Graded verdict contract (replaces the binary pass/fail verdict)
 # ---------------------------------------------------------------------------
 outcome_states:
-  PASS:
-    label: "PASS"
+
+  SUCCESS:
+    label: "SUCCESS"
     definition: >
-      The task declared an explicit `success_criteria` block AND at least one
-      machine-checkable assertion registered against it evaluated to `pass`.
-      PASS is evidence-backed and reproducible from stored artifacts.
+      The task ran on the primary path, within all declared budgets
+      (p95_latency_ms, max_tokens, max_retries), produced non-empty output, and
+      every declared hard assertion evaluated to `pass`. No near-miss signal
+      fired and no retry or fallback was used.
     requires:
-      - success_criteria_declared
-      - at_least_one_machine_assertion_pass
+      - all_hard_assertions_pass
+      - no_retry_used
+      - no_fallback_path_used
+      - no_near_miss_signal_fired
+      - output_non_empty
     counts_as_success: true
+    counts_as_clean_success: true
+    slo_numerator: true
+    renders_as: "green"
 
-  FAIL:
-    label: "FAIL"
+  SUCCESS_WITH_WARNINGS:
+    label: "SUCCESS_WITH_WARNINGS"
     definition: >
-      The task declared `success_criteria` and at least one authoritative
-      assertion evaluated to `fail`, or the run raised / timed out / breached a
-      declared hard gate (e.g. declared expected exit codes, declared max rows).
-    requires:
-      - authoritative_assertion_fail
-    counts_as_success: false
-
-  UNVERIFIED:
-    label: "UNVERIFIED"
-    definition: >
-      Terminal state assigned when the task definition omits a `success_criteria`
-      block, or when the run produced no machine-checkable assertion evidence.
-      UNVERIFIED is NOT a pass, NOT a failure, and must never appear in any
-      success numerator or be rendered as green.
-    requires:
-      - no_success_criteria_block
-      - or_no_machine_assertion_evaluated
-   
+      The task passed every declared hard assertion, but triggered at least one
+      near-miss signal: latency at or above the p95 threshold without breaching
+      it, token usage at or above the declared ceiling without bre
