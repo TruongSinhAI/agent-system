@@ -20,6 +20,29 @@ novelty_routing:
 - Below `0.55`, the task is tagged `novel=true`, the 3 nearest entries are injected under the label `adjacent prior art (low similarity — do not assume applicability)`, and `post_task_reflection` is forced to run with `verbosity=high`.
 - At or above `0.85`, the matched entry's `reusable_pattern` is injected verbatim and `verbosity` is set to `low`.
 
+## Evidence guard and self-check
+
+```
+evidence_guard:
+  if decision_relies_on_knowledge_base and kb.entry_count == 0:
+      forbid citing prior experience
+      run one exploratory probe task
+      record probe result on the task trace
+      commit decision only after the probe result is recorded
+
+self_check:
+  if task.status == success:
+      run one cheap verification assertion
+      if assertion cannot run:
+          downgrade task.status to unverified_success
+
+trace_target: ingest_pipeline
+```
+
+- `evidence_guard` fires whenever a decision depends on the knowledge base and the KB is empty: the agent must not cite prior experience, must run one exploratory probe task, and must record that result before committing.
+- `self_check` fires after any task marked `success`: one cheap verification assertion is run, and if it cannot run the task is downgraded to `unverified_success`.
+- Both rules log to the same trace consumed by the ingest pipeline.
+
 ## Retrieval-first hook with budget guard and deviation queue
 
 ```
