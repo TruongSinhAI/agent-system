@@ -66,6 +66,13 @@ is written to `knowledge/base.jsonl`, the file is backfilled by seeding it with 
 tasks (clustered by `task_type`, keeping the highest-frequency pattern per cluster), and a retrieval hook injects the
 top-3 semantically similar entries into the system prompt before execution.
 
+The empty base is now bootstrapped by an automatic post-task distillation step: after every successful task a compact
+record
+`{task_signature, intent, tool_sequence, args_hash, duration_ms, token_cost, outcome_note}` is appended to
+`knowledge/base.jsonl`, the store is populated retroactively by scanning the last 7 days of execution logs for the 1173
+tasks, and a retrieval hook runs before task execution doing a BM25 + embedding hybrid lookup over `base.jsonl`
+(top-3, threshold 0.72), injecting matches as a `Prior successful executions` block in the system prompt.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction

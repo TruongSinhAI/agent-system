@@ -141,3 +141,5 @@ Task-driven knowledge-base group (registered in the main
         empty KB is seeded immediately rather than waiting for new
         traffic. `--since 7d` bounds the backfill to tasks recorded in
         the
+
+Four-verb operator group (SQLite FTS5

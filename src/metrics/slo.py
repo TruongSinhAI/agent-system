@@ -1,6 +1,6 @@
 # Quality-Metrics Layer
 
-Extends the existing task runner with non-binary quality measurement: per-task-type SLOs, a `healthcheck` command that emits `metrics/health.json`, trailing-baseline drift alerts, and a single terminal dashboard widget.
+Extends the existing task runner with non-binary quality measurement: per-task-type SLOs, a `healthcheck` command that emits `metrics/health.json`, trailing-baseline drift alerts, a single terminal dashboard widget, and a soft-failure/cost telemetry layer with per-signature reporting.
 
 ---
 
@@ -137,3 +137,13 @@ status --dashboard [--watch 5s] [--no-color]
 ```
 
 With `--watch`, the widget redraws in place on the interval. Exit code is `0` when no drift alerts and all SLOs pass, `1` otherwise.
+
+---
+
+## 4. Soft-failure and cost telemetry
+
+Success/failure is a coarse signal: a task that succeeds on attempt 4 after 3 retries, or that returns a structurally valid but validator-failing payload, still counts as `succeeded`. This layer records the cost of those near-misses per task and folds them into a `degraded` flag.
+
+### Extended task result schema
+
+Every terminal task result
