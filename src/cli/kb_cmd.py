@@ -152,3 +152,11 @@ optional embedding backend for hybrid ranking and prints, for each hit, the
 entry, its occurrence count and its confidence.  ``kb stats`` reports the entry
 count broken down by ``task_type``, the top 10 most-reused entries and the stale
 entries older than ``30`` days.
+
+A ``kb`` subcommand group with four commands is registered in the main
+argparse/click entrypoint alongside the existing commands::
+
+    kb add --text "..." --tags a,b --source manual
+    kb search <query> [--k 5]
+    kb promote --task-id <id>
+    kb

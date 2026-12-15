@@ -12,7 +12,11 @@
         "task.patterns",
         "success.efficiency",
         "knowledge.coverage",
-        "kb.top_reused"
+        "kb.top_reused",
+        "success_rate.sparkline",
+        "latency.percentiles",
+        "near_miss.trend",
+        "kb.growth"
       ]
     }
   ],
@@ -126,4 +130,60 @@
       "title": "Success vs. Efficiency",
       "type": "dual-axis-sparkline",
       "row": "reliability",
-      "size": { "w": 6, "
+      "size": { "w": 6, "h": 2 },
+      "axes": {
+        "left": { "id": "success_rate", "label": "Success rate", "unit": "ratio" },
+        "right": { "id": "efficiency", "label": "Tokens / successful task", "unit": "tokens" }
+      },
+      "series": [
+        {
+          "id": "success_rate",
+          "axis": "success_rate",
+          "kind": "sparkline",
+          "metric": "task.success",
+          "aggregate": "mean",
+          "window": "30d",
+          "granularity": "1d",
+          "color": "#3CB371"
+        },
+        {
+          "id": "tokens_per_success",
+          "axis": "efficiency",
+          "kind": "sparkline",
+          "metric": "task.token_cost",
+          "aggregate": "mean",
+          "filter": "task.success == true",
+          "window": "30d",
+          "granularity": "1d",
+          "color": "#9B7BEA"
+        }
+      ],
+      "empty_state": "No completed tasks in the last 30 days."
+    },
+    "success_rate.sparkline": {
+      "id": "success_rate.sparkline",
+      "title": "Success Rate (30d)",
+      "component": "SuccessRateSparkline",
+      "type": "sparkline+threshold",
+      "row": "reliability",
+      "size": { "w": 6, "h": 2 },
+      "series": [
+        {
+          "id": "daily_success_rate",
+          "kind": "sparkline",
+          "metric": "task.success",
+          "aggregate": "mean",
+          "window": "30d",
+          "granularity": "1d",
+          "source": "tasks",
+          "value_domain": [0, 1],
+          "format": "0.0%",
+          "color": "#3CB371"
+        }
+      ],
+      "thresholds": [
+        {
+          "id": "slo_99",
+          "label": "SLO 99%",
+          "value": 0.99,
+          "kind": "reference-line
