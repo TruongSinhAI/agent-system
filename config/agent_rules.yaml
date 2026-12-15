@@ -74,6 +74,15 @@ kb_non_failure_lesson:
             confidence     = 0.5
         # fires even though the task did not fail
 
+novelty_capture:
+  after_task:
+    if task.tool_call_sequence OR task.task_type OR task.input_shape
+       has no match in knowledge/base.jsonl (similarity < 0.75):
+        emit note: <one sentence describing what was novel and how it was resolved>
+        compute novelty_score
+        if novelty_score > 0.8:
+            route note to the review queue for promotion into knowledge/base.jsonl
+
 monthly_job: kb_prune
   schedule: monthly
   for entries with hit_count=0 over 60 days:
@@ -90,4 +99,5 @@ monthly_job: kb_prune
 - A retrieval-and-cite rule runs before planning and queries the knowledge base by `task_signature`; if a matching entry with `hit_count >= 3` exists, its `winning_plan` is injected as a preferred plan prefix, and the agent must either follow that prefix or emit an explicit `plan_divergence: <reason>` field — a plan that does neither is rejected.
 - A playbook-precedence rule set runs before planning and queries the knowledge base by signature: if a playbook with `seen_count >= 5` matches at `similarity >= 0.85`, its step sequence is reused and re-derivation is skipped; if the task deviates from that playbook — extra tool calls, retries, or `quality_score < 0.6` — a `deviation` note is appended to the entry; if no playbook matches, the task runs normally and `auto_capture` records the new trace. Injected playbook text is capped at 800 tokens to bound prompt growth.
 - A non-failure lesson rule fires after grading whenever the outcome is `success_with_retry`, `partial`, or `degraded`: it appends a lesson entry to the KB recording the outcome and what the task recovered from or degraded, even though the task did not fail.
+- A novelty-capture rule fires after any task whose tool-call sequence, task type, or input shape has no match in `knowledge/base.jsonl` (similarity < 0.75): the agent must emit a one-sentence `note` describing what was novel and how it was resolved, and notes with `novelty_score > 0.8` are routed to a review queue for promotion into `knowledge/base.jsonl`.
 - A monthly `kb_prune` job decays the confidence of entries with `hit_count=0` over 60 days by `0.1`, moving any entry that falls to `0.1` or below into `knowledge/archive.jsonl`.

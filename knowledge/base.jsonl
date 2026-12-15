@@ -89,13 +89,4 @@ entry with an incrementing `seen_count` field instead of writing duplicates.
 The empty base is now bootstrapped by an automatic post-task capture pipeline: after every successful task, a record
 `{task_id, timestamp, task_type, inputs_hash, tool_sequence, duration_ms, retry_count, output_signature}` is appended to
 `knowledge/base.jsonl`, a compaction job (cron, daily) clusters entries by `task_type` and promotes repeated patterns
-into distilled `playbook` entries with fields
-`{pattern_id, trigger_conditions, recommended_action, observed_count, confidence}`, and the file is seeded with 3
-starter entries derived from today's 1203 tasks (top-3 most frequent task types) so the store is never empty at startup.
-
-The empty base is now bootstrapped by an automatic post-task knowledge capture hook: after every successful task, a
-structured record
-`{task_id, timestamp, task_type, tools_used, input_signature, resolution_steps, duration_ms, retry_count}` is appended to
-`knowledge/base.jsonl`, and the store is seeded with the last 7 days of the 1221 completed tasks (retroactively extracted
-from task logs) so the empty knowledge base is not permanently empty, with the file capped at 10k entries using LRU
-ev
+into distilled `playbook`
