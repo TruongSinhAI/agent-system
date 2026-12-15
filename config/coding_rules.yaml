@@ -100,3 +100,42 @@ verification_gate:
     - lint
   required_command_source: project_configured_scripts
   commands_must
+
+success_criteria:
+  version: 3
+  replaces_implicit_success_definition: true
+  explicit_and_falsifiable: true
+  recording_rule: task_recorded_as_success_only_when_its_gate_returns_true
+  gate_must_be_machine_checkable: true
+  minimum_gates_per_task_class: 1
+  no_applicable_gate_outcome: unverified
+  unverified_is_not_success: true
+  unverified_excluded_from_success_counts: true
+  never_reclassify_unverified_as_success: true
+  machine_checkable_gates:
+    - tests_pass
+    - build_succeeds
+    - linter_clean
+    - named_acceptance_assertion
+  task_classes:
+    code_change:
+      required_gates:
+        - tests_pass
+        - build_succeeds
+      acceptance_assertions:
+        - changed_behavior_matches_specified_output
+    refactor:
+      required_gates:
+        - tests_pass
+        - build_succeeds
+        - linter_clean
+      behavior_preservation_assertion: existing_tests_unchanged_and_green
+      acceptance_assertions:
+        - public_interface_unchanged
+        - no_behavior_delta_in_tests
+    bugfix:
+      required_gates:
+        - tests_pass
+      regression_test_required: true
+      acceptance_assertions:
+        - failing_repro_case_now_passes

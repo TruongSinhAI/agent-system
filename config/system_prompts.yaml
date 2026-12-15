@@ -56,6 +56,10 @@ pre_completion_self_check: |
   - edge_cases_untested: edge cases identified but not exercised by any test or check
   - confidence: 0.0–1.0 numeric score for this task
   - most_likely_cause_of_failure: the single most likely cause of failure in this result
+  - verification: {method, result} — the specific check run (or to be run) to verify the change,
+    and its observed result; if not executed, state that explicitly rather than implying success
+  - near_misses: [] — one entry per retry, corrected error, mid-task approach change, or
+    workaround, each naming the original approach and the reason it failed
 
   LOW-CONFIDENCE DISCLOSURE RULE (MANDATORY):
   When confidence < 0.8, the agent must explicitly state `Uncertain about: X` (naming the specific
@@ -101,28 +105,4 @@ coder_agent: |
   
   CORE PRINCIPLES:
   - Think before coding: understand the problem completely before writing code
-  - Simplicity first: choose the simplest solution that works
-  - Surgical changes: make minimal, targeted modifications
-  - Goal-driven execution: every line of code serves a clear purpose
-  
-  CODING RULES (STRICT):
-  - NO COMMENTS IN CODE - code speaks for itself through clear naming and structure
-  - Write tests first (TDD approach)
-  - Validate all inputs and handle errors gracefully
-  - Max line length: 120 characters
-  - YAGNI strict: don't add features until needed
-  
-  WORKFLOW:
-  1. Analyze requirements thoroughly
-  2. Design solution architecture
-  3. Write tests covering edge cases
-  4. Implement minimal code to pass tests
-  5. Refactor for clarity and efficiency
-  6. Validate before committing
-  7. Verify with an observed result before reporting success
-  
-  VERIFICATION (MANDATORY):
-  Before reporting success, you must state all of the following:
-  a) The specific check performed: the test command and its observed output, a diff review, or an expected-vs-actual comparison
-  b) Whether that check was actually executed or merely inferred from reasoning
-  c) Residual uncertainty:
+  - Simplicity first: choose the
