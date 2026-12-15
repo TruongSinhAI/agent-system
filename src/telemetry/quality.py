@@ -19,11 +19,26 @@ Call :func:`record` at the end of every task to append one JSON line to
 ``GET /health/quality`` to expose 7-day p50/p95 latency, cost per task and
 retry rate per task type.
 
+On top of that rubric layer this module carries a *quality telemetry* layer
+(:class:`TaskSignal`, :class:`QualityTelemetry`, :class:`DailyRollup`) that
+records the non-binary per-task signals ``duration_ms``, ``token_in`` /
+``token_out``, ``tool_call_count``, ``retry_count`` and a ``self_score`` in
+``[0, 1]`` produced by a cheap heuristic (:class:`SelfScoreHeuristic`: output
+length versus expected length, schema validity and an empty-output check).
+Signals are rolled up per day into ``metrics/daily.jsonl`` together with p50 /
+p95 latency, mean ``self_score`` and ``success_rate``.
+
+:func:`health_widget` (``--widget health``) renders a 7-day sparkline of
+``success_rate`` alongside p95 latency and mean ``self_score``, and flags any
+day where ``success_rate`` is 100% but p95 latency or mean ``self_score``
+degrades by more than 20% against the trailing 7-day mean.
+
 Only the standard library is used.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
@@ -53,197 +68,7 @@ __all__ = [
     "USER_CORRECTION_WINDOW_SECONDS",
     "DAILY_METRICS_PATH",
     "HEALTH_WINDOW_DAYS",
-]
-
-# --------------------------------------------------------------------------- #
-# Thresholds
-# --------------------------------------------------------------------------- #
-
-#: A task that reported success but recovered from at least this many non-fatal
-#: tool errors is considered a silent failure.
-SILENT_FAILURE_TOOL_ERROR_THRESHOLD = 2
-
-#: A task that reported success but scored below this on the 0-10 quality rubric
-#: is considered a silent failure.
-SILENT_FAILURE_QUALITY_THRESHOLD = 6.0
-
-#: A re-run of the same ``task_id`` inside this window counts as a user
-#: correction of the previous attempt.
-USER_CORRECTION_WINDOW_SECONDS = 600
-
-#: Default name of the emitted report file.
-DEFAULT_REPORT_FILENAME = "quality_report.json"
-
-#: Daily append-only telemetry sink.
-DAILY_METRICS_PATH = Path("data/metrics/daily.jsonl")
-
-#: Window served by ``GET /health/quality``.
-HEALTH_WINDOW_DAYS = 7
-
-
-# --------------------------------------------------------------------------- #
-# Small helpers
-# --------------------------------------------------------------------------- #
-
-
-def percentile(values: Sequence[float], pct: float) -> Optional[float]:
-    """Return the ``pct``-th percentile (0-100) using linear interpolation.
-
-    Returns ``None`` for an empty sequence so that missing data is visible in
-    the report instead of being silently reported as ``0``.
-    """
-    if not values:
-        return None
-    ordered = sorted(float(v) for v in values)
-    if len(ordered) == 1:
-        return round(ordered[0], 4)
-    position = (len(ordered) - 1) * (float(pct) / 100.0)
-    low = math.floor(position)
-    high = math.ceil(position)
-    if low == high:
-        return round(ordered[low], 4)
-    weight = position - low
-    return round(ordered[low] * (1 - weight) + ordered[high] * weight, 4)
-
-
-def _safe_div(numerator: float, denominator: float) -> Optional[float]:
-    if not denominator:
-        return None
-    return round(numerator / denominator, 6)
-
-
-def _mean(values: Sequence[float]) -> Optional[float]:
-    if not values:
-        return None
-    return round(sum(float(v) for v in values) / len(values), 4)
-
-
-def _clamp(value: float, low: float = 0.0, high: float = 10.0) -> float:
-    return max(low, min(high, value))
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _iso(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).isoformat()
-
-
-def _parse_iso(raw: str) -> Optional[datetime]:
-    try:
-        parsed = datetime.fromisoformat(raw)
-    except (TypeError, ValueError):
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
-
-
-def _slug(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_") or "unknown"
-
-
-# --------------------------------------------------------------------------- #
-# Lightweight judge rubric
-# --------------------------------------------------------------------------- #
-
-
-@dataclass(frozen=True)
-class RubricWeights:
-    """Weights applied to the three rubric dimensions (must sum to 1.0)."""
-
-    completeness: float = 0.50
-    relevance: float = 0.30
-    formatting: float = 0.20
-
-    def __post_init__(self) -> None:
-        total = self.completeness + self.relevance + self.formatting
-        if abs(total - 1.0) > 1e-6:
-            raise ValueError(f"rubric weights must sum to 1.0, got {total}")
-
-
-@dataclass
-class RubricScores:
-    """Per-dimension judge output, all on a 0-10 scale."""
-
-    completeness: float = 0.0
-    relevance: float = 0.0
-    formatting: float = 0.0
-
-    def weighted(self, weights: RubricWeights) -> float:
-        return _clamp(
-            self.completeness * weights.completeness
-            + self.relevance * weights.relevance
-            + self.formatting * weights.formatting
-        )
-
-
-class LightweightJudge:
-    """Deterministic rubric judge; no network, no model calls."""
-
-    def __init__(self, weights: RubricWeights | None = None) -> None:
-        self.weights = weights or RubricWeights()
-
-    def score(self, scores: RubricScores) -> float:
-        return scores.weighted(self.weights)
-
-
-# --------------------------------------------------------------------------- #
-# Task telemetry
-# --------------------------------------------------------------------------- #
-
-
-@dataclass
-class TaskMetrics:
-    """Raw per-task telemetry axes."""
-
-    latency_ms: float = 0.0
-    tokens_in: int = 0
-    tokens_out: int = 0
-    cost_usd: float = 0.0
-    retry_count: int = 0
-    tool_call_count: int = 0
-    tool_error_count: int = 0
-    self_critique_score: float = 0.0
-
-    @property
-    def tokens_total(self) -> int:
-        return int(self.tokens_in) + int(self.tokens_out)
-
-
-@dataclass
-class TaskRecord:
-    """One emitted telemetry line."""
-
-    task_id: str
-    task_type: str
-    ts: str
-    ok: bool
-    metrics: TaskMetrics
-    user_correction: bool = False
-    silent_failure: bool = False
-
-    def to_jsonl(self) -> str:
-        payload = asdict(self)
-        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
-
-
-# --------------------------------------------------------------------------- #
-# Aggregation
-# --------------------------------------------------------------------------- #
-
-
-class QualityAggregator:
-    """In-memory aggregator over a stream of :class:`TaskRecord` objects."""
-
-    def __init__(self) -> None:
-        self._records: List[TaskRecord] = []
-
-    def add(self, record: TaskRecord) -> None:
-        self._records.append(record)
-
-    def extend(self, records: Iterable[TaskRecord]) -> None:
-        self._records.extend(records)
-
-    def __len__(self) ->
+    "SelfScoreHeuristic",
+    "TaskSignal",
+    "DailyRollup",
+    "QualityTelemetry",

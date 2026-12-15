@@ -1,18 +1,21 @@
-"""Prompt assembly with retrieval-augmented prior experience.
+"""Prompt assembly with retrieval-augmented prior knowledge.
 
 Retrieval runs *before* the system prompt is rendered:
 
   1. embed the incoming task description,
-  2. query `knowledge/entries.jsonl` and rank every candidate by cosine
-     similarity against that embedding,
-  3. keep the top-5 entries whose similarity clears the confidence floor
-     (default 0.70) *and* whose `success_count` is at least 3,
-  4. inject the survivors under a `PROVEN PATTERNS` header as one line per
-     hit, rendered as
-     `PROVEN PATTERNS: <tool_chain> (used N times, avg Xms, success rate Y%)`,
+  2. query `knowledge/entries.jsonl` for entries whose `kind` is one of
+     {rule, run_pattern} and rank every candidate by cosine similarity
+     against that embedding,
+  3. keep the top-3 entries whose similarity clears the confidence floor
+     (default 0.75),
+  4. inject the survivors under a delimited `RELEVANT PRIOR KNOWLEDGE` block,
+     one entry per line, rendered as
+     `RELEVANT PRIOR KNOWLEDGE: <signature> :: <payload>`,
   5. cap the whole injected block at a token budget (default 400),
-  6. when the knowledge base is empty — or nothing clears the floor — skip the
-     block entirely so a cold start adds no prompt bloat,
+  6. skip injection entirely when the store is empty (the current state) so a
+     cold start adds no prompt bloat, and log a `kb_miss` counter whenever the
+     query returns no entry above the similarity floor, so retrieval gaps are
+     measurable,
   7. log the injected entry ids onto the task trace as `kb_hits_used` so
      retrieval quality can be measured downstream.
 
@@ -58,12 +61,13 @@ KB_SIMILARITY_FLOOR_ENV = "KB_SIMILARITY_FLOOR"
 
 KB_ENTRIES_PATH = "knowledge/entries.jsonl"
 
-KB_DEFAULT_TOP_K = 5
+KB_DEFAULT_TOP_K = 3
 KB_INJECTION_TOKEN_BUDGET = 400
-KB_SIMILARITY_FLOOR = 0.70
-KB_MIN_SUCCESS_COUNT = 3
+KB_SIMILARITY_FLOOR = 0.75
 
-PROVEN_HEADING = "PROVEN PATTERNS"
+KB_ELIGIBLE_KINDS = frozenset({"rule", "run_pattern"})
+
+RELEVANT_HEADING = "RELEVANT PRIOR KNOWLEDGE"
 NO_PLAYBOOK_HEADING = (
     "## No prior playbook — this is a novel task; record the winning sequence "
     "on completion"
@@ -74,6 +78,7 @@ PRIOR_INSTRUCTION = (
 )
 PRIOR_DEVIATION_INSTRUCTION = "If you deviated from a prior approach, append a diff note."
 
+KB_MISS_COUNTER = "kb_miss"
 KB_HITS_FIELD = "kb_hits_used"
 KB_TRACE_FIELD = "kb_trace"
 
@@ -122,7 +127,6 @@ def _flag_enabled() -> bool:
         "on",
     }
 
-
 # --------------------------------------------------------------------------- #
 # Embedding + cosine similarity
 # --------------------------------------------------------------------------- #
@@ -163,7 +167,6 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
         return 0.0
     return dot / (na * nb)
 
-
 # --------------------------------------------------------------------------- #
 # Retrieval
 # --------------------------------------------------------------------------- #
@@ -172,40 +175,15 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
 @dataclass
 class KbHit:
     entry_id: str
-    tool_chain: str
-    success_count: int
-    avg_duration_ms: float
-    success_rate: float
+    kind: str
+    signature: str
+    payload: str
     similarity: float
 
     def render(self) -> str:
-        return (
-            f"{PROVEN_HEADING}: {self.tool_chain} "
-            f"(used {self.success_count} times, "
-            f"avg {int(round(self.avg_duration_ms))}ms, "
-            f"success rate {self.success_rate:.0%})"
-        )
+        return f"{RELEVANT_HEADING}: {self.signature} :: {self.payload}"
 
 
 @dataclass
 class RetrievalResult:
-    block: str
-    hits: List[KbHit] = field(default_factory=list)
-
-    @property
-    def injected(self) -> bool:
-        return bool(self.block)
-
-
-def _entry_tool_chain(entry: Mapping[str, Any]) -> str:
-    chain = entry.get("tool_chain") or entry.get("tools") or entry.get("strategy") or ""
-    if isinstance(chain, (list, tuple)):
-        return " -> ".join(str(step) for step in chain)
-    return str(chain).strip()
-
-
-def _entry_success_count(entry: Mapping[str, Any]) -> int:
-    try:
-        return int(entry.get("success_count", 0) or 0)
-    except (TypeError, ValueError):
-       
+   

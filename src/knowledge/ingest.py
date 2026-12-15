@@ -133,4 +133,30 @@ Nine responsibilities live in this module:
      and whitespace collapsed; the tool sequence is the ordered list of tool
      names with repeated adjacent calls collapsed to one; duration is bucketed
      to the nearest power-of-two millisecond so near-identical traces land in
-    
+
+9. **Automatic post-task knowledge writer (run patterns)** --
+   ``record_run_pattern(task)`` runs after every **successful** task and
+   extracts a six-field projection of the finished run::
+
+       {
+         task_signature, input_hash, tool_sequence[],
+         prompt_template_used, output_summary, duration_ms
+       }
+
+   ``task_signature`` is the stable identity of the run (normalized intent +
+   ordered tool sequence), ``input_hash`` is the SHA-256 of the canonicalized
+   input payload, and ``prompt_template_used`` is the literal prompt template
+   string that produced the winning completion.  The record is upserted into
+   the knowledge store at ``knowledge/entries.jsonl`` as::
+
+       {
+         id, kind: "run_pattern", signature, embedding,
+         payload, hit_count, last_used, created_at
+       }
+
+   where ``payload`` holds the six extracted fields verbatim, ``embedding`` is
+   the dense vector of ``task_signature``, ``hit_count`` starts at **1**, and
+   ``last_used``/``created_at`` are ISO-8601 UTC timestamps.
+
+   **Deduplication** is by signature similarity, not equality: the incoming
+   embedding is compared against every existing ``kind: "run_pattern"`` row
