@@ -25,31 +25,24 @@ Promotion / rejection of candidates is handled by the knowledge-base CLI::
 The status-transition helpers used by that CLI live in this module
 (:func:`promote_entry`, :func:`reject_entry`) so the review workflow and the
 agent share one implementation.
-"""
 
-from __future__ import annotations
+Nightly reflection
+------------------
+The same clustering pass powers the nightly reflection run, normally invoked
+through the agent entry point::
 
-import argparse
-import hashlib
-import json
-import logging
-import os
-import re
-import sqlite3
-import sys
-from collections import Counter, defaultdict
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Iterable, Mapping, Protocol, Sequence
+    agent reflect --window 24h
 
-# --------------------------------------------------------------------------- #
-# configuration
-# --------------------------------------------------------------------------- #
+A reflection run
 
-DEFAULT_DB_PATH = Path(os.environ.get("KB_DB_PATH", "knowledge_base.db"))
-DEFAULT_REPORTS_DIR = Path(os.environ.get("KB_REPORTS_DIR", "reports"))
-
-MIN_CLUSTER_SIZE = 5            # (2) clusters smaller than this are ignored
-RETRY_RATE_THRESHOLD = 0.20     # (3) friction trigger: retry rate
-QUALITY_SCORE_THRESHOLD = 0.70  # (3) friction trigger: mean quality
+* clusters the window's task *signatures* (``(tool_chain, task_type)``),
+* keeps the :data:`TOP_INTENTS` highest-frequency intents,
+* for each of those intents
+  1. synthesises the best-performing plan from the successful runs
+     (:func:`synthesize_plan`),
+  2. drafts a candidate knowledge-base procedure entry
+     (:func:`draft_candidate`),
+  3. flags the intent as ``needs optimization`` when the spread of duration or
+     token cost is too high (:func:`needs_optimization`),
+* writes a human-readable report to
+  ``reports/reflection-YYYY-MM-DD.md`` (:func:`
