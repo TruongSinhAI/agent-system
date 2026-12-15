@@ -137,3 +137,8 @@ Operator knowledge-base group (SQLite/JSON backed):
         `hit_count` and a fresh `last_hit_at` so reuse is visible.
 
     python -m src.cli kb list --tag <tag
+
+New CLI command group `kb` with four subcommands, registered in the main
+argparse/click entrypoint alongside the existing command groups:
+
+    python -

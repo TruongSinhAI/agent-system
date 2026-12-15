@@ -150,3 +150,19 @@ Nine responsibilities live in this module:
    * ``KnowledgeBase.record(task_result)`` -- called from the task runner's
      ``finally`` block after every task (success or failure); it performs the
      serialize + ded
+
+10. **Automatic post-task ingestion pipeline** -- after every completed task,
+    the runner serializes a trace record::
+
+        {
+          task_type, normalized_input_signature, tool_call_sequence,
+          final_output_hash, duration_ms, token_count, retry_count
+        }
+
+    together with an **embedding of the task description**, and writes it into
+    the knowledge base.  Deduplication is performed on a **fuzzy hash of the
+    input signature** at a similarity **threshold of 0.92**: when the incoming
+    signature matches an existing entry above that threshold the record is
+    *not* appended -- instead the existing entry's ``seen_count`` is
+    incremented and its ``avg_duration_ms`` / ``avg_tokens`` aggregates are
+    updated in place, so near-duplicate traces collapse onto

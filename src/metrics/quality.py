@@ -25,6 +25,14 @@ The daily report publishes p50/p95/p99 latency and the mean quality_score
 alongside success_rate, and counts `near_miss` (retry_count > 0 or
 quality_score < 0.7).  near_miss is the leading indicator: it replaces
 failed_tasks as the trigger for investigation.
+
+This module also carries the near-miss detector and its reporting surface:
+
+    near_misses table   one row per near-miss task, persisted to disk
+    daily summary line  success_rate, p50/p95 duration, tokens/task,
+                        retry_rate, near_miss_count, kb_hit_rate
+    dashboard widget    four 7-day sparklines (success rate, p95 latency,
+                        retry rate, KB hit rate)
 """
 
 from __future__ import annotations
@@ -38,7 +46,7 @@ import time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 # --------------------------------------------------------------------------- #
 # Scoring model
@@ -71,6 +79,30 @@ LATENCY_PERCENTILES = (50, 95, 99)
 
 # near_miss is the leading indicator; failed_tasks no longer triggers it.
 INVESTIGATION_TRIGGER = "near_miss"
+
+# --------------------------------------------------------------------------- #
+# Near-miss detector
+# --------------------------------------------------------------------------- #
+
+# A task is a near miss when it retried at least this many times.
+NEAR_MISS_RETRY_THRESHOLD = 1
+
+# Duration / token counts above this multiple of the rolling p95 for the
+# task_type are near misses.
+NEAR_MISS_P95_MULTIPLIER = 3.0
+
+# An agent self-reported confidence below this is a near miss.
+NEAR_MISS_CONFIDENCE_THRESHOLD = 0.6
+
+# Rolling window (in days) used to compute per-task_type p95 baselines.
+P95_WINDOW_DAYS = 14
+
+# Sparkline window rendered by the dashboard widget.
+DASHBOARD_WINDOW_DAYS = 7
+
+NEAR_MISSES_TABLE = "near_misses"
+
+SPARKLINE_BARS = " .:-=+*#%@"
 
 
 def _step_table(value: float, table: Sequence[tuple], floor: float) -> float:
@@ -143,63 +175,4 @@ def score_task(
 ) -> QualityBreakdown:
     """Score one task 0-100 and flag it as a soft failure."""
     c = score_completeness(expected_outputs, produced_outputs)
-    r = score_rework(retries)
-    h = score_human_correction(edit_ratio, rewritten)
-
-    total = int(round(
-        WEIGHTS["completeness"] * c
-        + WEIGHTS["rework"] * r
-        + WEIGHTS["human_correction"] * h
-    ))
-    total = max(0, min(100, total))
-
-    reasons: List[str] = []
-    if c < 1.0:
-        missing = [e for e in expected_outputs if str(e).strip() not in
-                   {str(p).strip() for p in produced_outputs}]
-        reasons.append("missing_outputs:" + ",".join(missing[:5]))
-    if retries > 0:
-        reasons.append(f"retries:{retries}")
-    if rewritten:
-        reasons.append("human_rewrote")
-    elif edit_ratio > 0:
-        reasons.append(f"human_edited:{edit_ratio:.2f}")
-
-    # Soft failure: reported as success but clearly not clean.
-    soft_failure = total < 70 or retries > 0 or rewritten or c < 1.0
-
-    return QualityBreakdown(
-        completeness=round(c, 4),
-        rework=round(r, 4),
-        human_correction=round(h, 4),
-        quality_score=total,
-        soft_failure=soft_failure,
-        reasons=reasons,
-    )
-
-
-def is_near_miss(quality_score: float, retry_count: int) -> bool:
-    """Leading indicator: invisible retries or a low-confidence result."""
-    return int(retry_count) > 0 or float(quality_score) < NEAR_MISS_QUALITY_THRESHOLD
-
-
-def build_task_metrics(
-    task_id: str,
-    input_signature: str,
-    success: bool,
-    quality_score: float,
-    latency_ms: int,
-    retry_count: int = 0,
-    tool_call_count: int = 0,
-    reasons: Optional[Sequence[str]] = None,
-) -> TaskMetrics:
-    """Assemble the per-task quality + latency record."""
-    q = max(0.0, min(1.0, float(quality_score)))
-    return TaskMetrics(
-        task_id=task_id,
-        input_signature=input_signature,
-        success=bool(success),
-        quality_score=round(q, 4),
-        latency_ms=max(0, int(latency_ms)),
-        retry_count=max(0, int(retry_count)),
-        tool_call_count=max(0, int(tool_call_count)),
+    r
