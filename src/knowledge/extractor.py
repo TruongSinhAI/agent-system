@@ -115,3 +115,51 @@ record is dropped (logged, never raised)::
 ``hit_count`` and ``last_used_at`` are maintained on retrieval, so the store
 self-prioritizes: entries that keep firing rise in ``confidence`` and recency,
 while stale ones are reclaimed by the existing LRU-by-recency eviction policy.
+
+Success patterns (``learning.success_pattern``)
+-----------------------------------------------
+
+A fourth hook, ``SuccessPatternExtractor``, learns from what *worked*.  For
+every task marked successful it serializes a compact procedure fingerprint and
+stores it in the knowledge store as a ``procedure`` entry with
+``confidence=0.5``:
+
+  * ``task_type``                    -- normalized task category,
+  * ``normalized_prompt_embedding``  -- embedding of the cleaned prompt,
+  * ``tool_call_sequence``           -- ordered tool names actually invoked,
+  * ``args_schema``                  -- inferred argument schema for that
+                                        sequence,
+  * ``duration_ms``                  -- wall-clock cost of the successful run,
+  * ``retry_count``                  -- retries needed before success,
+  * ``output_checksum``              -- checksum of the final output, used as a
+                                        cheap identity for the result shape.
+
+Deduplication is cosine similarity against existing ``procedure`` entries: a
+match **above 0.92** is treated as the same procedure, so instead of inserting a
+duplicate the store increments ``hit_count`` and recomputes confidence as
+``min(0.99, 0.5 + 0.05 * hit_count)``.  Anything at or below the threshold is
+inserted as a new entry at ``confidence=0.5``.
+
+``retrieve_procedure(task_type, k=3)`` returns the top-``k`` procedures for a
+task type, ranked by ``confidence`` then recency, for retrieval-augmented
+prompting::
+
+    from learning.success_pattern import SuccessPatternExtractor, wire_extractor
+
+    extractor = SuccessPatternExtractor(kb=kb)
+
+    # post-task hook: serialize -> dedupe/merge -> persist
+    wire_extractor(scheduler)
+    # or: scheduler.add_post_completion_hook(extractor.run)
+
+    # retrieval-augmented prompting
+    procedures = kb.retrieve_procedure("sql_migration_refactor", k=3)
+    prompt = render_with_procedures(task_prompt, procedures)
+
+Because the procedure store is currently empty, it is seeded by a one-off
+back-fill over the last 30 days of task logs.  The back-fill streams the logs,
+reuses the same serializer and the same 0.92 cosine deduplication rule, and
+replays each successful task so that repeated procedures accumulate
+``hit_count`` (and therefore confidence) rather than being stored repeatedly --
+with 486 tasks logged today alone, the historical corpus is large enough to
+populate the store before the hook is relied on.

@@ -1,7 +1,6 @@
-```python
 #!/usr/bin/env python3
 """
-canary_probe.py — Scheduled canary / chaos probe for the failure-detection path.
+canary_agent.py — Scheduled canary / chaos probe for the failure-detection path.
 
 Purpose
 -------
@@ -10,8 +9,8 @@ in production: it only runs when something is already broken.  This module
 periodically *injects* known-bad synthetic tasks so the detection path is
 validated continuously rather than assumed.
 
-Every run (default: every 30 minutes) injects 3 synthetic tasks whose inputs
-are guaranteed to fail in a specific, known way:
+Every run (default: every 30 minutes) injects synthetic tasks whose inputs are
+guaranteed to fail in a specific, known way:
 
   * missing file            -> FileNotFoundError        (class: missing_file)
   * malformed JSON payload  -> json.JSONDecodeError     (class: malformed_json)
@@ -25,36 +24,22 @@ A ``detection_health`` widget is rendered showing true-positive /
 false-negative counts, and an alert fires when any injected failure is recorded
 as a success (false negative) on 2 consecutive runs.
 
-Usage
------
-    # single run, print widget, append to canary_log.jsonl
-    python canary_probe.py --once
+CanaryAgent
+-----------
+On top of the failure-class probes, ``CanaryAgent`` runs on a 30 minute cron
+cadence and executes a curated suite of 10-20 low-risk synthetic tasks that
+span *every registered task type*.  Each task type is exercised across four
+scenarios:
 
-    # run forever on a 30 minute cadence
-    python canary_probe.py --schedule
+  * happy_path      - well-formed input, must succeed
+  * empty_input     - empty / blank payload, must fail cleanly
+  * malformed_input - structurally invalid payload, must fail cleanly
+  * known_hard      - adversarial but low-risk case, must not hang or leak
 
-    # emit machine-readable widget payload for a dashboard
-    python canary_probe.py --once --widget-json widget.json
+Every run writes one JSONL record per task (with per-task latency, token cost
+and pass/fail) plus a single run-summary record to ``metrics/canary.jsonl``.
 
-    # wire to a real system under test and page on alert
-    python canary_probe.py --schedule \
-        --runner-module myapp.probe_adapter \
-        --runner-factory build_runner \
-        --alert-webhook https://hooks.internal/alerts
-"""
+An alert is emitted when any of the following holds for a run:
 
-from __future__ import annotations
-
-import argparse
-import dataclasses
-import datetime as _dt
-import importlib
-import json
-import os
-import sys
-import time
-import traceback
-import urllib.request
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List
+  * any canary task fails
+  * run p95 latency   > 2.0x
