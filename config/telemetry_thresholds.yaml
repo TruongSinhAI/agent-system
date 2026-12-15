@@ -1,0 +1,66 @@
+# Task Outcome Grading & Alerting Policy
+
+## 1. Outcome Taxonomy
+
+Every task run resolves to exactly one of three graded outcomes. The previous
+binary success/failure signal is retired: `failure_rate` is no longer the
+primary health metric, because in practice it is permanently 0 and therefore
+carries no information.
+
+| Outcome | Definition |
+|---|---|
+| `success` | Task completed cleanly. Zero retries, latency at or below the p95 baseline, and all verification steps executed and passed. |
+| `degraded` | Task completed, but any of the following is true: (a) retries > 0, (b) latency exceeded the p95 threshold, (c) one or more verification steps were skipped. |
+| `failed` | Task did not complete, or completed without satisfying its contract (unrecoverable error, timeout, or verification failure that halts the run). |
+
+### 1.1 Grading Rules
+
+1. Evaluate in the order `failed` → `degraded` → `success`. The first match wins.
+2. `degraded` conditions are OR-ed: a single retry, a single p95 latency breach, or a single skipped verification step is sufficient to move a task out of `success`.
+3. Latency p95 is computed over a rolling 7-day window per task class, and is refreshed daily. Tasks whose class has fewer than 30 samples in the window fall back to the global p95.
+4. Verification steps marked `optional` in the task definition do not count toward the "skipped" condition. Only `required` verification steps trigger degradation when bypassed.
+5. A task that retries and then succeeds is `degraded`, not `success`. A task that retries and ultimately cannot complete is `failed`.
+
+## 2. Knowledge Curation Auto-Queue
+
+Any task landing in the `degraded` bucket is **automatically queued for
+knowledge curation**. This is unconditional and requires no human triage.
+
+- On grading, the orchestrator emits a `curation.required` event carrying:
+  task ID, task class, outcome reason(s) (`retry`, `latency_p95`,
+  `verification_skipped`), retry count, observed latency, and the verification
+  report.
+- Curation queue entries are deduplicated by `(task_id, attempt_id)`; repeated
+  degradations of the same run do not create duplicate entries.
+- A curation entry is closed when a curator records one of: `documented`,
+  `task_definition_updated`, `no_action`, or `duplicate_of_existing`.
+- Degraded tasks remain eligible for curation for 14 days after grading,
+  after which the queue entry is auto-closed as `no_action` and logged.
+
+## 3. Alerting Thresholds
+
+Alerting moves off `failure_rate` onto `degraded_rate`.
+
+- **Primary alert:** `degraded_rate > 10%` over a rolling 1-hour window,
+  evaluated per task class and globally.
+- **Sustained-pressure alert:** `degraded_rate > 10%` for 3 consecutive hours
+  escalates to the owning team's on-call channel.
+- `failure_rate` is retained as a dashboard metric and as a paging signal, but
+  it is not the health SLO. Because failure is currently always 0, any
+  non-zero `failure_rate` is treated as an anomaly and pages immediately
+  regardless of magnitude.
+- Alert evaluation excludes tasks whose class has fewer than 20 samples in the
+  window, to prevent small-denominator flapping.
+- Alerts suppress for 30 minutes after firing and re-arm once
+  `degraded_rate` returns to ≤ 5% (hysteresis band) for 15 minutes.
+
+## 4. Migration Notes
+
+- The `outcome` field replaces `status` in run records. `status` remains
+  populated during the transition window and must be dual-written.
+- Historical runs are backfilled: `status == ok` with `retries == 0` maps to
+  `success`; everything else maps to `degraded` unless the run is explicitly
+  marked terminated, which maps to `failed`.
+- Any existing dashboards or alerts keyed on `failure_rate` must be repointed
+  to `degraded_rate` before this policy is enabled, or the change will silence
+  all health alerting.
