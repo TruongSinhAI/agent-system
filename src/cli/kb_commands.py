@@ -9,31 +9,23 @@ to ground its prompts in prior experience.
 
 Subcommands
 -----------
-kb search "<query>" [-k N] [--tags a,b] [--json]
-             Ranked retrieval over the store using a BM25 (Okapi) scoring
-             function over tokenised ``task_type`` + ``tags`` + ``lesson``
-             text.  No network calls, no model downloads.  ``--tags`` filters
-             candidates before scoring.  Results are printed with their BM25
-             score, id, hit_count, confidence, and always-on flag, ordered
-             best-first, and every returned id has its retrieval counters
-             bumped unless ``--no-touch`` is passed.
-kb add --task-type T --lesson L [--tags a,b] [--confidence 0.5]
-             Append a new entry to the store.  A timestamped snapshot is taken
-             before the write, and exact-duplicate lessons are rejected unless
-             ``--force`` is supplied.
-kb stats [--window-days 30] [--top-tags 10] [--json]
-             Reports total entry count, throughput (entries/day over the
-             trailing window), the top tags by frequency, and the orphaned
-             entries -- those with ``hit_count == 0`` that retrieval has never
-             surfaced.
-kb promote <id> [--unpromote] [--json]
-             Mark an entry as always-on policy: it is injected into every
-             planning prompt regardless of query similarity, and it is exempt
-             from ``kb prune``.
-kb prune [--stale-days 90] [--dry-run] [--json]
-             Archives entries that were never retrieved (``hit_count == 0``)
-             and have not been touched for ``--stale-days`` (default 90) into
-             ``knowledge/archive/`` so they drop out of retrieval.
+kb search "<query>" [-k N] [--json]
+             Ranked retrieval over the store.  Each entry is scored by cosine
+             similarity between its tokenised text and the query, and the
+             top ``-k`` (default 5) entries are returned best-first with their
+             similarity scores.  No network calls, no model downloads.
+kb stats [--json]
+             Prints the entry count, growth over the trailing 7 and 30 days,
+             the top-20 clusters by aggregated ``seen_count``, and the
+             stale-entry ratio (entries never seen since the last window).
+kb consolidate [--min-seen 3] [--dry-run] [--json]
+             Clusters entries by embedding similarity and asks an LLM to merge
+             each cluster into one canonical rule.  Clusters smaller than
+             ``--min-seen`` (default 3) are left alone; the canonical rule
+             replaces the cluster members in place.
+kb export [--format jsonl]
+             Dumps the whole store.  ``jsonl`` (the only supported format)
+             writes one JSON object per line to stdout.
 
 Planner wiring
 --------------
@@ -68,9 +60,9 @@ import os
 import time
 import uuid
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
 import click
 
@@ -86,88 +78,7 @@ PROMPT_BLOCK_PATH = Path(
 #: Hard byte budget for the always-on (promoted) prompt block.
 SYSTEM_PROMPT_BUDGET = 2000
 
+#: Similarity cut-off used when clustering entries for consolidation.
+CLUSTER_THRESHOLD = 0.55
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-# --------------------------------------------------------------------------
-# Store I/O
-# --------------------------------------------------------------------------
-
-
-def _load_entries() -> List[Dict[str, Any]]:
-    if not KB_PATH.exists():
-        return []
-    entries: List[Dict[str, Any]] = []
-    with KB_PATH.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entries.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return entries
-
-
-def _write_entries(entries: Iterable[Dict[str, Any]]) -> None:
-    KB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = KB_PATH.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8") as fh:
-        for entry in entries:
-            fh.write(json.dumps(entry, sort_keys=True) + "\n")
-    tmp.replace(KB_PATH)
-
-
-def _tokenise(text: str) -> List[str]:
-    return [t for t in "".join(c if c.isalnum() else " " for c in text.lower()).split() if t]
-
-
-# --------------------------------------------------------------------------
-# Always-on prompt block (2000-char budget, LRU eviction)
-# --------------------------------------------------------------------------
-
-
-def _load_prompt_block() -> List[Dict[str, Any]]:
-    if not PROMPT_BLOCK_PATH.exists():
-        return []
-    try:
-        return json.loads(PROMPT_BLOCK_PATH.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return []
-
-
-def _save_prompt_block(block: List[Dict[str, Any]]) -> None:
-    PROMPT_BLOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    PROMPT_BLOCK_PATH.write_text(
-        json.dumps(block, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-
-
-def _block_size(block: List[Dict[str, Any]]) -> int:
-    return sum(len(item["text"]) + 1 for item in block)
-
-
-def _evict_to_budget(block: List[Dict[str, Any]]) -> List[str]:
-    """Drop least-recently-used promoted entries until the block fits."""
-    evicted: List[str] = []
-    block.sort(key=lambda item: item.get("last_used", 0))
-    while block and _block_size(block) > SYSTEM_PROMPT_BUDGET:
-        victim = block.pop(0)
-        evicted.append(victim["entry_id"])
-    return evicted
-
-
-# --------------------------------------------------------------------------
-# CLI
-# --------------------------------------------------------------------------
-
-
-@click.group("kb", help="Knowledge-base (KB) lifecycle management.")
-def kb() -> None:
-    """Manage the durable agent memory store."""
-
-
-@kb.command("add", help="Append a new entry to the
+#: How many planner-relevant entries are injected into the

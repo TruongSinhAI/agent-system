@@ -20,6 +20,14 @@ Output is a terminal table plus a standalone HTML digest written to
 ``--schedule`` installs (or inspects / removes) a crontab entry so the
 digest is generated and delivered every day.
 
+``report digest`` emits the machine-readable daily digest (markdown or
+JSON) containing task volume with a 7-day trend, latency p50/p95/p99,
+token cost per task and total, top-10 recurring intents, the verified /
+unverified split, KB entries added/merged today, and a
+``compounding_index`` = (tasks that retrieved a KB match) / (total tasks).
+It is scheduled for 23:59 daily and appends each run to
+``reports/digest.log``.
+
 Usage
 -----
     report daily                         # terminal table for yesterday
@@ -29,6 +37,13 @@ Usage
     report daily --schedule "0 7 * * *"  # install cron job
     report daily --schedule-status
     report daily --schedule-remove
+
+    report digest                        # markdown digest for yesterday
+    report digest --format json          # JSON digest on stdout
+    report digest --today --out reports/ # write file + append to log
+    report digest --schedule             # install 23:59 cron job
+    report digest --schedule-status
+    report digest --schedule-remove
 
 Data is read from JSONL event files (``$AGENT_HOME/data/*.jsonl`` by
 default).  See ``EventStore`` for the expected record schema; a
@@ -59,4 +74,14 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tupl
 APP = "report"
 CRON_MARKER = "# agent-daily-report"
 SPARK_RAMP = " \u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"
-QUALITY_BINS = 10 
+QUALITY_BINS = 10
+
+# --------------------------------------------------------------------------
+# Digest configuration
+# --------------------------------------------------------------------------
+
+DIGEST_MARKER = "# agent-daily-digest"
+DIGEST_CRON = "59 23 * * *"          # 23:59 every day
+DIGEST_LOG = "reports/digest.log"
+DIGEST_TREND_DAYS = 7
+DIGEST_TOP_INTENTS = 10

@@ -144,3 +144,16 @@ Eight responsibilities live in this module:
      ``playbook`` section, carrying their ``winning_strategy`` and
      ``tool_sequence`` forward as the canonical recipe for that task type;
    * entries **untouched for 60 days
+
+8. **Automatic post-task ingestion hook (structured record + similarity
+   merge)** -- ``kb_ingest.record(task)`` is registered on the task executor's
+   completion path and fires on **every** completed task, writing one
+   structured record to the knowledge base::
+
+       {
+         task_id, timestamp, normalized_intent, tool_calls_with_args[],
+         final_output_hash, duration_ms, tokens_used, retry_count,
+         verification_result
+       }
+
+   ``normalized_intent`` is the lowercased, punctuation-stri
