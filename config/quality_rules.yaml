@@ -65,7 +65,58 @@ success_thresholds:
 
 ---
 
-## 4. Non-binary quality gates
+## 4. Graded success definition
+
+A `SUCCESS` tier count of 100% means only that nothing errored and nothing was asserted against.
+It is **not** a statement that there is nothing to improve. Success is therefore graded into
+three levels, and the graded levels — not the tier counts — drive the improvement signal.
+
+### 4.1 Levels
+
+| Level | Definition |
+|---|---|
+| `success` | The task returned without error. This is the tier-level outcome from §3 and carries no quality information. |
+| `clean_success` | `success` **AND** `retries == 0` **AND** `latency_ms < p90_latency_ms` for that `task_type` **AND** no user correction within 10 minutes of completion. |
+| `quality_score` | Per-task continuous score in `[0.0, 1.0]`, defined in §4.2. |
+
+A `clean_success` is a strict subset of `success`: every `clean_success` is a `success`, but a
+`success` with a retry, a p90-or-worse latency, or a user correction inside the 10-minute window is
+not. The gap between `success_rate` and `clean_success_rate` is the headroom that remains even at a
+100% success rate.
+
+### 4.2 `quality_score`
+
+```
+quality_score = 0.5 * clean_success
+              + 0.3 * (1 - normalized_latency)
+              + 0.2 * (1 - normalized_token_cost)
+```
+
+Where, per task, against the baselines in `config/baselines.yaml`:
+
+- `clean_success` is `1.0` if the task qualifies as a `clean_success` (§4.1), else `0.0`.
+- `normalized_latency = min(1.0, latency_ms / p90_latency_ms[task_type])`.
+- `normalized_token_cost = min(1.0, token_cost / p50_token_cost[task_type])`.
+
+`quality_score` is reported per task and aggregated as a mean per `task_type` per day. It is
+additive to the tier counts in §3 and does not reclassify any task.
+
+### 4.3 Alert thresholds
+
+| Alert | Fires when | Scope | Emits to |
+|---|---|---|---|
+| `clean_success_rate` | `clean_success_rate < 95%` | per `task_type` and global | `alerts/failures` |
+| `median_latency_regression` | any `task_type`'s **median** latency rises **> 25%** week-over-week | per `task_type` | `alerts/failures` |
+| `token_cost_regression` | `token_cost` per task rises **> 20%** week-over-week | per `task_type` | `alerts/failures` |
+
+Week-over-week comparisons use the trailing 7 days against the immediately preceding 7 days.
+Baselines for latency percentiles and token cost are stored per `task_type` in
+`config/baselines.yaml` and refreshed nightly; a missing baseline suppresses the corresponding
+alert rather than firing it.
+
+---
+
+## 5. Non-binary quality gates
 
 Tier classification is necessary but not sufficient: a run can post `success_rate == 1.0` and still
 be degrading. The following gates are evaluated independently of the outcome tiers and **fire even
@@ -92,12 +143,4 @@ quality_gates:
   alert_channel: alerts/failures
 ```
 
-| Gate | Fires when | Baseline / window | Emits to |
-|---|---|---|---|
-| `latency_regression` | a task_type's `p95` latency rises **> 25%** over its 7-day rolling baseline | 7-day rolling baseline per task_type | `alerts/failures` |
-| `retry_burden` | any task_type has `retry_count > 0` on **more than 5%** of its runs | current reporting window per task_type | `alerts/failures` |
-| `kb_growth_stall` | KB entry count has **not increased in 7 days** | 7-day trailing count | `alerts/failures` |
-
-Gate alerts are additive to tier counts: they do not reclassify any task and do not alter
-`success_rate`, `unverified_rate`, or failure metrics. They exist so that a perfect outcome rate
-cannot mask latency drift, retry pressure, or knowledge-base stagnation.
+|

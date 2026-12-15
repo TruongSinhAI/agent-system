@@ -33,6 +33,21 @@ Post-task capture hook (added):
   * ``capture_in_finally(task)``      -- fire-and-forget wrapper for the
     executor's ``finally`` block: 2s timeout, on-disk spill queue for
     missed/failed writes, never raises into the caller.
+
+Entry log + promotion pipeline (added):
+  * ``ingest_task(record)``           -- appends one JSONL line per completed
+    task to ``knowledge/entries.jsonl`` with
+    ``{task_id, ts, task_type, prompt_hash, tools_used[], steps, latency_ms,
+    token_cost, retries, success, error_class, final_output_sha, lesson}``.
+  * ``dedupe()``                      -- collapses near-identical tasks using
+    the ``prompt_hash`` + ``task_type`` composite key into a single entry and
+    maintains a ``seen_count`` counter.
+  * ``promote()``                     -- moves every entry with
+    ``seen_count >= PROMOTE_THRESHOLD`` (5) into ``knowledge/playbook.md`` as
+    a reusable procedure.
+  * ``install_post_hook(executor)``   -- wires ``ingest_in_finally`` onto the
+    task executor so ingestion is zero-effort and never skipped;
+    ``ingest_in_finally(task)`` never raises into the caller.
 """
 
 from __future__ import annotations
@@ -68,6 +83,12 @@ CAPTURE_DEDUP_THRESHOLD = float(os.environ.get("KB_CAPTURE_DEDUP", "0.92"))
 CAPTURE_TIMEOUT = float(os.environ.get("KB_CAPTURE_TIMEOUT", "2.0"))
 EMBED_DIM = int(os.environ.get("KB_EMBED_DIM", "128"))
 
+ENTRIES_PATH = Path(os.environ.get("KB_ENTRIES", "knowledge/entries.jsonl"))
+PLAYBOOK_PATH = Path(os.environ.get("KB_PLAYBOOK", "knowledge/playbook.md"))
+PROMOTE_THRESHOLD = int(os.environ.get("KB_PROMOTE_AT", "5"))
+INGEST_TIMEOUT = float(os.environ.get("KB_INGEST_TIMEOUT", "2.0"))
+INGEST_SPILL = Path(os.environ.get("KB_INGEST_SPILL", "knowledge/entries_spill.jsonl"))
+
 
 # --------------------------------------------------------------------------
 # intent normalization
@@ -75,94 +96,4 @@ EMBED_DIM = int(os.environ.get("KB_EMBED_DIM", "128"))
 
 _STOPWORDS = {
     "a", "an", "the", "to", "for", "of", "and", "or", "on", "in", "with",
-    "please", "me", "my", "it", "this", "that", "do", "does", "can", "you",
-}
-
-
-def normalize_intent(text: str) -> str:
-    """Reduce free-form task text to a stable, comparable intent key."""
-    text = (text or "").lower()
-    text = re.sub(r"[^a-z0-9\s\-_/]", " ", text)
-    tokens = [t for t in text.split() if t not in _STOPWORDS]
-    return " ".join(tokens).strip()
-
-
-def similarity(a: str, b: str) -> float:
-    return SequenceMatcher(None, a, b).ratio()
-
-
-# --------------------------------------------------------------------------
-# record
-# --------------------------------------------------------------------------
-
-
-@dataclass
-class KBRecord:
-    task_type: str
-    normalized_intent: str
-    tool_sequence: List[str]
-    params: Dict[str, Any]
-    duration: float
-    output_hash: str
-    seen: int = 1
-    status: str = "candidate"          #
-```
-
-# --------------------------------------------------------------------------
-# embeddings / cosine similarity
-# --------------------------------------------------------------------------
-
-
-def _stable_hash(text: str) -> int:
-    return int(hashlib.sha256(text.encode("utf-8")).hexdigest(), 16)
-
-
-def embed(text: str, dim: int = EMBED_DIM) -> List[float]:
-    """Deterministic bag-of-token embedding (stable across processes)."""
-    vec = [0.0] * dim
-    tokens = normalize_intent(text).split()
-    if not tokens:
-        return vec
-    for tok in tokens:
-        vec[_stable_hash(tok) % dim] += 1.0
-    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
-    return [v / norm for v in vec]
-
-
-def cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    if not a or not b:
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
-    if not na or not nb:
-        return 0.0
-    return dot / (na * nb)
-
-
-# --------------------------------------------------------------------------
-# post-task capture record
-# --------------------------------------------------------------------------
-
-
-@dataclass
-class CaptureRecord:
-    task_signature: str
-    intent_embedding: List[float]
-    tools_invoked: List[str]
-    arg_patterns: Dict[str, Any]
-    latency_ms: float
-    token_cost: int
-    retry_count: int
-    outcome: str
-    what_worked: str
-    seen_count: int = 1
-    first_seen: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    last_seen: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-
-
-def _arg_patterns(calls: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
-    """Collapse per-call arguments into shape-only patterns."""
-    patterns: Dict[str, Any] = {}
-    for call in calls or []:
-        name = str(call.get("tool") or call.get("name") or "unknown
+    "please", "
