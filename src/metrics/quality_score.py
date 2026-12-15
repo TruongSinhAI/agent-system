@@ -11,6 +11,21 @@ Sub-scores are persisted to the metrics table and surfaced through:
 
     metrics report --window 7d
     Dashboard > Outcome Quality  (4 sparklines over 14d + cost/successful-task trend)
+
+The binary ``success`` flag is additionally superseded by a five-axis quality
+scorer (:func:`score_task`) which returns a normalized :class:`QualityScore`:
+
+    outcome_validity        did the output pass a schema / assertion check?
+    efficiency              tokens and wall-clock vs. the playbook baseline from the KB
+    retries                 self-corrections before success (normalized, 1.0 == none)
+    first_pass_resolution   did it succeed without human escalation?
+    cost_ratio              actual cost / expected cost
+
+    composite = 0.4*outcome + 0.2*efficiency + 0.2*first_pass
+              + 0.1*(1 - retries) + 0.1*cost_ratio
+
+Every score is appended to ``metrics/quality_history.parquet`` and the daily
+report surfaces ``mean_quality_7d`` and ``quality_p10``.
 """
 
 from __future__ import annotations
@@ -42,20 +57,4 @@ COMPOSITE_WEIGHTS = {
 
 EFFICIENCY_WEIGHTS = {"tokens": 0.40, "latency": 0.35, "tool_calls": 0.25}
 
-REVISION_PENALTY_RERUN = 0.30
-REVISION_PENALTY_EDIT = 0.15
-
-# Independent verification mechanisms, most -> least convincing.
-VERIFICATION_STRENGTH = {
-    "test_run": 1.00,
-    "schema_validation": 0.90,
-    "re_read": 0.75,
-    "lint": 0.70,
-    "type_check": 0.85,
-    "diff_review": 0.60,
-}
-
-# Phrases that indicate the agent asserted success without checking.
-SELF_ASSERTION_PATTERNS = (
-    r"\bshould (?:now )?work\b",
-    r"\bthis (?:will|should) (?:pass|succeed)\b
+REVISION_P

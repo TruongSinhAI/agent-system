@@ -1,0 +1,125 @@
+```yaml
+# ---------------------------------------------------------------------------
+# Near-miss & degradation detection
+# ---------------------------------------------------------------------------
+# Rationale: the existing failure-based triggers only fire once a task has
+# actually failed. In practice failures are rare enough that those triggers
+# are effectively dead code, so the system produces no signal during the
+# long, quiet stretch where degradation is already underway. The rules below
+# fire on the leading indicators instead: latency drift, silent retries,
+# cost outliers, sub-SLA success rates, and volume anomalies.
+#
+# These are deliberately *not* wired into the incident/failure path. They
+# emit to a separate stream so they can be noisy without paging anyone.
+
+near_miss_detection:
+  enabled: true
+
+  # Baselines are computed per task_type over a trailing 30-day window,
+  # excluding days already flagged as anomalous so a bad day cannot
+  # normalize a bad day.
+  baseline:
+    window_days: 30
+    scope: task_type
+    exclude_flagged_days: true
+    min_samples: 200          # below this, fall back to global baseline
+    fallback: global
+
+  evaluation_interval: 5m
+
+  rules:
+    - id: nm_latency_drift
+      description: >
+        p95 latency for a task type has drifted well above its own
+        30-day baseline. Catches slow-degrading dependencies before
+        they time out.
+      metric: p95_latency_ratio
+      comparison: baseline_30d
+      threshold: "> 1.5"
+      scope: task_type
+      window: 1h
+      severity: warning
+      min_samples: 50
+
+    - id: nm_silent_retry_burn
+      description: >
+        Any single task retried twice or more. The task may ultimately
+        have succeeded, but each retry burned tokens, wall-clock time,
+        and downstream quota. Success is not the same as health.
+      metric: retry_count
+      comparison: ">="
+      threshold: 2
+      scope: task            # per task, not aggregated
+      window: task_lifetime
+      severity: warning
+      note: >
+        Fires on tasks that eventually succeeded. Do not suppress on
+        terminal success status.
+
+    - id: nm_token_cost_outlier
+      description: >
+        Token spend on a task is a statistical outlier against the
+        task type's cost distribution. Usually a runaway context,
+        a stuck loop, or a prompt regression.
+      metric: token_cost_zscore
+      comparison: "> 3"
+      scope: task
+      window: task_lifetime
+      severity: warning
+
+    - id: nm_success_rate_soft_floor
+      description: >
+        7-day success rate has slipped below the soft floor. Not yet an
+        outage, but the margin is gone.
+      metric: success_rate_7d
+      comparison: "<"
+      threshold: 0.995
+      scope: task_type
+      window: 7d
+      severity: warning
+
+    - id: nm_volume_shift
+      description: >
+        Task volume moved more than 40% day-over-day in either
+        direction. A drop is as diagnostic as a spike -- it usually
+        means an upstream producer died, a scheduler stopped firing, or
+        an integration silently stopped sending.
+      metric: task_volume_delta
+      comparison: "> 40%"
+      direction: both        # fire on increases AND decreases
+      scope: task_type
+      window: 1d
+      severity: warning
+
+  routing:
+    near_misses: alerts/near_misses.jsonl
+    format: jsonl
+    append: true
+    dedupe:
+      key: [rule_id, task_type]
+      suppress_within: 6h    # one alert per rule/scope per 6h
+    retain_days: 90
+
+  # A near-miss stays "unresolved" until the underlying metric returns
+  # within tolerance for a full quiet period.
+  resolution:
+    quiet_period: 2h
+    resolved_on: metric_recovery
+    manual_resolution: true
+
+daily_digest:
+  sections:
+    - name: unresolved_near_misses
+      source: alerts/near_misses.jsonl
+      filter: status == unresolved
+      render:
+        - unresolved_near_miss_count      # headline number
+        - breakdown_by_rule_id
+        - oldest_unresolved_age
+        - newly_resolved_since_last_digest
+    - name: near_miss_trend
+      render:
+        - count_7d
+        - count_30d
+        - delta_vs_prior_period
+```
