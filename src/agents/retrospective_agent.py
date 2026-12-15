@@ -13,6 +13,10 @@ knowledge entries, clusters failures / unverified / low-score tasks by `error_cl
 `task_type`, and writes `data/reports/retro-YYYY-MM-DD.md` with the top 3 recurring issues, 3
 proposed changes, and a draft knowledge entry per recurring pattern.
 
+A second, lighter **nightly metrics** agent runs at 03:00 (§9) over `metrics/history.db` and the
+last 24h of task logs, and publishes the five slowest and five highest-retry task types plus a KB
+growth delta and three ranked suggestions.
+
 It never mutates task records and never mutates prompt files. Its only writes are the report file
 and an append to the `proposals` table (plus, with `--emit-proposals`, the backlog inbox). Nothing a
 retrospective proposes is ever applied automatically — see §7.
@@ -131,34 +135,4 @@ sequence. The proposal specifies the tool's signature and the sequence it collap
 task IDs are the highest-p95 members of the cluster.
 
 **`kb_playbook`** — chosen when the cluster's failures are heterogeneous but recur across sessions.
-The proposal is a draft playbook entry; supporting task IDs are one representative per distinct
-`error_class` in the cluster.
-
-Every proposal record contains:
-
-```yaml
-id: prop-202
-
----
-
-## 8. Nightly `retro` agent
-
-The weekly agent above is too coarse for fast-moving work. A **nightly** variant runs the same
-read-only analysis over a single day and writes durable, queryable insight records into the
-knowledge base instead of backlog proposals. It is the low-latency half of the self-improvement
-loop: the weekly agent decides *what to change*, the nightly agent decides *what is repeating*.
-
-### 8.1 Agent definition
-
-```yaml
-# agents/retro-nightly.yaml
-name: retro
-kind: analysis
-schedule:
-  type: cron
-  expr: "0 2 * * *"          # 02:00 every night
-  timezone: local
-  catch_up: skip
-  lock: reports/.retro-nightly.lock
-window:
-  days: 1                    # the just-closed day, [00:
+The proposal

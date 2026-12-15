@@ -47,6 +47,12 @@ task traces, each in the schema
 and the seed run clusters the 1125 tasks run today on normalized intent, recording the winning tool sequence per
 cluster.
 
+The empty base is now bootstrapped by a versioned JSONL store whose entries carry the schema
+`{id, created_at, task_type, trigger_pattern, resolution, confidence, source_task_id, tags[]}`, seeded with the
+20 most-repeated task signatures from today's 1137 executions (clustered by normalized task template, keeping the top
+clusters), and read back by a retrieval hook in the task planner that injects the top-3 matching entries into the
+system prompt before execution.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
@@ -76,3 +82,6 @@ cluster.
   `{id, timestamp, task_type, prompt_hash, inputs_summary, action_taken, outcome, confidence, tags[], superseded_by}`
   when the `task_type` is new, the duration exceeds 2x the moving average for that
 - Back-fill job: `scripts/kb_backfill.py` — seeds 200-
+- Versioned store schema: `{id, created_at, task_type, trigger_pattern, resolution, confidence, source_task_id, tags[]}` — one JSON line per entry in `knowledge/base.jsonl`
+- Seed run: the 20 most-repeated task signatures from today's 1137 executions, clustered by normalized task template and reduced to the top clusters
+- Retrieval hook: task planner step that queries the store and injects the top-3 matching

@@ -1,22 +1,27 @@
 ```yaml
 # Task execution & retry policy
 retry:
-  max_retries: 3
-  record_retry_as: degraded_success   # retries are no longer silently reported as plain successes
-  emit_event_on_retry: true           # every retry emits an event for downstream accounting
+  max_retries: 3                       # hard cap: no task may exceed 3 retries
+  record_retry_as: degraded_success    # retries are no longer silently reported as plain successes
+  emit_event_on_retry: true            # every retry emits an event for downstream accounting
+  record_error_on_success: true        # the failing attempt's error string is kept even when a retry succeeds
+  error_capture:
+    field: last_error_string
+    on_outcome: [failure, degraded_success]
+    max_length: 2048
   backoff:
     strategy: exponential
     base_seconds: 1
-    delays_seconds: [1, 4, 16]        # applied before retry 1, 2 and 3 respectively
+    delays_seconds: [1, 4, 16]         # applied before retry 1, 2 and 3 respectively
   idempotency_key:
-    required_for: retryable_tasks     # a retryable task must carry an idempotency key
-    scope: task_id                    # key is derived from the task id so replays are deduplicated
+    required_for: retryable_tasks      # a retryable task must carry an idempotency key
+    scope: task_id                     # key is derived from the task id so replays are deduplicated
   dead_letter:
     queue: dead_letter
-    when: attempts_exhausted          # all retries consumed and the task still fails
+    when: attempts_exhausted           # all retries consumed and the task still fails
     persist:
       - full_error_trace
-      - last_tool_calls               # most recent 3 tool calls, in order
+      - last_tool_calls                # most recent 3 tool calls, in order
     retain_last_tool_calls: 3
 
 # Metrics aggregation
@@ -49,6 +54,11 @@ metrics:
       retry_rate: success_degraded.count / (success_first_attempt.count + success_degraded.count)
       # per-task-type breakdown is required for the health report rule below
       group_by: task_type
+    windows:
+      rolling:
+        - id: rolling_1h
+          duration: 1h
+          scope: task_type
 
 # Health report rules
 health_report:
@@ -59,6 +69,22 @@ health_report:
       metric: retry_rate
       condition: "> 0.15"
       action: flag_for_review
+      severity: warning
+      include_in_summary: true
+    - id: rolling_1h_retry_rate_kb_entry
+      description: >
+        If any task type shows retry_rate > 5% over a rolling 1h window,
+        automatically emit a KB entry of type 'symptom' tagged for review.
+      scope: task_type
+      metric: retry_rate
+      window: rolling_1h
+      condition: "> 0.05"
+      action: emit_kb_entry
+      kb_entry:
+        type: symptom
+        tags: [review, retry_rate, rolling_1h]
+        title: "Elevated retry rate for {task_type}"
+        body: "retry_rate {retry_rate} exceeded 5% over the rolling 1h window for task type {task_type}."
       severity: warning
       include_in_summary: true
 ```
