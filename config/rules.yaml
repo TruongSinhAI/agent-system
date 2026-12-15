@@ -142,6 +142,67 @@ retrieval_first:
       - kb_hit                       # null when the lookup missed
 
 # -----------------------------------------------------------------------------
+# KNOWLEDGE BASE RULES
+# Three lifecycle rules governing how stored patterns are read back into a
+# prompt, how new patterns are captured after a task, and how stale entries
+# are retired. `kb_inject` and `kb_writeback` run per task; `kb_decay` runs
+# on a weekly schedule.
+# -----------------------------------------------------------------------------
+kb_rules:
+  kb_inject:
+    when: before_execution           # runs for every task, after classification
+    retrieve:
+      key: trigger_signature
+      top_k: 3                       # at most three entries per task
+      order: hit_count_desc
+    inject:
+      position: prepend              # placed before the task instruction
+      target: system_prompt
+      heading: Relevant prior patterns
+      format: |
+        Relevant prior patterns:
+        - [<entry_id>] <summary>
+    max_tokens: 400                  # bounds prompt growth regardless of top_k
+    on_truncate: drop_lowest_hit     # keep highest-hit entries when over budget
+    on_no_match: skip                # no heading emitted when the set is empty
+
+  kb_writeback:
+    when: after_success              # only for outcomes that count as success
+    applies_when: tool_calls >= 3 OR retries_used >= 1
+    require: reflection_entry        # write is mandatory when the rule fires
+    entry:
+      key: trigger_signature
+      fields:
+        - summary
+        - strategy_notes
+        - outcome
+        - retries_used
+        - tool_calls
+      min_summary_chars: 40
+    on_missing_reflection: flag_and_queue   # queued for curation, not blocking
+    skip_when: retries_used == 0 AND tool_calls < 3
+
+  kb_decay:
+    schedule: weekly
+    demote_when: hit_count == 0
+    after_days: 30                   # no hit for 30 days -> demote
+    demote:
+      status: demoted
+      exclude_from: kb_inject        # demoted entries are no longer injected
+    archive:
+      path: knowledge/archive.jsonl
+      append: true
+      preserve_fields:
+        - entry_id
+        - trigger_signature
+        - summary
+        - strategy_notes
+        - hit_count
+        - last_hit_at
+        - demoted_at
+    on_archive: remove_from_active_index
+
+# -----------------------------------------------------------------------------
 # ROUTING
 # Per-task-type success thresholds and retry budgets. A task is counted as a
 # success only if it completes within `expected_duration_ms` and passes the
@@ -170,62 +231,3 @@ routing:
       success_threshold: 0.75
       max_retries: 1
     test_generation:
-      success_threshold: 0.80
-      max_retries: 2
-    debugging:
-      success_threshold: 0.65
-      max_retries: 4
-    refactor:
-      success_threshold: 0.85
-      max_retries: 2
-    documentation:
-      success_threshold: 0.90
-      max_retries: 1
-    research:
-      success_threshold: 0.70
-      max_retries: 2
-    data_query:
-      success_threshold: 0.90
-      max_retries: 2
-    deployment:
-      success_threshold: 0.95
-      max_retries: 1
-    planning:
-      success_threshold: 0.75
-      max_retries: 2
-    unclassified:
-      success_threshold: 0.70
-      max_retries: 1
-      note: transitional bucket; excluded from trend baselines
-
-  retry_policy:
-    backoff: exponential
-    base_delay_ms: 500
-    max_delay_ms: 30000
-    retry_must_reuse_classification: true   # re-classify only on failure
-
-# -----------------------------------------------------------------------------
-# REGRESSION WATCH
-# Flags task types whose 7-day success rate has fallen more than 10 percentage
-# points below their trailing 30-day mean. The warning surfaces in the daily
-# digest; it does not block execution.
-# -----------------------------------------------------------------------------
-regression_watch:
-  enabled: true
-  metrics:
-    short_window_days: 7
-    long_window_days: 30
-    long_window_excludes_short: true        # 30-day mean excludes the 7 days
-    rate: success_count / attempt_count
-    degraded_rate: success_degraded_count / attempt_count
-    avg_retries: sum(retries_used) / attempt_count
-  trigger:
-    condition: drop
-    threshold_percentage_points: 10
-    comparison: short_mean
-
-# -----------------------------------------------------------------------------
-# TRACING
-# Every task execution emits one structured trace record per span so that a
-# failure can be reconstructed after the fact without re-running the task.
-# Records are append-only JSON Lines; the failure-attachment rule

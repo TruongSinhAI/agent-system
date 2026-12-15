@@ -142,14 +142,18 @@ schema drift -- is a new entry.
 
     # registered in the task lifecycle as a non-blocking post
 
-Nightly distillation job (``src.knowledge.extractor``)
-------------------------------------------------------
+Automatic post-task extraction pipeline
+---------------------------------------
 
-Per-task writes are cheap but unrefined: they record one task at a time.  The
-nightly distillation job is the batch counterpart.  It reads the last 24h of
-**successful** task traces, clusters them, and emits structured KB entries
-that are ready to be injected into prompts without further post-processing.
+Deduping keeps the store small, but it still needs *something* to extract
+from the first task onward.  The automatic post-task extraction pipeline is
+that path: it is wired into the task runner's ``on_success`` hook, so it runs
+after **every successful task** with no manual curation and the KB grows from
+0 on its own.
 
-Clustering is by ``(task_type, tool_sequence)`` with a **similarity threshold
-of 0.8** on the tool sequence; only clusters with **n >= 3** members are
-kept, so
+For each successful task the runner serializes the full trace -- intent, the
+ordered tool calls, their arguments, the retry attempts, and the final output
+-- and hands it to a lightweight extractor.  The extractor emits candidate
+knowledge entries of exactly four kinds::
+
+  * ``pattern
