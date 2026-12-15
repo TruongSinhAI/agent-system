@@ -1,0 +1,16 @@
+principles:
+  think_before_coding: true
+  simplicity_first: true
+  surgical_changes: true
+  goal_driven_execution: true
+
+enforcement:
+  no_comments_in_code: true
+  max_line_length: 120
+  require_tests: true
+  yagni_strict: true
+
+validation:
+  check_for_comments: true
+  strip_comments_ast: true
+  reject_on_violation: true
