@@ -20,6 +20,39 @@ Pipeline
   7. wired into the main loop as `harvester.run(traces=yesterday)` right after
      the daily rollup
 
+Auto-harvest pipeline (end of day)
+----------------------------------
+  Runs at `0 2 * * *` over the day's successful task traces. For each task it
+  extracts:
+
+    - task_type
+    - input signature
+    - tool/step sequence
+    - final output shape
+    - duration (ms)
+    - token cost
+
+  Traces are clustered by (task_type, input embedding) with cosine >= 0.85 and
+  each cluster emits a KB entry of schema:
+
+    {
+      "id": str,
+      "kind": "playbook",
+      "trigger": str,
+      "steps": [str, ...],
+      "expected_output_shape": str,
+      "avg_latency_ms": float,
+      "avg_tokens": float,
+      "confidence": float,
+      "source_task_ids": [str, ...]
+    }
+
+  Entries are deduplicated against existing entries by trigger similarity
+  (cosine >= TRIGGER_DEDUP_THRESHOLD); a match bumps `confidence` and
+  `use_count` instead of creating a duplicate.
+
+  CLI:  python -m src.kb.harvester --date today --dry-run
+
 CLI
 ---
   system kb harvest [--dry-run] [--since 7d]
@@ -40,6 +73,8 @@ Cron
               /var/log/kb/harvester.log 2>&1
   20 2 * * *  /usr/bin/env python3 -m knowledge_harvester kb harvest \
               --since 7d >> /var/log/kb/harvester.log 2>&1
+  0 2 * * *   /usr/bin/env python3 -m src.kb.harvester --date today >> \
+              /var/log/kb/harvester.log 2>&1
 """
 
 from __future__ import annotations
@@ -72,6 +107,12 @@ STATE_PATH = Path(os.environ.get("KB_HARVESTER_STATE", "/var/lib/kb/harvester.st
 
 STATUS_DURABLE = "durable"
 STATUS_STALE = "stale"
+
+# auto-harvest pipeline
+TRIGGER_DEDUP_THRESHOLD = 0.90   # trigger similarity that counts as a duplicate
+CONFIDENCE_FLOOR = 0.05          # min bump applied to a matched entry
+CONFIDENCE_CEILING = 0.99        # cap on confidence
+PLAYBOOK_KIND = "playbook"
 
 # --------------------------------------------------------------------------
 # signature normalization
@@ -127,4 +168,13 @@ def cosine(a: Dict[str, int], b: Dict[str, int]) -> float:
     return dot / (na * nb)
 
 
-def merge_vectors(vs: Iterable[
+def merge_vectors(vs: Iterable[Dict[str, int]]) -> Dict[str, float]:
+    """Sum weighted vectors into a single centroid."""
+    out: Dict[str, float] = {}
+    for v in vs:
+        for k, w in v.items():
+            out[k] = out.get(k, 0.0) + float(w)
+    return out
+
+
+def centroid_vector(vs: Iterable[Dict[str, int

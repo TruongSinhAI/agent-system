@@ -6,18 +6,22 @@ Adds a retrieval step that runs *before* the system prompt is rendered:
   2. query `knowledge/entries` and rank every candidate by cosine similarity
      against that embedding,
   3. keep the top-k (default 3) entries whose similarity exceeds the floor
-     (default 0.80),
-  4. inject the survivors under a clearly delimited `PROVEN PATTERNS` block,
-     one line per hit, formatted as
-     `- [score 92, applied 14x] <pattern>`,
+     (default 0.70),
+  4. inject the survivors as a compact `KNOWN PLAYBOOKS` block, one line per
+     hit, formatted as
+     `- KNOWN PLAYBOOKS: <trigger> -> <steps> (avg <latency>ms, <tokens>tok,
+       used <n>x)`,
   5. cap the whole block at a token budget (default 600),
-  6. log the injected entry ids onto the task record as `kb_hits_used` so
-     retrieval effectiveness can be measured downstream.
+  6. append the post-run instruction "If you deviated from a playbook, append
+     a diff note." so deviations are captured for later scoring,
+  7. persist the retrieved entry ids onto the task trace as `kb_hits_used` so
+     retrieval precision can be measured downstream.
 
 Retrieval happens *before planning*: the caller embeds the task statement,
-scores the entry corpus, and the resulting patterns are appended to the
-system prompt. Each injected line carries the entry's rounded similarity
-score and its application count.
+scores the entry corpus, and the resulting playbooks are appended to the
+system prompt. Each injected line carries the entry's trigger, its step
+summary, the rolling average latency, the average token cost and the
+application count.
 
 After the task completes, `record_outcome()` updates the rolling
 `usefulness_score` of every consulted entry: +1 when the task succeeded fast
@@ -57,15 +61,17 @@ KB_SIMILARITY_FLOOR_ENV = "KB_SIMILARITY_FLOOR"
 
 KB_DEFAULT_TOP_K = 3
 KB_INJECTION_TOKEN_BUDGET = 600
-KB_SIMILARITY_FLOOR = 0.80
+KB_SIMILARITY_FLOOR = 0.70
 
-PROVEN_PATTERNS_HEADING = "PROVEN PATTERNS"
-PROVEN_PATTERNS_INSTRUCTION = (
-    "The patterns below have been proven on comparable tasks; apply one only "
+PLAYBOOK_HEADING = "KNOWN PLAYBOOKS"
+PLAYBOOK_INSTRUCTION = (
+    "The playbooks below have been proven on comparable tasks; follow one only "
     "when it genuinely fits, otherwise ignore them."
 )
+PLAYBOOK_DEVIATION_INSTRUCTION = "If you deviated from a playbook, append a diff note."
 
 KB_HITS_FIELD = "kb_hits_used"
+KB_TRACE_FIELD = "kb_trace"
 
 # --------------------------------------------------------------------------- #
 # Token budgeting
@@ -154,7 +160,7 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 # --------------------------------------------------------------------------- #
-# Pattern rendering
+# Playbook rendering
 # --------------------------------------------------------------------------- #
 
 
@@ -162,19 +168,24 @@ def _entry_id(hit: Mapping[str, Any]) -> str:
     return str(hit.get("id") or hit.get("entry_id") or "unknown")
 
 
-def _pattern_text(hit: Mapping[str, Any]) -> str:
-    text = str(hit.get("pattern") or hit.get("approach") or hit.get("note") or "").strip()
+def _trigger_text(hit: Mapping[str, Any]) -> str:
+    text = str(
+        hit.get("trigger")
+        or hit.get("condition")
+        or hit.get("when")
+        or hit.get("pattern")
+        or ""
+    ).strip()
     if not text:
-        text = "proven pattern with a comparable signature"
-    return " ".join(text.split())[:200]
+        text = "comparable task signature"
+    return " ".join(text.split())[:80]
 
 
-def _applied_count(hit: Mapping[str, Any]) -> int:
-    for key in ("applied", "applications", "applied_count", "use_count"):
-        value = hit.get(key)
-        if isinstance(value, (int, float)) and value >= 0:
-            return int(value)
-    return 0
-
-
-def _render_pattern
+def _steps_text(hit: Mapping[str, Any]) -> str:
+    steps = hit.get("steps") or hit.get("approach") or hit.get("note") or ""
+    if isinstance(steps, (list, tuple)):
+        text = " -> ".join(str(step).strip() for step in steps if str(step).strip())
+    else:
+        text = " ".join(str(steps).split())
+    if not text:
+        text = "reuse

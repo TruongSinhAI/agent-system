@@ -81,4 +81,41 @@ monitors:
     rationale: >
       Volume is the first thing to break when ingestion, scheduling, or the
       task loop fails; it also spikes when a task retries without bound.
+
+  # (e) Stagnation — perfection with no gradient
+  # A flat 100% record is not evidence of health; it is evidence that nothing
+  # is being tested. When no failure, no soft failure, and no partial credit
+  # appears for three straight days, the system has stopped producing signal
+  # and must be fed work it cannot already do.
+  - metric: stagnant_signal
+    description: >
+      Three consecutive days of perfect outcome with no self-correction, i.e.
+      no gradient available for improvement.
+    window: 3d
+    consecutive_days: 3
+    threshold:
+      all_of:
+        - success_rate: "== 1.0"
+        - failed_tasks: "== 0"
+        - soft_failure_rate: "== 0"
+    severity: warning
+    message: "no gradient for improvement"
+    notify: [#slack]
+    action:
+      auto_enqueue:
+        per_day: 5
+        selection: one_per_task_type
+        source: kb_playbooks
+        order_by: use_count
+        direction: ascending   # least-used playbooks first
+        plus_adversarial: 1
+        adversarial_inputs:
+          - empty input
+          - 10x normal length
+          - malformed schema
+    rationale: >
+      Three clean days means the task mix no longer discriminates between a
+      good and a bad run. Re-injecting the least-used playbooks plus
+      deliberately adversarial inputs restores the gradient that improvement
+      depends on.
 ```
