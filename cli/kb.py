@@ -30,39 +30,21 @@ CLI surface:
                                  proposed article (title, front matter, tag
                                  set, confidence bump, retrieval-weight change)
                                  is printed and nothing is written
-    kb prune --stale-days 90      archive entries that have not been retrieved
-                                 within the staleness window and that still
-                                 have 0 retrieval hits
-    kb export --format markdown [--out docs/knowledge/]
-                                 dump curated entries as Markdown, one file per
-                                 key with YAML front matter, into
-                                 docs/knowledge/ (auto-extracted candidates are
-                                 never exported)
-    kb stats                      entry count, week-over-week growth rate, the
-                                 top 10 task signatures by frequency, and the
-                                 cache-hit rate
-
-All commands read and write the same SQLite FTS5 store the auto-extractor uses
-(`AGENT_KB_PATH`, defaulting to `~/.agent/knowledge_base.db`), so CLI-authored
-and machine-authored entries live in one namespace and share one index. Entries
-carry a key, a body, a set of tags, a confidence in `[0, 1]`, a retrieval hit
-count, a success_count and last-used timestamp recorded against the task
-signature that produced them, an insertion timestamp and a lifecycle state:
-candidates are auto-distilled and eligible for `kb prune`, while curated entries
-are human-reviewed (produced by `kb add` or `kb promote`) and are never archived.
-
-`kb promote` only accepts candidates whose confidence clears the promotion
-threshold; `--dry-run` renders the resulting Markdown article the way `kb export`
-would write it, so a curator can review the change before it lands.
-
-The group is registered in the main argparse entrypoint via
-`register_kb_commands(subparsers)` (a thin `register(app)` shim is provided for
-click-based entrypoints), so the surface is reachable as
-`agent kb <subcommand>`.
-
-`kb search` is also wired into the planner: `install_planner_retrieval()`
-attaches a retrieval step to the task planner so the top-3 matching entries are
-injected into the task prompt automatically whenever the fused similarity score
-exceeds 0.80. Below that floor the planner runs unaided, and every injection is
-recorded as a retrieval hit — along with the task's success or failure — so
-`kb stats` can report which entries actually earn their keep.
+    kb mine [--since 7d] [--min-cluster 3]
+                                 cluster successful task traces by intent
+                                 embedding — HDBSCAN when the embeddings
+                                 separate cleanly, otherwise simple agglomerative
+                                 clustering — rank the clusters by frequency and,
+                                 for every cluster holding at least
+                                 --min-cluster traces, run a summarization pass
+                                 that distils a reusable playbook. Playbooks are
+                                 written to data/kb/playbooks/<slug>.md and a
+                                 terminal table of
+                                 cluster_size | avg_duration | avg_cost |
+                                 suggested_name is printed
+    kb mine --promote <slug>     move a distilled playbook into the live
+                                 retrieval index: the article is parsed, tagged,
+                                 stamped as curated (human-reviewed) and
+                                 registered in the shared FTS5/embedding index,
+                                 so the planner can retrieve it like any other
+                                

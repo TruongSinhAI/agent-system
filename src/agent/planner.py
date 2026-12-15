@@ -7,6 +7,15 @@ prior task records from the KnowledgeBase using hybrid retrieval (BM25 over
 are injected into the planner system prompt inside a `<prior_precedents>`
 block, and provenance (`kb_hit`, `kb_entry_ids`) is written back onto the
 task record so retrieval quality is measurable and attributable.
+
+On top of that, every planning phase begins with a mandatory
+`retrieve_playbooks(intent)` step.  It asks the knowledge base for the top-3
+highest-`hit_count` entries whose similarity to the intent exceeds 0.85.  When
+such entries exist they are injected into the system prompt as a
+`PROVEN PLAN (used N times successfully)` block and the task is planned with
+`plan_mode='adapt'`; otherwise it falls back to `plan_mode='from_scratch'`.
+`kb_hit=true|false` is logged on every task so retrieval coverage is
+measurable regardless of outcome.
 """
 
 from __future__ import annotations
@@ -26,6 +35,19 @@ _CONFIDENCE_ORDER: dict[str, int] = {
     "medium": 1,
     "high": 2,
 }
+
+# --------------------------------------------------------------------------
+# Proven-plan retrieval thresholds
+# --------------------------------------------------------------------------
+
+#: How many proven playbooks are injected into the system prompt.
+PROVEN_PLAN_TOP_N = 3
+#: Similarity floor a playbook must clear to be considered "proven".
+PROVEN_PLAN_MIN_SIMILARITY = 0.85
+
+#: Planning modes.
+PLAN_MODE_ADAPT = "adapt"
+PLAN_MODE_FROM_SCRATCH = "from_scratch"
 
 
 def _meets_min_confidence(entry_confidence: str, minimum: str) -> bool:
@@ -56,6 +78,17 @@ class KnowledgeBase(Protocol):
     ) -> list["KBHit"]:  # pragma: no cover - protocol
         ...
 
+    def search_playbooks(
+        self,
+        query: str,
+        *,
+        top_n: int = PROVEN_PLAN_TOP_N,
+        min_similarity: float = PROVEN_PLAN_MIN_SIMILARITY,
+    ) -> list["KBHit"]:  # pragma: no cover - protocol
+        """Return the `top_n` highest-`hit_count` entries with similarity >
+        `min_similarity`, ordered by descending `hit_count`."""
+        ...
+
 
 @dataclass(slots=True)
 class KBHit:
@@ -71,6 +104,7 @@ class KBHit:
     intent_summary: str = ""
     bm25_score: float = 0.0
     cosine_score: float = 0.0
+    hit_count: int = 0
 
 
 # --------------------------------------------------------------------------
@@ -84,6 +118,8 @@ class TaskRecord:
 
     `kb_hit` / `kb_entry_ids` are populated by the pre-plan retrieval step and
     are the fields of record for retrieval attribution and offline evaluation.
+    `plan_mode` is set by the mandatory `retrieve_playbooks` step and decides
+    whether the planner adapts a proven plan or drafts one from scratch.
     """
 
     task_id: str
@@ -94,6 +130,11 @@ class TaskRecord:
     kb_hit: bool = False
     kb_entry_ids: list[str] = field(default_factory=list)
     kb_scores: dict[str, float] = field(default_factory=dict)
+
+    # ---- proven-plan provenance (set by retrieve_playbooks) ----
+    plan_mode: str = PLAN_MODE_FROM_SCRATCH
+    playbook_ids: list[str] = field(default_factory=list)
+    playbook_hit_count: int = 0
 
     # ---- planner output ----
     plan: str | None = None
@@ -106,99 +147,32 @@ class TaskRecord:
             "kb_entry_ids": list(self.kb_entry_ids),
             "kb_n_hits": len(self.kb_entry_ids),
             "kb_top_score": max(self.kb_scores.values(), default=0.0),
+            "plan_mode": self.plan_mode,
+            "playbook_ids": list(self.playbook_ids),
+            "playbook_hit_count": self.playbook_hit_count,
         }
 
 
 # --------------------------------------------------------------------------
-# Pre-plan retrieval
+# Mandatory proven-plan retrieval (top of the planning phase)
 # --------------------------------------------------------------------------
 
-DEFAULT_K = 5
-DEFAULT_MIN_CONFIDENCE = "medium"
 
-
-def retrieve_precedents(
+def retrieve_playbooks(
+    intent: str,
     kb: KnowledgeBase,
-    task: TaskRecord,
     *,
-    k: int = DEFAULT_K,
-    min_confidence: str = DEFAULT_MIN_CONFIDENCE,
+    top_n: int = PROVEN_PLAN_TOP_N,
+    min_similarity: float = PROVEN_PLAN_MIN_SIMILARITY,
+    task: TaskRecord | None = None,
 ) -> list[KBHit]:
-    """Run the pre-plan retrieval step and stamp provenance onto `task`.
+    """Mandatory first step of the planning phase.
 
-    Calls `KnowledgeBase.search(query=task.intent, k=5, min_confidence='medium')`
-    which performs hybrid retrieval: BM25 over `intent_summary` fused with
-    embedding cosine similarity.  Always mutates `task.kb_hit` and
-    `task.kb_entry_ids`, even on an empty result set, so that misses are
-    attributable rather than silently absent.
-    """
-    query = (task.intent or "").strip()
+    Queries the knowledge base for the top-`top_n` highest-`hit_count` entries
+    whose similarity to `intent` is strictly greater than `min_similarity`.
+    When at least one such entry is found the caller must plan with
+    `plan_mode='adapt'` (see `format_proven_plans`); otherwise the planner
+    falls back to `plan_mode='from_scratch'`.
 
-    # Clear any stale provenance from a previous attempt at this task.
-    task.kb_hit = False
-    task.kb_entry_ids = []
-    task.kb_scores = {}
-
-    if not query:
-        logger.warning("task %s has empty intent; skipping KB retrieval", task.task_id)
-        return []
-
-    hits: list[KBHit] = kb.search(
-        query=task.intent,
-        k=k,
-        min_confidence=min_confidence,
-    )
-
-    # Defensive re-filter: never let a below-threshold entry through, even if
-    # the retriever over-returned.
-    hits = [h for h in hits if _meets_min_confidence(h.confidence, min_confidence)]
-
-    # De-duplicate by entry id, keeping the strongest occurrence.
-    deduped: dict[str, KBHit] = {}
-    for hit in hits:
-        existing = deduped.get(hit.entry_id)
-        if existing is None or hit.score > existing.score:
-            deduped[hit.entry_id] = hit
-    hits = list(deduped.values())[:k]
-
-    task.kb_entry_ids = [h.entry_id for h in hits]
-    task.kb_scores = {h.entry_id: h.score for h in hits}
-    task.kb_hit = bool(hits)
-
-    logger.info(
-        "pre-plan retrieval task=%s kb_hit=%s hits=%d ids=%s",
-        task.task_id,
-        task.kb_hit,
-        len(hits),
-        task.kb_entry_ids,
-    )
-    return hits
-
-
-# --------------------------------------------------------------------------
-# Prompt construction
-# --------------------------------------------------------------------------
-
-
-def _dedent_steps(steps: Iterable[str]) -> str:
-    """Flatten a step list into a single ' -> '-joined line."""
-    cleaned = [str(s).strip() for s in steps if str(s).strip()]
-    return " -> ".join(cleaned) if cleaned else "(no steps recorded)"
-
-
-def format_prior_precedents(hits: Sequence[KBHit]) -> str:
-    """Render hits as the `<prior_precedents>` prompt block.
-
-    One line per hit, pipe-delimited:
-
-        Task type: X | Approach that worked: <steps_taken> | Tools: <tools_used> | Reused N times
-    """
-    if not hits:
-        return "<prior_precedents>\n(none)\n</prior_precedents>"
-
-    lines: list[str] = []
-    for hit in hits:
-        lines.append(
-            "Task type: {task_type} | "
-            "Approach that worked: {approach} | "
-            "Tools: {tools
+    `kb_hit=true|false` is always logged so retrieval coverage is measurable
+    on every task, hit or miss

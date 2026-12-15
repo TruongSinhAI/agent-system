@@ -108,14 +108,3 @@ Seven responsibilities live in this module:
    excluded from trusted lookup, keeping noisy one-off traces from polluting
    the playbook.  Distillation failures are non-fatal -- the task result is
    preserved and the next completion hook retries.
-
-6. **Scheduled batch ingestion** -- ``KnowledgePipeline.run()`` is the
-   end-of-day (or every-50-tasks) sweep.  It drains the task buffer collected
-   since the last run -- whichever trigger fires first wins -- and extracts
-   reusable patterns from completed tasks.  Each task is first normalized into
-   a uniform record::
-
-       {
-         intent_signature, task_type, tool_sequence,
-         parameters_hash, duration_ms, output_quality_score
-      
