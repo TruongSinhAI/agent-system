@@ -1,64 +1,67 @@
-"""
 kb.py — Knowledge Base CLI and Task Planner Integration
 
 Provides a `kb` command group for managing a local knowledge base with hybrid
 BM25 + embedding retrieval, plus wiring into the task planner.
+
+CLI surface:
+
+    kb search <query> [--k N]        ranked precedents with scores + hit counts
+    kb stats                         counts, top-hit signatures, cache hit rate,
+                                     average plan-replay savings (ms / tokens)
+    kb prune --stale-days 30         archive never-hit entries older than N days
+    kb export --format jsonl         stream the store as JSON Lines
+    kb import <file>                 merge a JSONL/JSON export back in
+
+The group is registered in the main argparse entrypoint via
+`register_kb_commands(subparsers)` (a thin `register(app)` shim is provided for
+click-based entrypoints).
 """
 
 import argparse
 import json
+import math
+import os
+import re
 import sys
+import time
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------------
-# Knowledge Base Store
+# Text utilities
 # ---------------------------------------------------------------------------
 
-class KnowledgeBase:
-    def __init__(self, store_path: str = "kb_store.json"):
-        self.store_path = store_path
-        self.entries = {}
-        self._load()
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
-    def _load(self):
-        try:
-            with open(self.store_path, 'r') as f:
-                data = json.load(f)
-                self.entries = {e['id']: e for e in data}
-        except FileNotFoundError:
-            self.entries = {}
+STOPWORDS = frozenset(
+    """a an and are as at be but by for from had has have how i if in into is it
+    its of on or so that the their then there these they this to was we what when
+    where which who will with you your""".split()
+)
 
-    def _save(self):
-        with open(self.store_path, 'w') as f:
-            json.dump(list(self.entries.values()), f, indent=2)
 
-    def add(self, trigger: str, action: str, confidence: float = 0.7) -> str:
-        entry_id = f"kb_{len(self.entries) + 1:04d}"
-        now = datetime.now().isoformat()
-        self.entries[entry_id] = {
-            'id': entry_id,
-            'trigger': trigger,
-            'action': action,
-            'confidence': confidence,
-            'created_at': now,
-            'updated_at': now,
-            'retrieval_count': 0,
-            'last_retrieved_at': None,
-            'retired': False
-        }
-        self._save()
-        return entry_id
+def tokenize(text: str) -> List[str]:
+    """Lowercase alphanumeric tokenization with stopword removal."""
+    if not text:
+        return []
+    return [t for t in _TOKEN_RE.findall(text.lower()) if t not in STOPWORDS]
 
-    def promote(self, entry_id: str, confidence: float) -> bool:
-        if entry_id in self.entries:
-            self.entries[entry_id]['confidence'] = confidence
-            self.entries[entry_id]['updated_at'] = datetime.now().isoformat()
-            self._save()
-            return True
-        return False
 
-    def retire(self, entry_id: str) -> bool:
-        if entry_id in self.entries:
-            self.entries[entry_id]['retired'] = True
-            self.entries[entry_id]['updated_at'] = datetime.now().iso
+def signature(text: str, max_tokens: int = 12) -> str:
+    """Canonical signature used for hit aggregation."""
+    return " ".join(tokenize(text)[:max_tokens])
+
+
+def _now() -> datetime:
+    return datetime.now()
+
+
+def _parse_iso(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return

@@ -24,39 +24,30 @@ Dedupe rules
     * the same hash seen under a *different* task_type is folded into the
       existing entry and recorded under `alias_task_types`
 
-Usage
------
-    # end-of-task hook (also importable: from kb_writer import record_task)
-    kb_writer record --task task_result.json
-    cat task_result.json | kb_writer record -
+Success trace distiller
+-----------------------
+A second, independent ingestion path runs after each *successful* task
+completion. It hashes the normalized task signature
+(`intent` + tool sequence + params) and, when the task succeeded, writes a
+trace record to SQLite at `data/kb.sqlite3`:
 
-    # seed the base from the last 30 days of task logs (240 entries today)
-    kb_writer --backfill
-    kb_writer --backfill --days 30 --target 240 --log-dir logs --dry-run
-"""
+    {
+      "task_signature":   "<intent>|<tool.tool|...>|<params>",
+      "resolved_plan":    [...],
+      "tools_used":       [...],
+      "total_latency_ms": int,
+      "token_cost":       int,
+      "retry_count":      int,
+      "output_schema":    {...},
+      "timestamp":        "<iso8601 utc>"
+    }
 
-from __future__ import annotations
+The record is stored in the `traces` table with the columns
 
-import argparse
-import hashlib
-import json
-import os
-import re
-import statistics
-import sys
-import tempfile
-import time
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+    id, signature_hash, plan_json, embedding, hit_count, last_used, created_at
 
-# --------------------------------------------------------------------------- #
-# configuration
-# --------------------------------------------------------------------------- #
+`signature_hash` is the sha256[:16] of the canonicalized signature; the full
+record above is serialized into `plan_json`. Repeat observations of the same
+signature bump `hit_count` / `last_used` instead of inserting a new row.
 
-KNOWLEDGE_DIR = Path(os.environ.get("KB_DIR", "knowledge"))
-ENTRIES_PATH = KNOWLEDGE_DIR / "entries.jsonl"
-LOG_DIR = Path(os.environ.get("KB_LOG_DIR", "logs"))
-
-BACKFILL_DAYS = int(os.environ.get("KB_BACKFILL_DAYS", "30"))
-BACKFILL_TARGET = int(os.environ.get("KB_BACKFILL_TARGET
+The distiller is installed as a *post-hook* in the task orchestrator's
