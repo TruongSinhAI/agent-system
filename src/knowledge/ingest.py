@@ -157,3 +157,7 @@ Eight responsibilities live in this module:
        }
 
    ``normalized_intent`` is the lowercased, punctuation-stri
+
+9. **Auto-capture pipeline (successful tasks only)** -- ``kb_capture.record(task)``
+   is registered on the executor's *success* path and runs after every task
+  

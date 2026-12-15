@@ -83,15 +83,4 @@ Routing table:
 | OV-1 passed, no OV-2 flag, evidence present (Section 2.2.1) | `success` |
 | OV-1 passed, no OV-2 flag, evidence absent | `success_unverified` (excluded from headline rate) |
 
-`needs_review` is a **terminal state for the run** and a **non-terminal state for the record**: a flagged task may be re-verified by the Verifier and promoted to `success` only with a written review note and reason-code resolution. It is never auto-promoted, and it never counts toward `verified_success_rate` while in `needs_review`.
-
-### 3.4 Rule OV-4 — Flag logging
-
-Every flag raised by OV-1, OV-2, or OV-3 is appended to **`metrics/events.jsonl`** as a single JSON object. Logging is synchronous and must not be swallowed by task-level exception handlers; a logging failure fails the task.
-
-Event schema:
-
-```json
-{
-  "event": "outcome_verification_flag",
-  "ts": "2024-01-01T00
+`needs_review` is a **terminal state for the run** and a **non-terminal state
