@@ -29,12 +29,13 @@ pub struct Usage {
     pub total_tokens: i64,
 }
 
-
-#[derive(Clone)]
-pub struct LlmClient {
-    provider: LlmProvider,
-    client: reqwest::blocking::Client,
+#[derive(Debug, Clone)]
+pub enum LlmProvider {
+    OpenAi { api_key: String, base_url: String },
+    QnscHermes { api_key: String, base_url: String },
+    Ollama { base_url: String },
 }
+
 
 impl LlmClient {
     pub fn new_openai(api_key: &str) -> Self {
@@ -42,6 +43,16 @@ impl LlmClient {
             provider: LlmProvider::OpenAi {
                 api_key: api_key.to_string(),
                 base_url: "https://api.openai.com/v1".to_string(),
+            },
+            client: reqwest::blocking::Client::new(),
+        }
+    }
+
+    pub fn new_qnsc_hermes(api_key: &str) -> Self {
+        Self {
+            provider: LlmProvider::QnscHermes {
+                api_key: api_key.to_string(),
+                base_url: "https://api.qnsc.vn/v1".to_string(), // Adjust based on actual QNSC endpoint
             },
             client: reqwest::blocking::Client::new(),
         }
@@ -61,10 +72,12 @@ impl LlmClient {
             LlmProvider::OpenAi { api_key, base_url } => {
                 self.openai_complete(api_key, base_url, &request)
             }
+            LlmProvider::QnscHermes { api_key, base_url } => {
+                self.qnsc_hermes_complete(api_key, base_url, &request)
+            }
             LlmProvider::Ollama { base_url } => {
                 self.ollama_complete(base_url, &request)
             }
-            _ => Err(anyhow::anyhow!("Provider not implemented")),
         }
     }
 
@@ -88,6 +101,45 @@ impl LlmClient {
 
         let content = response["choices"][0]["message"]["content"]
             .as_str()
+            .unwrap_or("")
+            .to_string();
+
+        let usage = response.get("usage").map(|u| Usage {
+            prompt_tokens: u["prompt_tokens"].as_i64().unwrap_or(0),
+            completion_tokens: u["completion_tokens"].as_i64().unwrap_or(0),
+            total_tokens: u["total_tokens"].as_i64().unwrap_or(0),
+        });
+
+        Ok(LlmResponse {
+            content,
+            model: response["model"].as_str().unwrap_or(&request.model).to_string(),
+            usage,
+        })
+    }
+
+    fn qnsc_hermes_complete(&self, api_key: &str, base_url: &str, request: &LlmRequest) -> Result<LlmResponse> {
+        // QNSC/Hermes API format - adjust based on actual documentation
+        let url = format!("{}/chat/completions", base_url);
+
+        let body = serde_json::json!({
+            "model": request.model,
+            "messages": request.messages,
+            "temperature": request.temperature.unwrap_or(0.7),
+            "max_tokens": request.max_tokens.unwrap_or(2048),
+        });
+
+        let response: serde_json::Value = self.client
+            .post(&url)
+            .header("Authorization", format!("Bearer {}", api_key))
+            .header("Content-Type", "application/json")
+            .json(&body)
+            .send()?
+            .json()?;
+
+        // Parse response (adjust field names based on actual QNSC API)
+        let content = response["choices"][0]["message"]["content"]
+            .as_str()
+            .or_else(|| response["data"][0]["content"].as_str())
             .unwrap_or("")
             .to_string();
 
@@ -153,8 +205,7 @@ impl LlmClient {
 }
 
 #[derive(Debug, Clone)]
-pub enum LlmProvider {
-    OpenAi { api_key: String, base_url: String },
-    Anthropic { api_key: String },
-    Ollama { base_url: String },
+pub struct LlmClient {
+    provider: LlmProvider,
+    client: reqwest::blocking::Client,
 }
