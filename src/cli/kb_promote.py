@@ -1,4 +1,4 @@
-"""`agent kb` — knowledge-base curation commands.
+`agent kb` — knowledge-base curation commands.
 
 Adds the `kb` command group to the agent CLI:
 
@@ -6,6 +6,8 @@ Adds the `kb` command group to the agent CLI:
     agent kb search "query" [--top-k 5]
     agent kb promote <task_id>
     agent kb promote --min-hits 3 --sort frequency|score --limit 25
+    agent kb promote [--min-count 5] [--min-confidence 0.8] [--dry-run]
+    agent kb demote --stale-days 90
     agent kb retire <entry_id> --reason <text>
     agent kb stats
 
@@ -39,3 +41,39 @@ Supporting flags for the batch form:
                          successful promotion (repeatable)
     --emit-prompt-block  print the playbook in the exact system-prompt
                          injection format used by the task-start hook
+
+`kb promote` also has a heuristic form that operates directly on raw traces
+rather than on curated entries.  It scans `knowledge/base.jsonl`, groups
+traces by the pair `(intent_cluster, tool_sequence)`, and promotes any
+pattern whose support and confidence clear the thresholds into
+`knowledge/rules.yaml` as an executable heuristic.  Each emitted rule carries
+the fields `pattern`, `action`, `support`, `confidence`, `promoted_at`, and
+`source_trace_ids`, so every rule can be traced back to the traces that
+produced it.
+
+    agent kb promote --min-count 5
+    agent kb promote --min-count 5 --min-confidence 0.8
+    agent kb promote --min-count 10 --min-confidence 0.9 --dry-run
+
+Supporting flags for the heuristic form:
+
+    --min-count <n>       minimum number of supporting traces (default 5)
+    --min-confidence <f>  minimum success rate over supporting traces
+                          (default 0.8)
+    --dry-run             print the rules that would be written to
+                          knowledge/rules.yaml; write nothing
+
+`kb demote` is the inverse operation: it archives rules from
+`knowledge/rules.yaml` that have stopped firing, moving them to the archive
+with a reason recorded for audit.
+
+    agent kb demote --stale-days 90
+    agent kb demote --stale-days 30 --dry-run
+
+    --stale-days <n>  archive rules with no recorded hit for n days
+                      (default 90)
+
+`kb stats` additionally prints per-rule hit-rates: for each rule in
+`knowledge/rules.yaml`, the number of times it fired, the number of tasks it
+was eligible for, and the resulting hit-rate, ordered from most to least
+effective.

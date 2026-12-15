@@ -11,7 +11,7 @@ exhausted or succeeded. There is no binary pass/fail gate: the rubric produces a
 |---|---|---|---|
 | `hard_failure` | Task did not produce a usable result | `score < 0.50` | daily report — failure metrics |
 | `near_miss` | Task landed in the uncertain band: not good enough to count as success, not bad enough to count as failure | `0.50 ≤ score < 0.75` | `logs/near_misses.jsonl` + daily report — near-miss rate |
-| `soft_failure` | Task scored as success but quality/efficiency signals are degraded | `score ≥ 0.75` + ≥ 1 degrading signal | `logs/soft_failures.jsonl` + daily report — clean success rate |
+| `soft_failure` | Task scored as success but quality/efficiency signals are degraded | `score ≥ 0.75` + ≥ 1 degrading signal | `knowledge/soft_failures.jsonl` + daily report — `degraded_rate` |
 | `clean_success` | Task scored as success with no degrading signals | `score ≥ 0.75` + 0 degrading signals | daily report — success metrics |
 
 ---
@@ -119,3 +119,46 @@ A perfect success rate with zero degraded tasks and a flat mean duration is trea
 suspicious rather than exemplary: it most often means the gates are not actually being evaluated.
 The flag is raised for manual spot-check of 10 random task traces before the week's success rate
 is reported as trustworthy.
+
+---
+
+## 5. `soft_failure` rule set
+
+A task that clears `min_score` (§3) and passes all three gates of §4 can still be degraded. The
+rules below are evaluated independently of the rubric score; **any** match reclassifies the task
+as `soft_failure` — i.e. `degraded`, never `hard_failure`. A soft failure means the task produced
+a usable result, but one or more quality or efficiency signals are out of band.
+
+### 5.1 Rules
+
+```yaml
+soft_failure:
+  applies_when: score >= success_thresholds.min_score
+  reclassify_to: degraded          # never hard_failure
+  queue: knowledge/soft_failures.jsonl
+  digest_metric: degraded_rate
+
+  rules:
+    - name: empty_or_trivial_output
+      condition: output_chars == 0 OR output_chars < 20
+      signal: trivial_output
+      note: >
+        Catches outputs that pass the non-empty post-condition assertion but carry no
+        usable content. Distinct from gate_2's size_bytes > 0 check.
+
+    - name: swallowed_tool_error
+      condition: any tool_call.status == 'error' AND NOT tool_call.error_surfaced
+      signal: silent_tool_error
+      note: >
+        A tool call returned an error that was caught and discarded without being
+        recorded in the trace or the task result.
+
+    - name: retry_storm
+      condition: retry_count > 3
+      signal: excessive_retries
+
+    - name: duration_outlier
+      condition: duration_ms > 4.0 * p95_duration_ms[task_type]
+      signal: duration_outlier
+      note: >
+        p95 is computed per task

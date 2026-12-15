@@ -2,84 +2,69 @@
 
 Append-only JSONL store of reusable task insights. One record per line.
 
-The store starts empty (0 entries). It is bootstrapped by an auto-capture pipeline wired into the
-task-completion hook plus a back-fill CLI: after every successful task, one record is appended to
-`knowledge/base.jsonl`, and `knowledge ingest --from logs/` replays the last 30 days of task logs so
-the KB is not empty at the start of tomorrow.
+The store starts empty (0 entries). It is bootstrapped by an auto-capture hook wired into the
+task executor plus a back-fill CLI: after every task completes, one compact trace record is appended
+to `knowledge/base.jsonl`, and `knowledge ingest --from logs/` replays the last 30 days of task logs
+so the KB is not empty at the start of tomorrow. A nightly compaction job then promotes clusters of
+those traces into candidate entries, so the KB grows from successes, not only failures.
 
 - File: `kb/insights.jsonl` (raw traces, append-only)
-- Capture file: `knowledge/base.jsonl` (compact post-task pattern records)
-- Auto-capture: after every successful task, one entry per task into `knowledge/base.jsonl`
+- Capture file: `knowledge/base.jsonl` (compact post-task trace records)
+- Auto-capture: after every task completes, one compact trace record appended to `knowledge/base.jsonl`
 - Back-fill CLI: `knowledge ingest --from logs/` — scans the last 30 days of task logs and appends
-  one record per successful task, oldest first
+  one record per task, oldest first
 - Playbooks: `knowledge/playbooks/<slug>.md` (curated entries promoted by `kb-compact`)
-- Compaction job: nightly `kb-compact`, clusters by `prompt_hash` + `task_type`, promotes clusters
-  with >=3 occurrences into playbooks; raw traces stay in `knowledge/base.jsonl`
+- Compaction job: nightly `kb-compact`, clusters traces by intent similarity and emits candidate
+  entries `{id, pattern, recommended_action, observed_count, last_seen, confidence}`; raw traces stay
+  in `knowledge/base.jsonl`
 - Cap: 5,000 entries
 - Eviction: LRU by access count — the least-accessed entries are dropped first when the cap is hit
 - Seed: back-fill over the last 30 days of task logs via `knowledge ingest --from logs/`
 
 ## Record schema
 
-Every line in `knowledge/base.jsonl` is one JSON object with exactly these keys, in this order:
+Every line in `knowledge/base.jsonl` is one compact trace record, a JSON object with exactly these
+keys, in this order:
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `task_id` | uuid | run-scoped identifier; idempotency key for the append |
-| `timestamp` | iso8601 | write time, stamped at append; drives recency for eviction |
-| `task_type` | str | normalised task type, e.g. `refactor`, `fix`, `docs` |
-| `prompt_hash` | str | sha256 of the normalised prompt; dedupe and clustering key |
-| `tools_used` | [str] | tool names invoked during the run, in execution order, deduplicated |
+| `intent` | str | normalised intent of the run; clustering key for compaction |
+| `tool_calls` | [str] | tool names invoked during the run, in execution order, deduplicated |
+| `prompt_variant` | str | sha256 of the normalised prompt; dedupe key |
 | `duration_ms` | int | wall-clock duration of the run |
-| `tokens` | int | prompt-side plus completion-side tokens consumed |
-| `outcome_summary` | str | truncated result summary, not the full payload |
-| `reusable_pattern` | str | one-line generalised pattern extracted from the run |
+| `token_cost` | int | prompt-side plus completion-side tokens consumed |
+| `output_hash` | str | sha256 of the run output; not the full payload |
+| `success` | bool | whether the task completed successfully |
 
-Record shape (one line per successful task):
+Record shape (one line per completed task):
 
 ```json
 {
   "task_id": "7b3d1f02-9c4e-4a11-8f6b-0d2e5c9a4b77",
-  "timestamp": "2026-02-11T14:07:33Z",
-  "task_type": "refactor",
-  "prompt_hash": "sha256:1f4c9b…",
-  "tools_used": ["read", "edit", "bash:test"],
+  "intent": "refactor",
+  "tool_calls": ["read", "edit", "bash:test"],
+  "prompt_variant": "sha256:1f4c9b…",
   "duration_ms": 10370,
-  "tokens": 18240,
-  "outcome_summary": "retry wrapper added; 41 tests pass, diff clean",
-  "reusable_pattern": "wrap flaky HTTP client in a bounded retry with jittered backoff"
+  "token_cost": 18240,
+  "output_hash": "sha256:9ae04d…",
+  "success": true
 }
 ```
 
 ## Bootstrap ingestion pipeline
 
-The store starts empty, so it is seeded by an auto-capture pipeline in
-`src/knowledge/bootstrap.py`. The task-completion hook appends exactly one JSONL record per
-successful task to `knowledge/base.jsonl`:
+The store starts empty, so it is seeded by an auto-capture hook in the task executor, implemented in
+`src/knowledge/bootstrap.py`. The hook fires after every task completes and appends exactly one
+compact trace record to `knowledge/base.jsonl`:
 
 ```python
-if task.ok:
-    kb_capture(record(task))   # one record per successful task, appended immediately
-```
-
-The back-fill path is a separate CLI entry point that walks the task log directory and replays every
-successful task from the last 30 days:
-
-```bash
-knowledge ingest --from logs/
-```
-
-Properties:
-
-1. Appends are single-write and line-buffered; the file is never rewritten in place, so the capture
-   log stays append-only and crash-safe.
-2. The hook is idempotent on `task_id`; a retried or re-entered completion cannot emit a duplicate
-   line.
-3. Capture never blocks or fails the task: exceptions are caught, logged, and the record dropped.
-4. Back-fill is bounded to the last 30 days of task logs, processed oldest-first so `timestamp`
-   ordering matches log order.
-5. Dedupe runs inside the same pass, keyed on `prompt_hash`: a near-identical task does not append a
-   new line but refreshes the existing entry's access count.
-6. On append, the store enforces the 5,000-entry cap by evicting the least-accessed entries first
-   (LRU by access count); evicted lines are not rewritten into the file, they simply stop being
-   retained.
+def on_task_complete(task):
+    kb_capture({
+        "task_id": task.id,
+        "intent": task.intent,
+        "tool_calls": task.tool_calls,
+        "prompt_variant": task.prompt_variant,
+        "duration_ms": task.duration_ms,
+        "token_cost": task.token_cost,
+        "output_hash":
