@@ -1,60 +1,61 @@
 kb.py — Knowledge Base CLI and Distiller Integration
 
-Provides the `agent kb` command group used to browse, curate, archive and
+Provides the `agent kb` command group used to retrieve from, curate, prune and
 measure the local playbook knowledge base that the task distiller writes to,
 plus the hooks that surface knowledge utilization in the planner and the daily
-report.
+report. The group is registered as a subparser on the root parser in
+cli/main.py, so every verb is reachable as `python -m cli.main kb <verb>`
+(and equivalently as `agent kb <verb>`); each verb inherits the shared
+`--json` / `--quiet` output flags from the root parser.
 
 CLI surface:
 
-    kb add <key> <content> [--tags a,b,c]
-                                 insert a human-authored entry into the store
-                                 under the given key, tagged and stamped as a
-                                 curated (human-reviewed) entry
-    kb search <query> [--top-k 5] [--min-score 0.7]
-                                 on-demand retrieval over the auto-recorded
-                                 task signatures: FTS5 keyword scoring and
-                                 dense embedding similarity are fused, the
-                                 fused score is thresholded at --min-score,
-                                 and the --top-k highest-scoring matches
-                                 (default 5) are printed with each entry's
-                                 tier, success_count and last-used timestamp.
-                                 --limit is accepted as a deprecated alias for
-                                 --top-k
+    kb search <query> [--top-k 5] [--min-confidence 0.5]
+                                 semantic retrieval over the auto-recorded
+                                 task signatures. The query is embedded with
+                                 the same encoder used at write time, scored
+                                 by cosine similarity against the persisted
+                                 entry vectors, and fused with FTS5 keyword
+                                 scoring so that exact key/tag hits are not
+                                 lost to embedding drift. Results below
+                                 --min-confidence (default 0.5) are dropped,
+                                 and the --top-k (default 5) highest-scoring
+                                 matches are printed with each entry's tier,
+                                 confidence, hit_count and last-used
+                                 timestamp. --limit is accepted as a
+                                 deprecated alias for --top-k
+    kb promote <entry_id> --confidence 0.9 [--tier <tier>]
+                                 manually certify a single entry: the stored
+                                 confidence is overwritten with the supplied
+                                 value (validated to the 0.0–1.0 range), the
+                                 curated flag is set so the distiller will not
+                                 re-derive it, the entry's retrieval weight is
+                                 recomputed from the new confidence, and the
+                                 entry is re-indexed in the shared
+                                 FTS5/embedding index. With --dry-run the
+                                 proposed diff (old confidence, new
+                                 confidence, retrieval-weight change) is
+                                 printed and nothing is written
+    kb prune --stale-days 30 --min-hits 1
+                                 archive entries that are no longer earning
+                                 their place: an entry is a candidate when it
+                                 has been untouched for more than --stale-days
+                                 (default 30) AND its hit_count is below
+                                 --min-hits (default 1), i.e. zero retrievals
+                                 in the window. Candidates are moved to the
+                                 `archived` tier rather than deleted, so they
+                                 drop out of planner injection and retrieval
+                                 but remain exportable. canonical entries are
+                                 always exempt. Prints the count archived and
+                                 the entry ids; --dry-run prints the candidate
+                                 list without writing
     kb stats
                                  print knowledge-base health: total entry count
-                                 broken down by tier and tag, the growth curve
-                                 of entries and retrievals over the trailing
-                                 weeks, the top-10 most-retrieved entries with
-                                 hit counts and last-used timestamps, and the
-                                 stale-entry ratio (entries untouched for 90+
-                                 days as a share of live entries)
-    kb promote <entry_id> --tier {draft|verified|canonical}
-                                 move an entry through the trust ladder:
-                                 draft is the unreviewed auto-extracted state
-                                 with the lowest retrieval weight, verified
-                                 means reviewed once and eligible for planner
-                                 injection, and canonical is human-reviewed
-                                 authoritative — highest retrieval weight and
-                                 exempt from pruning. Promotion recomputes the
-                                 entry's confidence and retrieval weight and
-                                 re-indexes it in the shared FTS5/embedding
-                                 index; demotion is allowed by passing a lower
-                                 tier. With --dry-run the proposed diff (tier,
-                                 confidence bump, retrieval-weight change) is
-                                 printed and nothing is written
-    kb export [--format jsonl] [--out <path>]
-                                 serialize the store for portability; the
-                                 default and only supported format today is
-                                 jsonl, one entry per line carrying key,
-                                 content, tags, tier, confidence, retrieval
-                                 weight, success_count, created/last_used
-                                 timestamps and provenance, so a store can be
-                                 archived, diffed or re-imported elsewhere
-    kb list [--tag <tag>] [--sort hits]
-                                 enumerate entries, optionally filtered to a
-                                 single tag and sorted by retrieval hit count
-                                 instead of recency
-    kb mine [--since 7d] [--min-cluster 3]
-                                 cluster successful task traces by intent
-                                 embedding — HDBSCAN when the embeddings
+                                 (live vs archived), the hit_count distribution
+                                 bucketed as 0 / 1–4 / 5–19 / 20+ so the
+                                 long-tail of never-retrieved entries is
+                                 visible, average confidence across live
+                                 entries (and the mean of the top decile for
+                                 comparison), and the top-10 most-retrieved
+                                 entries with hit counts, confidence and
+                                 last-used timestamps
