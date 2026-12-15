@@ -74,3 +74,71 @@ returns immediately, while a single consumer thread performs the embedding,
 the similarity comparison, and the append.  Because the main path only performs
 the queue push, the hook never adds latency to task execution, and a full or
 failing queue drops the reflection rather than stalling the task.
+
+Success pattern collector
+-------------------------
+Alongside the failure-oriented capture, an automatic *success pattern*
+collector runs after **every** task completion, successful or not, so that the
+corpus of recurring shapes is not biased towards the failures that happen to
+be logged.  For each completion it records the task type, the tool/agent
+sequence actually taken, the prompt template used, the wall-clock latency, the
+token cost, and the retry count observed during the run.  Records are grouped
+by task signature — the hash of ``task_type`` concatenated with the normalised
+prompt — and appended to ``knowledge/patterns.jsonl``::
+
+    {
+        "signature":     "<sha256 of task_type + normalised prompt>",
+        "task_type":     "<executor category>",
+        "tool_sequence": ["<tool or agent>", ...],
+        "prompt_template": "<template identifier>",
+        "latency_ms":    <int>,
+        "token_cost":    <int>,
+        "retry_count":   <int>,
+        "successes":     <int>,
+        "last_seen":     "<ISO-8601>"
+    }
+
+The grouping key is deliberately coarse: two completions of the same task type
+with the same normalised prompt share a signature even when their concrete
+arguments differ, so the pattern file accumulates one line per recurring task
+shape rather than one per execution.
+
+Threshold rule and recipe promotion
+-----------------------------------
+A signature is eligible for promotion when it has succeeded at least three
+times **with an identical tool sequence**.  The tool-sequence equality is part
+of the rule, not an afterthought: a signature that keeps succeeding while
+drifting between tool orders has not converged on a procedure, and promoting
+it would freeze whichever order happened to win the last time.  Once the
+threshold is met the collector emits a reusable *recipe* into
+``knowledge/recipes.yaml``, carrying the winning tool sequence, the prompt
+template, the median latency and token cost, and a confidence score derived
+from the success count and the retry history::
+
+    recipes:
+      - id: fetch-and-summarise-url
+        signature: 9f2c…
+        task_type: summarise
+        prompt_template: url_summary_v3
+        tool_sequence: [http.fetch, text.chunk, llm.summarise]
+        median_latency_ms: 4210
+        median_token_cost: 1830
+        successes: 7
+        retries: 0
+        confidence: 0.86
+
+Recipes are additive and idempotent: re-running promotion for an already
+promoted signature refreshes the statistics and the confidence score rather
+than duplicating the entry, and a recipe whose confidence falls below the
+promotion floor is demoted back to a plain pattern.
+
+Promotion is driven from the CLI so it can be run on a schedule or on demand::
+
+    kb promote --since 7d
+
+``--since`` restricts promotion to signatures whose successes fall inside the
+trailing window (``7d``, ``24h``, ``30d`` or an explicit ISO date), so a burst
+of activity in one week does not promote a shape that has since stopped
+recurring.  Without ``--since`` the command considers the whole pattern file.
+The command prints the recipes it promoted or refreshed and exits non-zero if
+the pattern file is missing or unreadable.

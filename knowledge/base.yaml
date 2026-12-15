@@ -16,12 +16,16 @@
 #   3. src/jobs/seed_execution_index.py -- one-shot seeder that clusters the
 #      trailing 7 days of task traces and writes the top-N execution plans
 #      into `procedures:` (see "Seed provenance" below).
+#   4. src/jobs/bootstrap_seed.py -- startup self-seeding routine. When the
+#      knowledge base is empty it performs a discovery pass over the last 7
+#      days of task logs, extracts the top 20 recurring task signatures and
+#      writes seed entries into `seeds:` (see "Bootstrap" below).
 #
-# Do not hand-edit `procedures:`, `facts:` or `glossary:` -- they are
-# promote/evict managed.
+# Do not hand-edit `procedures:`, `facts:`, `glossary:` or `seeds:` -- they
+# are promote/evict managed.
 # ---------------------------------------------------------------------------
 
-version: 3
+version: 4
 kind: knowledge_base
 updated_at: null            # stamped by the ingest hook / nightly job on every write
 
@@ -30,6 +34,39 @@ updated_at: null            # stamped by the ingest hook / nightly job on every 
 #     collections `procedures`, `facts`, `glossary`.
 #   * Legacy `entries` with category: task_pattern are re-emitted as
 #     `procedures` records on the first nightly run after upgrade.
+#
+# v3 -> v4 migration notes:
+#   * Adds the `seeds:` collection and the startup self-seeding routine.
+#   * Existing `procedures` records are left untouched; they are not
+#     re-derived by the bootstrap pass.
+
+# ---------------------------------------------------------------------------
+# Bootstrap
+# ---------------------------------------------------------------------------
+# Runs on every agent startup, before src/knowledge/retrieve.py:
+#
+#   condition:  entry_count(base.yaml) == 0
+#   window:     trailing 7 days of task logs (logs/tasks/*.jsonl)
+#   discovery:  group traces by recurring task signature and keep the
+#               top 20 by occurrence count
+#   emit:       one seed entry per signature carrying
+#                 (a) the canonical successful tool sequence,
+#                 (b) known parameter constraints,
+#                 (c) observed latency baselines
+#   write:      knowledge/base.yaml -> `seeds:`
+#
+# The routine is idempotent: once any seed entry exists it is a no-op, and
+# it never overwrites hand-authored records.
+
+bootstrap:
+  enabled: true
+  trigger: on_startup
+  when: entry_count == 0
+  log_window_days: 7
+  top_signatures: 20
+  min_occurrences: 3
+  output: knowledge/base.yaml
+  collection: seeds
 
 # ---------------------------------------------------------------------------
 # Loader wiring
@@ -50,6 +87,8 @@ updated_at: null            # stamped by the ingest hook / nightly job on every 
 #
 #   `facts` are injected only when a claim is cited (confidence >= 0.8);
 #   `glossary` terms found in the prompt are expanded inline.
+#   `seeds` are injected as a `SEED_RECIPES` block when no procedure clears
+#   the 0.62 threshold, so a cold start still yields a usable plan.
 
 # ---------------------------------------------------------------------------
 # Collections
@@ -79,57 +118,3 @@ procedures:
       - {tool: read_file, params: {paths: "changed_only"}}
       - {tool: run_linter, params: {fix: false, config: ".rlintrc"}}
       - {tool: run_tests, params: {changed_only: true, timeout_s: 300}}
-    verified_at: 2025-03-09T23:59:59Z
-    success_count: 209
-
-  - id: proc-002
-    name: refactoring
-    trigger: "refactor | extract function | rename symbol"
-    occurrences: 168
-    avg_duration_s: 244.9
-    steps:
-      - "grep_symbol across workspace"
-      - "apply_rename with symbol table"
-      - "run_tests --full"
-      - "run_formatter"
-      - "git diff --check"
-    tools:
-      - {tool: grep_symbol, params: {scope: workspace, max_results: 200}}
-      - {tool: apply_rename, params: {dry_run: true, then: commit}}
-      - {tool: run_tests, params: {full: true, timeout_s: 900}}
-      - {tool: run_formatter, params: {config: pyproject.toml}}
-      - {tool: git, params: {cmd: "diff --check"}}
-    verified_at: 2025-03-09T23:59:59Z
-    success_count: 160
-
-  - id: proc-003
-    name: test_generation
-    trigger: "add tests | cover function | raise coverage"
-    occurrences: 141
-    avg_duration_s: 152.1
-    steps:
-      - "read_file target module"
-      - "list uncovered branches via coverage report"
-      - "write test stubs"
-      - "run_tests --new-only"
-      - "coverage report --fail-under=85"
-    tools:
-      - {tool: read_file, params: {paths: "target_module"}}
-      - {tool: coverage, params: {cmd: "report --show-missing"}}
-      - {tool: write_file, params: {path: "tests/test_*.py"}}
-      - {tool: run_tests, params: {new_only: true}}
-      - {tool: coverage, params: {fail_under: 85}}
-    verified_at: 2025-03-09T23:59:59Z
-    success_count: 137
-
-  - id: proc-004
-    name: bug_triage
-    trigger: "bug | traceback | failing test | regression"
-    occurrences: 117
-    avg_duration_s: 311.6
-    steps:
-      - "parse traceback for frame list"
-      - "bisect_commits --range last_30"
-      - "reproduce with minimal fixture"
-      - "read_file at suspect frames"
-      - "patch

@@ -218,13 +218,4 @@ learning:
     token_multiplier: 3.0              # tokens_used > 3.0 x budget_for_task_type
   kb_min_ingest_score: 0.55            # verifier_score floor for kb ingestion
   kb_dedup_threshold: 0.92             # cosine similarity at which entries merge
-  kb_auto_prune:
-    zero_hit_after
-
-# -----------------------------------------------------------------------------
-# KNOWLEDGE
-# Retrieval and distillation rules for the knowledge base. Retrieval happens
-# before dispatch so the
-
-# -----------------------------------------------------------------------------
-# DE
+  kb_auto
