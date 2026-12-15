@@ -110,33 +110,4 @@ Subcommand group added for the operator surface:
 
     python -m src.cli kb add --text "..." [--tags a,b] [--source <task
         Write one entry from a free-text body. `--text` is the rule body,
-        `--tags` takes a comma-separated tag list, and `--source <task_id>`
-        records where the entry came from; `--source human` marks it as an
-        operator-authored lesson rather than something distilled from a
-        trace. The entry is written
-
-Playbook surface added for the agent runtime:
-
-    python -m src.cli kb search <query> [--top-k N] [--json]
-        Hybrid BM25 + embedding retrieval over the playbook store.
-
-Operator knowledge-base group (SQLite/JSON backed):
-
-    python -m src.cli kb add <text> --tags t1,t2 --source <task_id>
-        Append one knowledge entry. `<text>` is the free-text body,
-        `--tags t1,t2` takes a comma-separated tag list, and
-        `--source <task_id>` records the task the entry was distilled
-        from (`--source human` for an operator-authored lesson
-
-`kb` subcommand group with four verbs (batch load, retrieval, promotion,
-census), wired to grow the store on its own:
-
-    python -m src.cli kb ingest <file> [--from-log N]
-        Batch-load results into `kb/base
-
-`kb` CLI subcommand group with four verbs (search, add, stats, export),
-wired into the agent's system prompt as a precedent block:
-
-    python -m src.cli kb search <query> [--k N]
-        Return the top matches for `<query>` from the curated store, each
-        line carrying its similarity score, so
+        `

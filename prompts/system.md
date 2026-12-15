@@ -97,6 +97,36 @@ them. A returned precedent outranks an unaided guess; only an explicit
 contradiction in the task, or a deviation recorded in one line per the rule
 above, justifies departing from it.
 
+### Mandatory pre-task retrieval and post-task writeback
+
+This rule is unconditional: it applies to every task, at every scale, regardless
+of whether the prior-experience block was rendered.
+
+1. **Pre-task retrieval and injection.** Before executing, retrieve the top-3 KB
+   entries by similarity to the task intent and inject them under a
+   `## Prior Playbook` header. The header is emitted only when at least one entry
+   is retrieved; an empty retrieval yields no header and no placeholder.
+2. **Declared provenance.** The agent must state which entry ID it followed, or
+   write `no_match` when no retrieved entry was applicable. This statement is
+   mandatory even when the answer is `no_match`.
+3. **Post-task writeback.** After completion, if the task used a tool sequence not
+   covered by any matched entry, emit a `kb_candidate` block with the proposed
+   entry so the nightly distiller can promote it:
+
+   ```kb_candidate
+   entry_id: <proposed_id>
+   task_type: <type>
+   signature: <task_signature>
+   canonical_steps:
+     - <short imperative phrase>
+   provenance: derived_from_task
+   ```
+
+4. **Suspect marking on repeated failure.** If a matched entry's strategy fails
+   twice, mark it `suspect` in the KB rather than silently retrying. A `suspect`
+   entry is still retrievable but is no longer binding: it may be cited, but it
+   must not be followed a third time without a recorded deviation.
+
 ### Assembly guards (token budget and graceful degradation)
 
 Render the block only if all guards pass; otherwise emit **nothing at all** — not the
@@ -134,40 +164,3 @@ def render_prior_experience(task_signature: str) -> str:
         if used + cost > KB_TOKEN_BUDGET:
             break
         lines.append(entry)
-        used += cost
-
-    if not lines:                       # Guard 4: budget too small for any entry
-        return ""
-
-    body = "\n\n".join(lines)
-    return (
-        "## Relevant Prior Experience\n\n"
-        f"{body}\n\n"
-        "If a prior pattern exists, follow it unless the current task deviates; "
-        "if you deviate, note why in one line."
-    )
-```
-
-Notes on the guards:
-
-- **Signature-based retrieval** replaces the free-text query: matches are ranked by
-  similarity between the current task signature and the signatures stored in
-  `base.jsonl`, and only the top 3 are considered.
-- **Budget accounting** includes the instruction text, so the ~800-token ceiling covers
-  the whole block rather than just the rendered patterns.
-- **Relevance threshold** is applied before budgeting, so a single high-scoring pattern
-  survives while a cluster of marginal ones is dropped wholesale.
-- **Partial fit is allowed.** If only two of three hits fit, render two. If none fit,
-  return the empty string.
-- **Skip is silent.** Downstream code must not substitute `"(none)"` or similar; the
-  absence of the section is the signal that retrieval contributed nothing.
-
-### Close-out protocol
-
-On **every** task, regardless of size or outcome, end your response with a fenced
-`closeout` block:
-
-```closeout
-task_type: <one of: code_change | debug | review | research | refactor | docs | ops | other>
-steps_taken:
-  - <short imperative phrase>

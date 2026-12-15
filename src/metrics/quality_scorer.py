@@ -1,98 +1,102 @@
-# Quality Scoring: `SampledQualityJudge`, `quality_log.jsonl`, and the daily `quality` field
+# Quality Scoring: per-task `quality_log.jsonl`, the composite score, and `metrics/report.py`
 
 ## 1. Purpose
 
-Success rate is binary and currently reads 100.0%, which is uninformative. A task that reports
-`success` may still have returned an artifact that is complete-looking but missing the one field the
-caller asked for, or one that cites a fact that is not in the source. The binary `success`/`failure`
-flag is **kept unchanged** — it remains the gate in the runner's exit path — and quality is now a
-**post-hoc, sampled** measurement layered on top of it.
+Binary success is insufficient signal at 100%. A task that reports `success` may still have returned
+an artifact that is complete-looking but missing the one field the caller asked for, or one that
+cites a fact that is not in the source. The binary `success`/`failure` flag is **kept unchanged** —
+it remains the gate in the runner's exit path — and quality is now a **per-task** measurement
+layered on top of it: every task, successful or not, writes exactly one JSON line.
 
-Quality is computed by an LLM judge on a **5% random sample of successful tasks only**. Failed tasks
-are not judged: they are already accounted for by `success_rate`, and judging them would double-count
-the failure signal. Each judged task is scored on three independent axes:
+Each line carries the raw observables (latency, retries, token counts, cost, a schema/parse check,
+and a verdict) plus a composite score in `[0, 1]` built from four weighted terms. The log is the
+single source of truth for `metrics/report.py` and for the dashboard's degradation watch widget.
 
-- **`completeness`** — is every field the caller asked for present and populated (0–1)
-- **`correctness`** — are the cited facts correct against the source material (0–1)
-- **`format_compliance`** — does the artifact match the requested shape/schema (0–1)
+> This section supersedes the earlier sampled design (`SampledQualityJudge`, `SAMPLE_RATE = 0.05`,
+> `should_judge`, `JUDGE_PROMPT`, `_clamp`, `judge_artifact`, the three-axis
+> `completeness`/`correctness`/`format_compliance` response, the 7-day rolling mean alert at 0.80)
+> and the earlier four-signal composite (`tool_efficiency` / `latency_score` / `token_score` /
+> `rubric_score`), the `QualityScorer` class and its `QualityScore` dataclass, the `WEIGHTS` table,
+> `REDUNDANT_CALL_PENALTY` / `RETRY_PENALTY` / `LATENCY_SATURATION` constants, the `_ratio_score` /
+> `_tool_efficiency` / `_token_score` helpers, and the `metrics/quality.jsonl` log. None of those are
+> implemented; the schema below replaces them. Quality is no longer sampled and no longer an LLM call.
 
-The per-task `quality` value is the unweighted mean of those three axes. Judged results are appended
-to `metrics/quality_log.jsonl`. The daily summary gains a `quality` field alongside `success_rate`,
-and an alert fires when the **7-day rolling mean** of `quality` drops below **0.80**.
+## 2. The log
 
-> This section supersedes the earlier four-signal weighted composite (`tool_efficiency` /
-> `latency_score` / `token_score` / `rubric_score`), the `QualityScorer` class and its
-> `QualityScore` dataclass, the `WEIGHTS` table, `REDUNDANT_CALL_PENALTY` / `RETRY_PENALTY` /
-> `LATENCY_SATURATION` constants, the `_ratio_score` / `_tool_efficiency` / `_token_score` helpers,
-> and the `metrics/quality.jsonl` log. Those are not implemented; the schema below replaces them.
-> Quality is no longer computed inline on every run and is no longer a weighted blend.
-
-## 2. Sampling
-
-Sampling happens at the point where a run is recorded, not inside the judge. Only runs whose
-`success` verdict is true are eligible.
+One JSON line per task, appended to `metrics/quality_log.jsonl`. The line is written in the runner's
+record path, after the artifact exists and after the schema/parse check has run.
 
 ```python
 from __future__ import annotations
 
-import random
+import json
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any, Mapping
 
-# Fraction of successful tasks that get judged. Deterministic per task_id so that
-# a replay of the same run lands in (or out of) the sample identically.
-SAMPLE_RATE = 0.05
+QUALITY_LOG = Path("metrics/quality_log.jsonl")
+
+W_OUTPUT_VALID = 0.4
+W_LATENCY_PCT = 0.3
+W_RETRY = 0.2
+W_COST_PCT = 0.1
 
 
-def should_judge(result: Mapping[str, Any], rng: random.Random | None = None) -> bool:
-    """True if this successful run is in the quality sample. Failed runs are never judged."""
-    if not result.get("success"):
-        return False
-    r = rng if rng is not None else random
-    return r.random() < SAMPLE_RATE
+@dataclass(frozen=True)
+class QualityRecord:
+    ts: str                      # ISO-8601 UTC, second precision
+    task_id: str
+    task_class: str
+    success: bool
+    latency_ms: float
+    retries: int
+    tokens_in: int
+    tokens_out: int
+    est_cost_usd: float
+    output_valid: bool           # schema/parse check on the artifact
+    human_or_auto_verdict: str   # "human" | "auto"
 ```
 
-The sample is drawn per run, not per day, so the daily `quality` mean is over whatever subset of that
-day's successes happened to be drawn. On a day with very few successes the sample may be empty; in
-that case the day's `quality` is `null` and the rolling mean skips it rather than treating it as 0.
+`output_valid` is the only non-latency term that is not derived from counters: it is set by the
+existing schema/parse check and is `False` when the artifact cannot be parsed as the requested shape.
+`human_or_auto_verdict` records who decided — a human reviewer's verdict when one exists, otherwise
+`"auto"`.
 
-## 3. The judge
-
-The judge is a single LLM call per sampled task. It returns three axes in one structured response;
-it never returns a single blended number, so a regression on one axis is visible on its own.
+## 3. Composite score
 
 ```python
-JUDGE_PROMPT = """You are grading one finished task artifact. Score three axes independently.
-
-completeness: 1.0 if every field the caller asked for is present and populated.
-              0.5 if the artifact is present but omits or leaves blank one requested field.
-              0.0 if the artifact is empty, cut off mid-record, or answers a different question.
-
-correctness:  1.0 if every cited fact matches the source material.
-              0.5 if at least one cited fact is wrong or unsupported.
-              0.0 if the artifact cites no checkable facts, or most are wrong.
-
-format_compliance: 1.0 if the artifact matches the requested shape/schema exactly.
-                   0.5 if it is structurally usable but deviates in field naming, ordering, or units.
-                   0.0 if it cannot be parsed as the requested shape.
-
-Return JSON: {"completeness": float, "correctness": float, "format_compliance": float}
-All values in [0, 1]. Do not return a total."""
+def _pct(values: list[float], x: float, lower_is_better: bool = True) -> float:
+    """Fraction of `values` that rank worse than `x`. Empty baseline -> neutral 0.5."""
+    if not values:
+        return 0.5
+    if lower_is_better:
+        return sum(1 for v in values if v > x) / len(values)
+    return sum(1 for v in values if v < x) / len(values)
 
 
-def _clamp(x: Any) -> float:
-    try:
-        return min(1.0, max(0.0, float(x)))
-    except (TypeError, ValueError):
-        return 0.0
+def _retry_rate(retries: int) -> float:
+    """Per-task retry rate in [0, 1]; 0 retries -> 0.0, one retry -> 0.5, and so on."""
+    return retries / (retries + 1.0) if retries >= 0 else 1.0
 
 
-def judge_artifact(judge: Any, result: Mapping[str, Any]) -> dict[str, float]:
-    """One LLM call. Never raises; a judge failure yields all-zero axes, not a skipped row."""
-    try:
-        raw = judge(JUDGE_PROMPT, result.get("artifact"))
-    except Exception:
-        return {"completeness": 0.0, "correctness": 0.0, "format_compliance": 0.0}
-    return {
-        "completeness": _clamp(raw.get("completeness")),
-        "correctness": _clamp(raw.get("correctness")),
-        "format_compliance
+def composite_score(
+    output_valid: bool,
+    latency_ms: float,
+    retries: int,
+    est_cost_usd: float,
+    latency_baseline: list[float],
+    cost_baseline: list[float],
+) -> float:
+    score = (
+        W_OUTPUT_VALID * (1.0 if output_valid else 0.0)
+        + W_LATENCY_PCT * _pct(latency_baseline, latency_ms)
+        + W_RETRY * (1.0 - _retry_rate(retries))
+        + W_COST_PCT * _pct(cost_baseline, est_cost_usd)
+    )
+    return min(1.0, max(0.0, score))
+```
+
+`latency_percentile` and `cost_percentile` are computed against the trailing window's own
+distribution, so a fast task on a fast day still ranks well. `latency_percentile` is the fraction of
+window tasks that were **slower**; `cost_percentile` is the fraction that were **more expensive

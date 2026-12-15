@@ -1,10 +1,12 @@
-```python
 """Automatic trace-to-knowledge distillation pipeline.
 
 Every completed task emits a structured trace record to
 ``.traces/YYYY-MM-DD/<task_id>.json``::
 
     {
+      "schema_version": 1,
+      "task_id": "<uuid>",
+      "ts": "2024-05-11T02:00:00Z",
       "task_signature": "<normalized prompt hash>:<tool sequence>",
       "tools_used": ["read_file", "edit_file"],
       "latency_ms": 1834,
@@ -13,22 +15,27 @@ Every completed task emits a structured trace record to
       "self_score": 0.82
     }
 
-A nightly job clusters those traces by ``task_signature`` and promotes any
-signature seen ``>= --min-occurrences`` times *with a consistent tool
-sequence* into a candidate KB entry::
+The distiller scans the successful traces (``self_score >= --min-score``),
+clusters them by tool-call sequence similarity -- Jaccard overlap on tool
+names combined with cosine similarity on a hashed intent embedding -- keeps
+every cluster with ``>= --min-occurrences`` successes, and promotes each
+surviving cluster to one KB entry::
 
     {
       "id": "kb-<signature prefix>",
-      "signature": "...",
-      "canonical_tool_sequence": ["read_file", "edit_file"],
-      "avg_latency": 1712.4,
-      "avg_tokens": 4980.2,
-      "last_seen": "2024-05-11T02:00:00Z",
-      "hit_count": 7
+      "title": "<human readable cluster title>",
+      "task_class": "<intent class>",
+      "trigger_signature": "<normalized intent + tool sequence>",
+      "winning_strategy": "<highest scoring strategy summary>",
+      "params": {"min_latency_ms": ..., "max_token_cost": ...},
+      "verified_at": "2024-05-11T02:00:00Z",
+      "source_trace_ids": ["...", "..."],
+      "reuse_count": 7
     }
 
-Candidates are appended to ``knowledge/inbox.jsonl`` for review; accepted
-entries are moved to ``knowledge/entries.jsonl``.
+Entries are written one per cluster to ``knowledge/entries/<slug>.md`` with
+the schema above as YAML front matter. At most ``--max-entries`` (default 50)
+entries are written per run, highest ``reuse_count`` first.
 
 Nightly invocation::
 
@@ -36,7 +43,7 @@ Nightly invocation::
 
 CLI invocation::
 
-    kb distill --since 7d --min-occurrences 3 --dry-run
+    kb distill --since 7d --min-occurrences 3 --max-entries 50 --dry-run
 """
 
 from __future__ import annotations
@@ -45,6 +52,7 @@ import argparse
 import datetime as _dt
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -59,12 +67,21 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tupl
 
 TRACES_DIR = Path(os.environ.get("TRACES_DIR", ".traces"))
 KNOWLEDGE_DIR = Path(os.environ.get("KNOWLEDGE_DIR", "knowledge"))
+ENTRIES_DIR = KNOWLEDGE_DIR / "entries"
 INBOX_PATH = KNOWLEDGE_DIR / "inbox.jsonl"
 ENTRIES_PATH = KNOWLEDGE_DIR / "entries.jsonl"
 
 SCHEMA_VERSION = 1
 _SINCE_RE = re.compile(r"^(\d+)\s*([smhdw])$", re.IGNORECASE)
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+# Clustering thresholds and defaults.
+EMBED_DIM = 256
+JACCARD_THRESHOLD = 0.6
+COSINE_THRESHOLD = 0.75
+MIN_OCCURRENCES = 3
+MAX_ENTRIES = 50
+MIN_SCORE = 0.0
 
 
 # --------------------------------------------------------------------------- #
@@ -112,6 +129,11 @@ def task_signature(prompt: str, tools: Sequence[str]) -> str:
     return f"{prompt_hash}:{tool_seq}"
 
 
+def slugify(text: str, max_len: int = 64) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", text.strip().lower()).strip("-")
+    return (slug[:max_len].rstrip("-")) or "untitled"
+
+
 def parse_since(value: str) -> _dt.timedelta:
     """Parse ``7d``, ``36h``, ``30m``, ``90s``, ``2w`` into a timedelta."""
     match = _SINCE_RE.match(value.strip())
@@ -136,63 +158,4 @@ def _read_jsonl(path: Path) -> Iterator[Dict[str, Any]]:
                 print(f"[warn] {path}:{lineno}: skipping malformed line ({exc})", file=sys.stderr)
 
 
-def _append_jsonl(path: Path, records: Iterable[Dict[str, Any]]) -> int:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    count = 0
-    with path.open("a", encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n")
-            count += 1
-    return count
-
-
-# --------------------------------------------------------------------------- #
-# Trace writing
-# --------------------------------------------------------------------------- #
-
-@dataclass
-class TraceRecord:
-    task_id: str
-    task_signature: str
-    tools_used: List[str]
-    latency_ms: int
-    token_cost: int
-    output_hash: str
-    self_score: float
-    prompt: str = ""
-    ts: _dt.datetime = field(default_factory=_utcnow)
-
-    def to_json(self) -> Dict[str, Any]:
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "task_id": self.task_id,
-            "ts": _iso(self.ts),
-            "task_signature": self.task_signature,
-            "tools_used": self.tools_used,
-            "latency_ms": self.latency_ms,
-            "token_cost": self.token_cost,
-            "output_hash": self.output_hash,
-            "self_score": self.self_score,
-        }
-
-
-def write_trace(record: TraceRecord, root: Path = TRACES_DIR) -> Path:
-    """Write a structured trace record to ``.traces/YYYY-MM-DD/<task_id>.json``."""
-    day_dir = root / record.ts.strftime("%Y-%m-%d")
-    day_dir.mkdir(parents=True, exist_ok=True)
-    path = day_dir / f"{record.task_id}.json"
-    tmp = path.with_suffix(".json.tmp")
-    with tmp.open("w", encoding="utf-8") as handle:
-        json.dump(record.to_json(), handle, indent=2, sort_keys=True)
-        handle.write("\n")
-    tmp.replace(path)
-    return path
-
-
-def record_trace(
-    *,
-    task_id: str,
-    prompt: str,
-    tools_used: Sequence[str],
-    latency_ms: int,
-    token_cost: int,
+def

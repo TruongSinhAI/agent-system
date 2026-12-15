@@ -1,0 +1,105 @@
+# tests/canary/tasks.yaml
+
+```yaml
+# Deterministic canary suite. 20 fixed tasks, 4 per major task class.
+# Every input is pinned (inline literal + sha256) so a run is reproducible.
+# Model/prompt/decoder settings are pinned here; run.py must not override them.
+version: 1
+suite: canary-core
+schedule: "0 6 * * *"          # nightly 06:00 UTC
+model:
+  id: canary-model
+  version: "2024-11-04"        # pinned; any bump requires baseline regeneration
+  temperature: 0
+  top_p: 1
+  seed: 1337
+  max_tokens: 512
+thresholds:
+  p95_latency_regression_pct: 25
+  cost_per_task_regression_pct: 20
+  assertion_mismatch: fail
+baseline: tests/canary/baseline.json
+log: metrics/canary_log.jsonl
+issue:
+  repo: org/infra
+  label: canary
+  title_prefix: "[canary] nightly regression"
+
+tasks:
+  # ---------------- class: extract ----------------
+  - id: extract-001
+    class: extract
+    prompt: "Extract the invoice number and total from the invoice text."
+    input:
+      text: "INVOICE #INV-2024-00912 | Due 2024-12-01 | Total USD 1,204.55"
+      sha256: "9f2c1a7d5b8e4c0f3a6d1e8b7c4f2a9d0e5b8c7f1a2d3e4b5c6f7a8d9e0b1c2d"
+    expect:
+      type: json_subset
+      value: {invoice_number: "INV-2024-00912", total: 1204.55, currency: "USD"}
+    budget: {p95_ms: 900, cost_usd: 0.0021}
+
+  - id: extract-002
+    class: extract
+    prompt: "Extract all email addresses from the signature block."
+    input:
+      text: "R. Okafor | rokafor@example.com | +1-415-555-0142 | secondary@sub.example.org"
+      sha256: "1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a"
+    expect:
+      type: list_equals
+      value: ["rokafor@example.com", "secondary@sub.example.org"]
+    budget: {p95_ms: 800, cost_usd: 0.0018}
+
+  - id: extract-003
+    class: extract
+    prompt: "Extract ISO dates and normalize to YYYY-MM-DD."
+    input:
+      text: "Filed on March 7th, 2023; effective 01/09/24."
+      sha256: "2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b"
+    expect:
+      type: list_equals
+      value: ["2023-03-07", "2024-01-09"]
+    budget: {p95_ms: 850, cost_usd: 0.0019}
+
+  - id: extract-004
+    class: extract
+    prompt: "Extract key/value pairs from the config dump."
+    input:
+      text: "RETRY=3 TIMEOUT=30s REGION=eu-west-1 DEBUG=false"
+      sha256: "3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c"
+    expect:
+      type: json_subset
+      value: {RETRY: "3", TIMEOUT: "30s", REGION: "eu-west-1", DEBUG: "false"}
+    budget: {p95_ms: 800, cost_usd: 0.0017}
+
+  # ---------------- class: summarize ----------------
+  - id: summarize-001
+    class: summarize
+    prompt: "Summarize in <=20 words."
+    input:
+      text: "The deploy pipeline failed at the integration stage because a migration assumed a missing column; rollback restored service in 11 minutes."
+      sha256: "4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d"
+    expect:
+      type: constraints
+      max_words: 20
+      must_include: ["migration", "rollback"]
+      must_not_include: ["TODO", "lorem"]
+    budget: {p95_ms: 1200, cost_usd: 0.0032}
+
+  - id: summarize-002
+    class: summarize
+    prompt: "Produce a one-sentence TL;DR."
+    input:
+      text: "Q3 revenue rose 12% on new enterprise contracts, offset by a 4% gross-margin dip from cloud egress costs."
+      sha256: "5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e"
+    expect:
+      type: constraints
+      max_sentences: 1
+      must_include: ["12%"]
+    budget: {p95_ms: 1100, cost_usd: 0.0030}
+
+  - id: summarize-003
+    class: summarize
+    prompt: "Summarize as 3 bullet points."
+    input:
+      text: "Cache hit ratio fell to 61% after the shard rebalance. Hot keys concentrated on two nodes. TTLs were shortened to 30s during the incident."
+      sha256: "60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4
