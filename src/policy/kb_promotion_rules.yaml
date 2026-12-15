@@ -1,0 +1,177 @@
+# Task Completion Hook — Knowledge Base Write-Back Rules
+
+## Purpose
+
+On task completion, the hook writes durable, retrieval-oriented knowledge back into the KB. Entries are written only when they encode reusable knowledge, and are kept bounded so the active set stays high-signal.
+
+## Entry Types
+
+| Type | Purpose | Written by |
+|------|---------|-----------|
+| `procedure` | How to accomplish a recurring task type | `on_complete` |
+| `recovery` | What failed and the fix that worked | `on_recovered` |
+| `archive` | Demoted, low-value entries retained for audit only | `on_stale` |
+
+## Task-Type Signature
+
+Every entry is keyed by a normalized task-type signature:
+
+```
+signature = normalize(task_type) + ":" + hash(sorted(primary_tool_calls) + primary_target)
+```
+
+The signature ignores variable content (paths, IDs, timestamps) so that runs of the same task class collide onto one entry.
+
+---
+
+## 1. `on_complete`
+
+Triggered when a task finishes with outcome `success`.
+
+**Condition:** `steps_used >= 3` **or** `duration_seconds >= 60`
+
+**Action:** Write a `procedure` entry keyed by task-type signature.
+
+```yaml
+event: on_complete
+when:
+  outcome: success
+  any_of:
+    - steps_used >= 3
+    - duration_seconds >= 60
+action:
+  write:
+    type: procedure
+    key: "{{ task_type_signature }}"
+    fields:
+      steps: "{{ ordered_step_summaries }}"
+      tools: "{{ tools_used }}"
+      duration_seconds: "{{ duration_seconds }}"
+      steps_used: "{{ steps_used }}"
+      last_successful: "{{ now }}"
+    on_key_exists: increment_support_count
+```
+
+If the signature already exists, **do not append a second entry** — see rule 3.
+
+---
+
+## 2. `on_recovered`
+
+Triggered when a task failed at least one step but the overall outcome is `success`.
+
+**Condition:** `retries > 0` **and** `final_outcome == success`
+
+**Action:** Write a `recovery` entry recording the failing step and the fix that worked.
+
+```yaml
+event: on_recovered
+when:
+  retries > 0
+  final_outcome: success
+action:
+  write:
+    type: recovery
+    key: "{{ task_type_signature }}"
+    fields:
+      failing_step: "{{ first_failed_step }}"
+      failure_reason: "{{ error_class + ': ' + error_message }}"
+      fix_that_worked: "{{ successful_retry_action }}"
+      attempts_before_success: "{{ retries }}"
+      last_successful: "{{ now }}"
+```
+
+A `recovery` entry is written **in addition to** any `procedure` entry for the same signature; the two are distinct records and are not merged.
+
+---
+
+## 3. `on_duplicate`
+
+Triggered when a write targets a task-type signature that already has an entry.
+
+**Condition:** the same task-type signature appears for the **3rd time** (i.e. `occurrences == 3`).
+
+**Action:** Increment `support_count` on the existing entry. **Do not append a duplicate.**
+
+```yaml
+event: on_duplicate
+when: occurrences == 3
+action:
+  update:
+    key: "{{ task_type_signature }}"
+    inc:
+      support_count: 1
+    set:
+      last_successful: "{{ now }}"
+    suppress_append: true
+```
+
+Rules:
+- Occurrences 1 and 2 append normally (the second occurrence may still differ materially from the first).
+- From occurrence 3 onward, all further repeats only bump `support_count` and refresh `last_successful`.
+- `support_count` never resets on update; it is only reset when an entry is archived and later re-promoted.
+
+---
+
+## 4. `on_stale`
+
+Triggered by the periodic maintenance sweep.
+
+**Condition:** `retrievals == 0` for the trailing **90 days**.
+
+**Action:** Set `status: archive`. **Never delete.**
+
+```yaml
+event: on_stale
+when:
+  retrievals == 0
+  last_retrieved is null or (now - last_retrieved) > 90d
+action:
+  update:
+    key: "{{ entry.key }}"
+    set:
+      status: archive
+      archived_at: "{{ now }}"
+    suppress_delete: true
+```
+
+Rules:
+- Archived entries are excluded from retrieval and from the active-entry budget below.
+- Archived entries remain readable for audit and can be re-promoted to `active` if retrieved again; re-promotion sets `last_retrieved = now`.
+- Deletion of any KB entry is forbidden by this hook.
+
+---
+
+## Active-Entry Budget & Eviction
+
+**Maximum: 200 active entries.**
+
+```yaml
+budget:
+  max_active_entries: 200
+  eviction_policy: lru_by_retrieval_recency
+  evict:
+    select:
+      scope: status == active
+      order_by: last_retrieved asc   # nulls first
+      limit: (active_count - 200)
+    action: set status = archive
+    never: delete
+```
+
+Rules:
+- Recency is measured by `last_retrieved`; entries never retrieved sort oldest (nulls first).
+- A write or `support_count` increment refreshes `last_retrieved` **only** if the entry was retrieved within the current session; otherwise it does not affect eviction order.
+- Eviction runs immediately after any write that pushes `active_count` above 200.
+- Eviction sets `status: archive` — evicted entries are demoted, not deleted.
+- If more than 200 entries are already archived, the budget is unaffected; archived count is unbounded.
+
+---
+
+## Summary of Invariants
+
+1. `procedure` entries are written on non-trivial successes (≥ 3 steps or ≥ 60s).
+2. `recovery` entries are written whenever retries occurred and the task ultimately succeeded, capturing the failing step and the working fix.
+3. Repeated task-type signatures collapse into one entry via `support_count` increments from the 3rd occurrence onward.
+4. Staleness demotes to `archive`; nothing is ever deleted.
+5. The active set is capped at 200 entries, evicted LRU-style by retrieval recency into `archive`.
