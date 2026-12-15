@@ -7,4 +7,10 @@ cache: {enable: true, key: prompt_hash+tools, ttl_hours: 24}
 
 slow_task_threshold_ms: 30000
 # Feeds slow_task event count and p95 latency metrics: logs a slow_task event rather than only recording success.
+
+retrieval: {enable: true, signature: task_shape_hash, source: knowledge_base, min_hit_count: 3}
+# Pre-execution rule: before running a task, compute its signature and query the knowledge base; if a matching task_pattern entry exists with hit_count >= 3, inject its stored prompt and tool sequence as a 'precedent' block into the context and log retrieval_hit=true.
+
+post_execution: {upsert: true, increment: hit_count, on: success}
+# Post-execution rule: upserts the task_pattern entry with an incremented hit_count on success.
 ```

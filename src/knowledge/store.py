@@ -1,46 +1,46 @@
-"""Automatic knowledge-capture pipeline.
+"""Persistent knowledge base.
 
 This module implements a self-updating knowledge base that learns from every
-completed task.  It is intentionally dependency-free (stdlib only): the index is
-a plain SQLite database and the journal is a set of append-only JSONL shards.
+completed task.  It is dependency-free (stdlib only): the backend is a single
+SQLite database at ``~/.system/kb.sqlite`` with an FTS5 full-text index over
+the ``key``/``value`` columns.
 
-Auto-capture writer
--------------------
-An auto-capture writer runs after **every** successful task.  It serializes one
-record per run::
+Backend
+-------
+``KnowledgeBase`` owns the database and exposes three operations:
 
-    {
-      "task_type":                    "refactor",
-      "normalized_input_signature":   "normalize config keys",
-      "tool_call_sequence":           ["read", "edit", "pytest"],
-      "token_cost":                   4821,
-      "wall_clock_ms":                1234,
-      "output_validation_result":     "pass"
-    }
+``KnowledgeBase.upsert(entry)``
+    Insert or update one entry, keyed by ``(kind, key)``.  A repeat write for
+    the same key refreshes ``value``, bumps ``hit_count`` and ``last_used_at``
+    and nudges ``score`` back toward 1.0.  Returns the row id.
 
-Records are appended to ``knowledge/entries/*.jsonl`` (one shard per UTC day,
-e.g. ``knowledge/entries/2024-04-06.jsonl``) and mirrored into the index at
-``knowledge/index.sqlite`` (table ``entries`` + ``idx_entries_signature``).
+``KnowledgeBase.query(text, k=5)``
+    Full-text search over the index, ranked by FTS5 relevance blended with the
+    stored ``score``.  Matching rows have their ``hit_count``/``last_used_at``
+    bumped.  Returns up to *k* dicts.
 
-Signature
----------
-``task_signature`` is a stable hash of the first three normalized tokens of
-``normalized_input_signature`` concatenated with ``task_type``.  It is the
-lookup key for both the JSONL shards and the SQLite index.
+``KnowledgeBase.decay(entry_id)``
+    Multiply ``score`` by ``DECAY_FACTOR`` (clamped at ``SCORE_FLOOR``) so that
+    entries that stop being retrieved fade out of the ranking.
 
-API
----
-``KnowledgeStore.append(entry)``
-    Serialize *entry* to the current day's JSONL shard and upsert it into the
-    SQLite index.  Returns the computed signature.
-``KnowledgeStore.lookup(task_signature, top_k=5)``
-    Return up to *top_k* most recently used entries for a signature.
+Entry schema
+------------
+``id``                  row id (autoincrement)
+``kind``                ``task_pattern`` | ``error_fix`` | ``prompt_variant`` | ``tool_usage``
+``key``                 normalized lookup key (e.g. the argument-stripped task template)
+``value``               payload (JSON text: prompt, tool sequence, duration, ...)
+``source_task_id``      id of the task that produced the entry
+``hit_count``           number of retrievals
+``last_used_at``        unix timestamp of the most recent retrieval
+``score``               retrieval-weighted relevance, decays over time
 
 Wiring
 ------
 ``post_commit_hook(task_result)`` is registered on the task executor's
-post-commit hook.  It converts a successful ``TaskResult`` into an entry and
-calls ``KnowledgeStore.append``.  Before this hook existed the ~1188 daily
+post-commit hook.  Every successful task writes exactly one ``task_pattern``
+entry keyed by the normalized task signature (the prompt template with
+arguments stripped) and stores the successful prompt, the tool call sequence
+and the wall-clock duration.  Before this hook existed the ~1188 daily
 successful runs were discarded; they now land in the knowledge base.
 """
 
@@ -49,32 +49,82 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-KNOWLEDGE_DIR = Path("knowledge")
-ENTRIES_DIR = KNOWLEDGE_DIR / "entries"
-INDEX_PATH = KNOWLEDGE_DIR / "index.sqlite"
+KB_DIR = Path(os.path.expanduser("~")) / ".system"
+KB_PATH = KB_DIR / "kb.sqlite"
 
-SIGNATURE_TOKENS = 3
 DEFAULT_TOP_K = 5
+DECAY_FACTOR = 0.85
+SCORE_FLOOR = 0.05
+SCORE_CEILING = 4.0
+HIT_BOOST = 0.15
+
+KINDS = ("task_pattern", "error_fix", "prompt_variant", "tool_usage")
 
 ENTRY_FIELDS = (
-    "task_type",
-    "normalized_input_signature",
-    "tool_call_sequence",
-    "token_cost",
-    "wall_clock_ms",
-    "output_validation_result",
+    "id",
+    "kind",
+    "key",
+    "value",
+    "source_task_id",
+    "hit_count",
+    "last_used_at",
+    "score",
 )
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kb_entries (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind            TEXT NOT NULL,
+    key             TEXT NOT NULL,
+    value           TEXT NOT NULL,
+    source_task_id  TEXT,
+    hit_count       INTEGER NOT NULL DEFAULT 0,
+    last_used_at    REAL NOT NULL,
+    score           REAL NOT NULL DEFAULT 1.0,
+    UNIQUE (kind, key)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_kind_score ON kb_entries (kind, score DESC);
+CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(
+    key,
+    value,
+    content='kb_entries',
+    content_rowid='id',
+    tokenize='porter unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS kb_entries_ai AFTER INSERT ON kb_entries BEGIN
+    INSERT INTO kb_fts (rowid, key, value) VALUES (new.id, new.key, new.value);
+END;
+CREATE TRIGGER IF NOT EXISTS kb_entries_au AFTER UPDATE OF key, value ON kb_entries BEGIN
+    INSERT INTO kb_fts (kb_fts, rowid, key, value)
+        VALUES ('delete', old.id, old.key, old.value);
+    INSERT INTO kb_fts (rowid, key, value) VALUES (new.id, new.key, new.value);
+END;
+CREATE TRIGGER IF NOT EXISTS kb_entries_ad AFTER DELETE ON kb_entries BEGIN
+    INSERT INTO kb_fts (kb_fts, rowid, key, value)
+        VALUES ('delete', old.id, old.key, old.value);
+END;
+"""
 
 
 # --------------------------------------------------------------------------- #
 # Normalization / signatures
 # --------------------------------------------------------------------------- #
+_ARG_RE = re.compile(r"\([^()]*\)")
+_QUOTED_RE = re.compile(r"(['\"])[^'\"]*\1")
+_URL_RE = re.compile(r"\b(?:https?://|file://)\S+")
+_PATH_RE = re.compile(r"(?:/|\.{1,2}/)[\w./-]+")
+_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+_HEX_RE = re.compile(r"\b[0-9a-fA-F]{7,}\b")
+_WS_RE = re.compile(r"\s+")
+
+
 def normalize(text: str) -> str:
     """Lowercase, strip punctuation, collapse whitespace."""
     out = []
@@ -83,110 +133,9 @@ def normalize(text: str) -> str:
     return " ".join("".join(out).split())
 
 
-def normalized_tokens(text: str, count: int = SIGNATURE_TOKENS) -> List[str]:
-    """First *count* normalized tokens of *text* (padded with "" if short)."""
-    tokens = normalize(text).split()[:count]
-    return tokens + [""] * (count - len(tokens))
+def task_signature(text: str) -> str:
+    """Normalized task template: arguments, paths, urls and literals stripped.
 
-
-def task_signature(task_type: str, normalized_input_signature: str) -> str:
-    """Hash of the first 3 normalized tokens + task_type."""
-    payload = "|".join(normalized_tokens(normalized_input_signature)) + "|" + task_type
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
-
-
-def _today_shard() -> Path:
-    return ENTRIES_DIR / f"{datetime.now(timezone.utc):%Y-%m-%d}.jsonl"
-
-
-# --------------------------------------------------------------------------- #
-# Store
-# --------------------------------------------------------------------------- #
-class KnowledgeStore:
-    """Append-only JSONL journal plus a SQLite lookup index."""
-
-    def __init__(
-        self,
-        entries_dir: Path = ENTRIES_DIR,
-        index_path: Path = INDEX_PATH,
-    ) -> None:
-        self.entries_dir = Path(entries_dir)
-        self.index_path = Path(index_path)
-        self.entries_dir.mkdir(parents=True, exist_ok=True)
-        self._conn: Optional[sqlite3.Connection] = None
-
-    # -- index ------------------------------------------------------------- #
-    def _connect(self) -> sqlite3.Connection:
-        if self._conn is None:
-            self._conn = sqlite3.connect(str(self.index_path))
-            self._conn.execute(
-                "CREATE TABLE IF NOT EXISTS entries ("
-                " signature TEXT NOT NULL,"
-                " task_type TEXT NOT NULL,"
-                " normalized_input_signature TEXT NOT NULL,"
-                " tool_call_sequence TEXT NOT NULL,"
-                " token_cost INTEGER NOT NULL,"
-                " wall_clock_ms INTEGER NOT NULL,"
-                " output_validation_result TEXT NOT NULL,"
-                " shard TEXT NOT NULL,"
-                " recorded_at REAL NOT NULL)"
-            )
-            self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_entries_signature "
-                "ON entries (signature, recorded_at DESC)"
-            )
-            self._conn.commit()
-        return self._conn
-
-    # -- write ------------------------------------------------------------- #
-    def append(self, entry: Dict[str, Any]) -> str:
-        """Persist *entry* to today's JSONL shard and the SQLite index."""
-        task_type = str(entry.get("task_type", "unknown"))
-        sig_text = str(entry.get("normalized_input_signature", ""))
-        signature = task_signature(task_type, sig_text)
-
-        record = {
-            "task_signature": signature,
-            "task_type": task_type,
-            "normalized_input_signature": sig_text,
-            "tool_call_sequence": list(entry.get("tool_call_sequence", [])),
-            "token_cost": int(entry.get("token_cost", 0)),
-            "wall_clock_ms": int(entry.get("wall_clock_ms", 0)),
-            "output_validation_result": str(
-                entry.get("output_validation_result", "unknown")
-            ),
-            "recorded_at": time.time(),
-        }
-
-        shard = _today_shard()
-        with shard.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, sort_keys=True) + "\n")
-
-        conn = self._connect()
-        conn.execute(
-            "INSERT INTO entries (signature, task_type, normalized_input_signature,"
-            " tool_call_sequence, token_cost, wall_clock_ms,"
-            " output_validation_result, shard, recorded_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
-            (
-                signature,
-                record["task_type"],
-                record["normalized_input_signature"],
-                json.dumps(record["tool_call_sequence"]),
-                record["token_cost"],
-                record["wall_clock_ms"],
-                record["output_validation_result"],
-                shard.name,
-                record["recorded_at"],
-            ),
-        )
-        conn.commit()
-        return signature
-
-    # -- read -------------------------------------------------------------- #
-    def lookup(self, task_signature: str, top_k: int = DEFAULT_TOP_K) -> List[Dict[str, Any]]:
-        """Return up to *top_k* most recent entries for *task_signature*."""
-        conn = self._connect()
-        rows = conn.execute(
-            "SELECT task_type, normalized_input_signature, tool_call_sequence,"
-            " token_cost
+    ``"refactor(auth/login.py, timeout=30) and rerun pytest -k 42"`` collapses
+    to ``"refactor and rerun pytest"`` so that structurally identical tasks
+    collide on
