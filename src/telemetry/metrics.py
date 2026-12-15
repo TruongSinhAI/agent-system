@@ -1,15 +1,17 @@
 Task telemetry: per-task metrics, emitted as JSON lines and rolled up daily.
 
-Replaces the old binary success/failure counter with structured collection.
+Replaces the old binary success/failure counter with a graded outcome record.
 Every completed task appends exactly one JSON line to
 ``data/metrics.jsonl`` (override with ``$TASK_METRICS_PATH``), is persisted to
 the per-day shard ``metrics/daily/<date>.jsonl``, where ``<date>`` is the UTC
-date of ``finished_at`` (override with ``$TASK_METRICS_DAILY_PATH``), and is
-folded into the long-lived columnar history ``metrics/history.parquet``
-(override with ``$TASK_METRICS_HISTORY``)::
+date of ``finished_at`` (override with ``$TASK_METRICS_DAILY_PATH``), is folded
+into the long-lived columnar history ``metrics/history.parquet`` (override with
+``$TASK_METRICS_HISTORY``), and — when it qualifies as a near-miss — is also
+appended to ``metrics/near_misses.jsonl`` (override with
+``$TASK_METRICS_NEAR_MISS_PATH``)::
 
     {
-      "schema_version": 5,
+      "schema_version": 6,
       "task_id": "task-0187",
       "task_type": "refactor",
       "started_at": "2024-05-17T09:12:43.228090Z",
@@ -18,8 +20,11 @@ folded into the long-lived columnar history ``metrics/history.parquet``
       "duration_ms": 1284,
       "prompt_tokens": 3120,
       "completion_tokens": 842,
+      "tokens_used": 3962,
       "tokens_in": 3120,
       "tokens_out": 842,
+      "steps_completed": 5,
+      "steps_expected": 6,
       "estimated_cost_usd": 0.0418,
       "cost_usd": 0.0418,
       "outcome": "unverified_success",
@@ -33,6 +38,8 @@ folded into the long-lived columnar history ``metrics/history.parquet``
       "tool_calls_count": 6,
       "cache_hit": false,
       "degraded": false,
+      "quality_score": 0.61,
+      "near_miss": true,
       "task_signature": "9f2c1a7b4e",
       "verification_method": "schema_check",
       "verification_signal": {
@@ -49,13 +56,15 @@ folded into the long-lived columnar history ``metrics/history.parquet``
 
 The record is deliberately wider than the old boolean.  Alongside the
 outcome label it now carries ``latency_ms``, ``prompt_tokens``,
-``completion_tokens``, ``tool_call_count``, ``retry_count``,
-``self_correction_count``, ``human_intervention_flag``, ``cache_hit`` and the
-``degraded`` flag, so that "did it work", "how long did it take", "what did it
-cost", "how much machinery did it burn" and "how much of it needed fixing or a
-person" are all answerable from one row.  ``prompt_tokens`` and
-``completion_tokens`` are the canonical names; ``tokens_in`` / ``tokens_out``
-are retained as aliases for existing readers, and ``tool_call_count`` aliases
+``completion_tokens``, ``tokens_used``, ``steps_completed`` /
+``steps_expected``, ``tool_call_count``, ``retry_count``,
+``self_correction_count``, ``human_intervention_flag``, ``cache_hit``, the
+``degraded`` flag and a graded ``quality_score``, so that "did it work", "how
+well did it work", "how long did it take", "what did it cost", "how much of the
+plan was actually executed" and "how much machinery did it burn" are all
+answerable from one row.  ``prompt_tokens`` and ``completion_tokens`` are the
+canonical names; ``tokens_in`` / ``tokens_out`` are retained as aliases for
+existing readers, ``tokens_used`` is their sum, and ``tool_call_count`` aliases
 ``tool_calls`` / ``tool_calls_count``.  ``cost_usd`` aliases
 ``estimated_cost_usd``.  ``degraded`` is true when the task completed but only
 via a fallback path — a retry, a partial verification, or a judge override —
@@ -66,58 +75,11 @@ commit); it is incremented by the same call sites that emit a retry event but
 only when the retry is absorbed inside the task.  ``human_intervention_flag``
 is a boolean set when the task pauses for, or is resumed by, a person — an
 approval prompt, a manual override of a verification verdict, or a hand-edit of
-the produced artifact.  All nine new fields are copied from values already
-computed during the task; none is re-derived at write time.
+the produced artifact.  ``steps_completed`` and ``steps_expected`` are taken
+from the plan the task was dispatched with, and are written even when the task
+aborts early.  All of the new fields are copied from values already computed
+during the task; none is re-derived at write time, with the single exception of
+``quality_score``, which is a pure function of fields already on the row.
 
 Timing is captured as two timestamps, ``started_at`` and ``finished_at``
-(both UTC, ISO-8601), with ``latency_ms`` derived as
-
-    latency_ms = (finished_at - started_at).total_seconds() * 1000
-
-``duration_ms`` is kept as an alias of ``latency_ms`` for readers that have
-not migrated.  The two timestamps are the source of truth: percentiles are
-computed over ``latency_ms``, never over a pre-rounded duration.
-
-Measured dimensions
--------------------
-
-The schema is no longer a success/failure counter.  It carries six
-independent dimensions, each aggregated per ``task_type``:
-
-1. **Latency.**  ``latency_ms`` per task, rolled up to p50, p95 and p99 per
-   ``task_type`` per window.  Percentiles use the nearest-rank method over
-   the sorted sample; a window with fewer than 20 tasks of a given type
-   reports p95/p99 as ``null`` rather than a misleading low-rank estimate.
-2. **Token cost.**  ``estimated_cost_usd`` per task, with
-   ``prompt_tokens`` / ``completion_tokens`` retained for cost reconciliation.
-   Rolled up as mean cost per task and mean cost per task type.
-3. **Tool calls.**  ``tool_call_count`` per task, rolled up as mean and p95
-   per task type.
-4. **Retries.**  ``retry_count`` per task, rolled up as mean retries per task
-   and the share of tasks with ``retry_count > 0``.
-5. **Self-corrections.**  ``self_correction_count`` per task, rolled up as mean
-   corrections per task and the share of tasks with
-   ``self_correction_count > 0``.
-6. **Human intervention.**  ``human_intervention_flag`` per task, rolled up as
-   the share of tasks that required a person.
-
-All six are read out of the same JSON line; no dimension requires a second
-pass over the record or a join to another store.
-
-Derived signals
----------------
-
-Three signals are computed from the recorded dimensions rather than observed
-directly.  p50 and p95 latency per ``task_type`` are the headline latency
-figures and are published by every rollup path.  Cost per task is
-``estimated_cost_usd`` normalised per completed task and per ``task_type``.
-``silent_failure_risk`` scores how likely a task that reported success is
-actually wrong, as a weighted sum of three boolean predicates over the row::
-
-    silent_failure_risk =
-        0.40 * (retry_count > 0)
-      + 0.35 * (tool_call_count > 5)
-      + 0.25 * (latency_ms > 3 * median_latency_ms[task_type])
-
-The median is taken over the same ``task_type`` and window as the rollup, so
-the third term is window-relative; the score is clamped to ``[0
+(both UTC, ISO-8601), with

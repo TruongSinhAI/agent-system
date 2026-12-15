@@ -6,6 +6,19 @@ kb_hits = kb.search(query=task_text, k=3, min_confidence=0.6)
 
 kb_entries = kb.search_by_task_type_precondition(task_type=task_type, precondition=precondition, k=5)
 
+### Retrieval-and-cite (run before planning)
+
+Before planning, run `kb search` against the task signature. If any entry has confidence >= 0.6, inject it as a `<known_procedure>` section listing the steps and the prior outcome metrics:
+
+<known_procedure>
+steps: {{p.winning_steps|render}}
+prior_outcome: {{p.success_count}} successes / {{p.total_count}} attempts (conf {{p.confidence}})
+</known_procedure>
+
+If a known_procedure is present, follow its step order unless the environment contradicts it; if you deviate, state which step and why, so the deviation can be fed back.
+
+If no known_procedure matches, say so explicitly in the final summary.
+
 If a playbook matches, follow its step order unless the task text explicitly contradicts it; otherwise proceed normally and let the harvester record your approach.
 
 If a knowledge entry matches, follow it unless it conflicts with the current task; otherwise proceed normally.

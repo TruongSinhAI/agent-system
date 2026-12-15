@@ -3,88 +3,56 @@
 
 Provides the ``kb`` subcommand group with the following verbs:
 
-  kb list [--type T] [--sort seen_count] [--limit 20] [--json]
-                                        tabular dump of the top entries with
-                                        seen count, average latency and
-                                        last-used timestamp.
-  kb show <id> [--json]                 full trace plus recorded tool calls for
-                                        a single entry (or ``cand-…`` candidate).
-  kb promote <id> --to playbooks/<name>.md [--json]
-                                        write a distilled playbook from a
-                                        high-count entry, running an LLM
-                                        summarization pass when one is
-                                        available.
-  kb prune [--older-than 90d] [--min-hits 1] [--dry-run] [--json]
+  kb add <kind> --trigger "..." --steps-json <file> [--tag T] [--json]
+                                        append a hand-written entry of the
+                                        given ``kind`` (``procedure``,
+                                        ``diagnostic``, ``heuristic``, …).
+                                        ``--steps-json`` points at a JSON file
+                                        holding the ordered step list (a list,
+                                        or an object with a ``steps`` key).
+  kb search "<query>" [--top-k 5] [--min-confidence 0.6] [--kind K] [--json]
+                                        token-overlap scoring over the entry
+                                        text blended with an exact trigger-hash
+                                        match; prints the matched steps so an
+                                        operator can eyeball quality before the
+                                        entry is trusted.
+  kb list [--kind procedure] [--sort hits|recent|alpha] [--limit 20] [--json]
+                                        tabular dump of live entries with kind,
+                                        hit count, confidence and age.
+  kb stats [--json]                     entry count, kind distribution, top-10
+                                        entries by hits, average hits per entry
+                                        and the count of stale entries unused
+                                        for more than 30 days.
+  kb prune [--older-than 90d] [--min-hits 0] [--dry-run] [--json]
                                         archive low-value entries to
                                         ``kb_archive/`` and drop them from the
                                         live index.
-  kb stats [--json]                     entry count, hit_count distribution,
-                                        stale entries (>30d unused) and growth
-                                        rate.
-  kb top [--limit 20] [--json]          most-reused patterns, highest hit count
-                                        first.
-  kb add --key <sig> --pattern <text> [--tag T] [--kind K] [--json]
-                                        append a hand-written pattern to the
-                                        live index.
-  kb add --file <json> [--json]         manual entry insertion from a JSON file
-                                        (single object or list of objects).
   kb export [--format json|md] [--out PATH]
                                         write the knowledge base as JSON or as
                                         a human-readable ``KNOWLEDGE.md``.
-  kb search <query> [--top-k 5] [--limit 5] [--tag T] [--kind K] [--task-type T]
-                    [--no-embed] [--json]
-                                        BM25 over entry text, optionally
-                                        blended with an embedding score
-                                        (reciprocal-rank fusion); returns the
-                                        top N with signature, hit_count,
-                                        reuse_count and last_used.  ``--top-k``
-                                        is the canonical alias for ``--limit``.
-                                        ``--task-type ""`` plus an empty query
-                                        yields the top-3 entries applicable to
-                                        the current task type.
-  kb consolidate [--min-hits 3] [--dry-run] [--json]
-                                        merge near-duplicate entries whose
-                                        ``task_signature`` similarity exceeds
-                                        the merge threshold and prune entries
-                                        with 0 hits older than 60 days.
-  kb distill [--since 7d] [--min-occurrences 5] [--json]
-                                        run the distiller on demand: cluster
-                                        recent entries by signature and emit
-                                        merge candidates for signatures seen at
-                                        least ``--min-occurrences`` times.
-  kb retire <entry_id> [--json]         manually retire an entry: archive it
-                                        with ``status=retired`` and drop it
-                                        from the live index.
-  kb status [--json]                    operator health snapshot: entry count,
-                                        top 10 task types by frequency and
-                                        average latency per task type.
-  kb seed [--since 7d] [--json]         batch-ingest the last ``--since`` of
-                                        task logs into ``knowledge/base.jsonl``
-                                        by running :func:`distill` over them.
 
 Every subcommand accepts ``--json`` so the output can be piped into scripts.
 
 Entries live in a single JSON index at ``data/knowledge/index.json`` (override
 with ``KB_INDEX_PATH``).  Archived entries are written to ``kb_archive/`` as
-``kb_archive/<YYYYMMDD>.jsonl`` (one JSON object per line).  Seeded patterns
-are appended, one JSON object per line, to ``knowledge/base.jsonl``.
+``kb_archive/<YYYYMMDD>.jsonl`` (one JSON object per line).
 
-``kb stats`` is also the single source of truth for the reuse curve: the daily
-summary imports :func:`stats_payload` / :func:`daily_summary_lines` so the
-operator sees reuse, not just task count.  :func:`daily_summary_lines` reports
-total entries, the per-``task_signature`` breakdown, the top-10 most reused
-plans and the count of stale entries unused for 30+ days.
-
-The group is registered from the top-level CLI entrypoint alongside the other
-command groups by :func:`register`, which attaches :func:`build_parser`'s
-``kb`` subparser to any argparse root (or the equivalent click group).
+``kb search`` is deliberately conservative: an entry only surfaces when either
+its trigger hash matches exactly or enough query tokens overlap its text, and
+the confidence floor (``--min-confidence``) is applied before the matched steps
+are rendered.  The group is registered from the top-level CLI entrypoint
+alongside the other command groups by :func:`register`, which attaches
+:func:`build_parser`'s ``kb`` subparser to any argparse root (or the equivalent
+click group).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -93,42 +61,39 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 __all__ = [
     "build_parser",
     "register",
-    "status_payload",
-    "stats_payload",
-    "top_patterns",
     "add_entry",
-    "seed",
-    "export",
-    "distill",
-    "consolidate",
-    "daily_summary_lines",
+    "search",
     "list_entries",
-    "show_entry",
-    "promote_entry",
+    "stats_payload",
     "prune",
+    "export",
 ]
 
 DEFAULT_INDEX_PATH = Path("data/knowledge/index.json")
 ARCHIVE_DIR = Path("kb_archive")
-KNOWLEDGE_BASE_PATH = Path("knowledge/base.jsonl")
 KNOWLEDGE_MD_PATH = Path("KNOWLEDGE.md")
-TASK_LOG_PATH = Path("data/logs/tasks.jsonl")
-PLAYBOOK_DIR = Path("playbooks")
 
 TOP_TASK_TYPES = 10
 DEFAULT_TOP_LIMIT = 20
-DEFAULT_SINCE = "7d"
 DEFAULT_LIST_LIMIT = 20
 DEFAULT_PRUNE_AGE = "90d"
-DEFAULT_PRUNE_MIN_HITS = 1
+DEFAULT_PRUNE_MIN_HITS = 0
 DEFAULT_SEARCH_TOP_K = 5
-DEFAULT_CONSOLIDATE_MIN_HITS = 3
+DEFAULT_MIN_CONFIDENCE = 0.6
 STALE_DAYS = 30
-CONSOLIDATE_PRUNE_DAYS = 60
-CONSOLIDATE_SIMILARITY = 0.8
+KINDS = ("procedure", "diagnostic", "heuristic", "snippet", "note")
+SORT_KEYS = ("hits", "recent", "alpha")
 
 # hit_count buckets used by ``kb stats``; the last bucket is open-ended.
 HIT_BUCKETS = ((0, 0), (1, 1), (2, 4), (5, 9), (10, 24), (25, None))
+
+_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "if",
+        "in", "is", "it", "of", "on", "or", "the", "to", "with", "when",
+    }
+)
 
 
 # --------------------------------------------------------------------------
@@ -143,4 +108,63 @@ def _index_path() -> Path:
 
 
 def _parse_since(spec: str) -> datetime:
-    """Parse a relative
+    """Parse a relative age spec such as ``90d``, ``12h`` or ``4w``."""
+    spec = (spec or "").strip().lower()
+    if not spec:
+        return _now()
+    match = re.fullmatch(r"(\d+)\s*([smhdw])", spec)
+    if not match:
+        raise ValueError(f"unrecognised age spec: {spec!r}")
+    amount = int(match.group(1))
+    unit = match.group(2)
+    delta = {
+        "s": timedelta(seconds=amount),
+        "m": timedelta(minutes=amount),
+        "h": timedelta(hours=amount),
+        "d": timedelta(days=amount),
+        "w": timedelta(weeks=amount),
+    }[unit]
+    return _now() - delta
+
+
+def _tokenize(text: str) -> List[str]:
+    return [t for t in _TOKEN_RE.findall((text or "").lower()) if t not in _STOPWORDS]
+
+
+def _trigger_hash(trigger: str) -> str:
+    """Stable, order-insensitive hash of a trigger phrase."""
+    joined = " ".join(sorted(_tokenize(trigger)))
+    return hashlib.sha1(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def _entry_text(entry: Mapping[str, Any]) -> str:
+    parts = [str(entry.get("trigger", "")), str(entry.get("kind", ""))]
+    for step in entry.get("steps", []) or []:
+        if isinstance(step, Mapping):
+            parts.append(str(step.get("text", "")))
+            parts.append(str(step.get("tool", "")))
+        else:
+            parts.append(str(step))
+    return " ".join(parts)
+
+
+def _entry_hits(entry: Mapping[str, Any]) -> int:
+    try:
+        return int(entry.get("hit_count", entry.get("hits", 0)) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _entry_confidence(entry: Mapping[str, Any]) -> float:
+    try:
+        return float(entry.get("confidence", 1.0))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _entry_dt(entry: Mapping[str, Any], key: str) -> Optional[datetime]:
+    raw = entry.get(key)
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw

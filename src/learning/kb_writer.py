@@ -5,6 +5,11 @@ Every completed task is written to a structured KB entry so the knowledge base
 grows from 0 entries with no manual curation. Entries are keyed by
 (prompt_hash, tool_signature); a repeat hit increments `reuse_count` instead of
 appending a new row.
+
+`KBWriter` is the post-task hook that materializes those entries from successful
+runs. It normalizes each run into a trigger signature (verb + object + tool set),
+dedupes on the trigger hash, merges steps on collision, and caps the store at
+500 entries with LRU eviction scored by hit_count * recency_weight.
 """
 
 from __future__ import annotations
@@ -12,12 +17,36 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional
+import uuid
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 KB_PATH = os.environ.get("KB_PATH", ".kb/tasks.jsonl")
+KBWRITER_PATH = os.environ.get("KBWRITER_PATH", ".kb/entries.jsonl")
+KBWRITER_MAX_ENTRIES = int(os.environ.get("KBWRITER_MAX_ENTRIES", "500"))
 _LOCK = threading.RLock()
+
+KB_KINDS = ("procedure", "tool_recipe", "prompt_snippet", "env_fact")
+
+_REDACT_KEYS = {
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "authorization",
+    "auth",
+    "cookie",
+    "session",
+    "credential",
+    "private_key",
+    "signature",
+}
+
+_REDACTED = "<redacted>"
 
 
 def _hash(obj: Any) -> str:
@@ -47,6 +76,108 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def _redact(value: Any, key: Optional[str] = None) -> Any:
+    """Strip secret-looking values and long literals so steps stay reusable."""
+    if key is not None and key.lower() in _REDACT_KEYS:
+        return _REDACTED
+    if isinstance(value, dict):
+        return {k: _redact(v, k) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact(v) for v in value]
+    if isinstance(value, str):
+        if len(value) > 120:
+            return value[:120] + _REDACTED
+        return value
+    return value
+
+
+def _verb_object(prompt: str) -> Tuple[str, str]:
+    """Cheap heuristic split of a prompt into (verb, object)."""
+    text = " ".join((prompt or "").strip().lower().split())
+    if not text:
+        return ("run", "unknown")
+    words = re.split(r"[^a-z0-9]+", text)
+    words = [w for w in words if w]
+    verb = words[0] if words else "run"
+    object_words = words[1:6]
+    return (verb, " ".join(object_words) or "unknown")
+
+
+def normalize_trigger(
+    prompt: str, tool_calls: Optional[List[Dict[str, Any]]] = None
+) -> str:
+    """Normalized task signature: verb + object + sorted tool set."""
+    verb, obj = _verb_object(prompt)
+    tools = sorted(
+        {
+            str(c.get("tool") or c.get("name") or "").strip().lower()
+            for c in (tool_calls or [])
+            if (c.get("tool") or c.get("name"))
+        }
+    )
+    return f"{verb}:{obj}:[{','.join(tools)}]"
+
+
+def trigger_hash(trigger: str) -> str:
+    return _hash(trigger.strip().lower())
+
+
+def _infer_kind(task_type: str, tool_calls: Optional[List[Dict[str, Any]]]) -> str:
+    tt = (task_type or "").strip().lower()
+    if tt in KB_KINDS:
+        return tt
+    if tt in {"prompt", "prompt_only", "text", "answer", "draft"}:
+        return "prompt_snippet"
+    if tt in {"env", "environment", "infra", "setup", "config", "probe"}:
+        return "env_fact"
+    if tool_calls:
+        return "tool_recipe"
+    return "procedure"
+
+
+def _steps_from(tool_calls: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    steps: List[Dict[str, Any]] = []
+    for i, call in enumerate(tool_calls or []):
+        name = call.get("tool") or call.get("name") or "unknown"
+        args = call.get("params") or call.get("args") or call.get("arguments") or {}
+        steps.append({"order": i + 1, "tool": str(name), "args": _redact(args)})
+    return steps
+
+
+def _merge_steps(
+    existing: Optional[List[Dict[str, Any]]], incoming: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Merge steps by (tool, redacted args), keeping the earliest order."""
+    merged: List[Dict[str, Any]] = list(existing or [])
+    seen = {
+        (s.get("tool"), json.dumps(s.get("args"), sort_keys=True, default=str))
+        for s in merged
+    }
+    for step in incoming:
+        sig = (step.get("tool"), json.dumps(step.get("args"), sort_keys=True, default=str))
+        if sig in seen:
+            continue
+        seen.add(sig)
+        merged.append(step)
+    merged.sort(key=lambda s: s.get("order", 0))
+    for i, step in enumerate(merged):
+        step["order"] = i + 1
+    return merged
+
+
+def _recency_weight(last_seen_ms: int, now_ms: Optional[int] = None) -> float:
+    """Half-life decay: weight 1.0 when fresh, halving every 7 days."""
+    now = now_ms if now_ms is not None else _now_ms()
+    age_days = max(0.0, (now - int(last_seen_ms or 0)) / 86_400_000.0)
+    return 0.5 ** (age_days / 7.0)
+
+
+def _eviction_score(entry: Dict[str, Any], now_ms: Optional[int] = None) -> float:
+    return float(entry.get("hit_count", 1)) * _recency_weight(
+        int(entry.get("last_seen_at") or entry.get("created_at") or 0), now_ms
+    )
+
+
 class KnowledgeBase:
     """Append-only JSONL store with an in-memory index for dedup."""
 
@@ -64,134 +195,4 @@ class KnowledgeBase:
         with open(self.path, "r", encoding="utf-8") as fh:
             for line_no, line in enumerate(fh):
                 line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                key = entry.get("key")
-                if key:
-                    self._index[key] = line_no
-
-    def _append(self, entry: Dict[str, Any]) -> None:
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        with open(self.path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, sort_keys=True, default=str) + "\n")
-
-    def get(self, key: str) -> Optional[Dict[str, Any]]:
-        self._load()
-        idx = self._index.get(key)
-        if idx is None:
-            return None
-        with open(self.path, "r", encoding="utf-8") as fh:
-            for line_no, line in enumerate(fh):
-                if line_no == idx:
-                    try:
-                        return json.loads(line)
-                    except json.JSONDecodeError:
-                        return None
-        return None
-
-    def upsert(self, entry: Dict[str, Any]) -> Dict[str, Any]:
-        """Cap at 1 entry per key: append on miss, bump reuse_count on hit."""
-        with _LOCK:
-            self._load()
-            key = entry["key"]
-            existing = self.get(key)
-            if existing is None:
-                entry["reuse_count"] = 1
-                entry["last_success_ts"] = entry["ts"]
-                self._append(entry)
-                self._index[key] = self._index.get(key, -1) + 1
-                return entry
-            existing["reuse_count"] = int(existing.get("reuse_count", 1)) + 1
-            existing["last_success_ts"] = entry["ts"]
-            existing["latency_ms"] = entry["latency_ms"]
-            existing["tokens"] = entry["tokens"]
-            self._rewrite(key, existing)
-            return existing
-
-    def _rewrite(self, key: str, entry: Dict[str, Any]) -> None:
-        tmp = self.path + ".tmp"
-        with open(self.path, "r", encoding="utf-8") as src, open(
-            tmp, "w", encoding="utf-8"
-        ) as dst:
-            for line in src:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    dst.write(line + "\n")
-                    continue
-                dst.write(json.dumps(row if row.get("key") != key else entry,
-                                    sort_keys=True, default=str) + "\n")
-        os.replace(tmp, self.path)
-
-
-KB = KnowledgeBase()
-
-
-def capture_task_result(
-    *,
-    task_id: str,
-    task_type: str,
-    prompt: str,
-    tool_calls: Optional[List[Dict[str, Any]]] = None,
-    params: Optional[Dict[str, Any]] = None,
-    outcome: str = "success",
-    latency_ms: int = 0,
-    tokens: int = 0,
-) -> Dict[str, Any]:
-    """Build the structured entry and dedup it into the KB."""
-    ph = prompt_hash(prompt)
-    sig = tool_signature(tool_calls or [])
-    entry = {
-        "key": f"{ph}:{sig}",
-        "task_id": task_id,
-        "task_type": task_type,
-        "prompt_hash": ph,
-        "tool_signature": sig,
-        "tool_calls": tool_calls or [],
-        "params": params or {},
-        "outcome": outcome,
-        "latency_ms": latency_ms,
-        "tokens": tokens,
-        "reuse_count": 1,
-        "ts": _now_ms(),
-    }
-    return KB.upsert(entry)
-
-
-def task_completion_callback(event: Dict[str, Any]) -> Dict[str, Any]:
-    """Hook wired into the task-completion callback.
-
-    Accepts either a flat event dict or a task object with nested fields.
-    """
-    task = event.get("task", event)
-    return capture_task_result(
-        task_id=task.get("task_id") or task.get("id") or "",
-        task_type=task.get("task_type") or task.get("type") or "unknown",
-        prompt=task.get("prompt") or task.get("input") or "",
-        tool_calls=task.get("tool_calls") or task.get("calls") or [],
-        params=task.get("params") or task.get("args") or {},
-        outcome=task.get("outcome") or task.get("status") or "success",
-        latency_ms=int(task.get("latency_ms") or task.get("duration_ms") or 0),
-        tokens=int(task.get("tokens") or task.get("token_count") or 0),
-    )
-
-
-def register(kb: Optional[KnowledgeBase] = None) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
-    """Register the capture hook on the task runner's completion bus."""
-    global KB
-    if kb is not None:
-        KB = kb
-    try:
-        from task_runner import on_task_complete  # type: ignore
-    except ImportError:
-        on_task_complete = None
-    if callable(on_task_complete):
-        on_task_complete(task_completion_callback)
-    return task_completion_callback
+                if not line

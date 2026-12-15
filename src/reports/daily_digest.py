@@ -1,4 +1,3 @@
-```python
 #!/usr/bin/env python3
 """
 report digest — daily one-page digest command + dashboard widget.
@@ -21,11 +20,17 @@ Daily digest file (reports/digest-YYYY-MM-DD.md) additionally contains:
   * a "compounding index" = (entries applied today / total tasks today)
 
 `report digest --date today` renders a four-section markdown digest:
-  1. volume and success rate vs. the 7-day rolling mean
-  2. p50 / p95 latency and token cost per top-5 task_type
-  3. knowledge base delta — entries added, entries retrieved, retrieval hit rate
-  4. alert block, fired when success rate < 98%, p95 latency > 1.5x baseline,
-     or KB retrieval hit rate < 40% for two consecutive days
+  1. Volume & health — tasks, success rate, near-miss rate, p50/p95 latency,
+     retry count
+  2. Top task signatures by frequency with avg latency and tokens, flagging
+     any signature whose latency rose >25% week-over-week
+  3. KB delta — entries added, entries hit, top-5 most-hit entries, and the
+     top-5 uncovered signatures (high frequency, no matching KB entry)
+  4. Recommended actions auto-derived from the above (e.g. 'signature X ran
+     84 times with no KB entry — candidate for kb add')
+
+Schedule via cron (`59 23 * * *`, see --print-cron) and write to
+reports/digest-YYYY-MM-DD.md.
 
 The digest is scheduled via cron at 23:59 (`59 23 * * *`, see --print-cron)
 and every run appends one line to reports/digest/.log.
@@ -88,6 +93,14 @@ SUCCESS_RATE_FLOOR = 98.0
 P95_BASELINE_MULT = 1.5
 KB_HIT_RATE_FLOOR = 40.0
 KB_HIT_RATE_STREAK = 2
+
+# --- digest section thresholds ----------------------------------------------
+WEEK_DAYS = 7
+SIGNATURE_TOP_N = 5
+LATENCY_RISE_PCT = 25.0
+UNCOVERED_MIN_RUNS = 10
+UNCOVERED_TOP_N = 5
+KB_TOP_HITS_N = 5
 
 # --- cron / run log ---------------------------------------------------------
 CRON_SCHEDULE = "59 23 * * *"
@@ -175,13 +188,4 @@ def _percentile(values: Sequence[float], pct: float) -> float:
     return round(ordered[low] + (ordered[high] - ordered[low]) * frac, 2)
 
 
-# ---------------------------------------------------------------------------
-# data model
-# ---------------------------------------------------------------------------
-@dataclass
-class TaskRecord:
-    task_type: str = "unknown"
-    ok: bool = False
-    quality: float = 0.0
-    retries: int = 0
-    self_corrections: int = 0
+def _num(row: Dict
