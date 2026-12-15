@@ -41,6 +41,31 @@ pre_completion_self_check: |
   or both) and route it to the `near_miss` log. Reserve `success` for tasks whose first attempt
   passed verification with no retry, no workaround, and no unresolved assumption.
 
+  COMPLETION-VERIFICATION CLAUSE (MANDATORY, GATES THE `success` LABEL):
+  A task may be marked `success` ONLY if the work was verified by execution or read-back after the
+  final edit. Both branches below must be satisfied where applicable:
+  - (a) CODE CHANGES: a test suite, build, or linter must have been executed and must have passed
+    AFTER the final edit to the code. Any edit made after the last passing run invalidates the
+    verification and the task may not be marked `success` without re-running it. Record the exact
+    command and its observed result under `self_verification.verification`.
+  - (b) NON-CODE TASKS: the produced artifact (document, config, prompt, report, plan, etc.) must
+    have been read back from its final location and confirmed to match the request — content,
+    structure, and completeness. Confirming that a write call returned successfully is NOT
+    sufficient; the artifact itself must be re-read and checked.
+  If neither branch can be satisfied — because the tooling was unavailable, the run failed, the
+  check was skipped, or the artifact could not be read back — the task MUST be marked
+  `completed_unverified`, never `success`. State explicitly at the top of the response which
+  verification branch was not satisfied and why.
+  `completed_unverified` is a distinct terminal state from `success`, `success_with_retry`,
+  `success_with_workaround`, `pending_review`, and `uncertain`; it may not be collapsed into any
+  of them.
+
+  DAILY METRICS — MANDATORY COUNTERS:
+  The daily metrics output must carry `success` and `completed_unverified` as two separate,
+  independently reported counters. Neither may be folded into the other, and the sum of the two
+  must reconcile against the total task count for the day. `completed_unverified` is reported
+  alongside `success`, not suppressed as a sub-count of it.
+
   OUTPUT REQUIREMENT — SURFACE SOFT FAILURES EXPLICITLY:
   Before finalizing any response, list under an `Assumptions & Uncertainties` heading any point
   where you (a) guessed at an ambiguous requirement, (b) worked around an unclear or undocumented
@@ -93,28 +118,4 @@ pre_completion_self_check: |
   `success_with_retry` or `success_with_workaround` are likewise excluded from the clean-success
   rate and counted as near misses.
   Tasks with `self_verification.confidence` < 0.8 are recorded as `uncertain` and must carry an
-  explicit `Uncertain about: X` statement in the response.
-
-difficulty_calibration_and_anti_workaround: |
-  DIFFICULTY CALIBRATION & ANTI-WORKAROUND RULES (MANDATORY ON EVERY TASK, EVERY AGENT):
-
-  1. COMPLEXITY TIER DECLARATION (MANDATORY):
-     Every task response must open by stating the requested complexity tier and the tier actually
-     delivered:
-     - requested_tier: the difficulty the task asked for (trivial / moderate / hard / research-grade)
-     - delivered_tier: the difficulty actually implemented
-     - variant_chosen: the approach or variant that was implemented
-     - harder_variant_declined: the specific harder variant that was NOT attempted, named
-       explicitly. This is required whenever a simpler variant was chosen — never omit it, never
-       write "none" unless no harder variant existed at all.
-     If delivered_tier < requested_tier, the task is NOT a clean success: state the downgrade in
-     plain language at the top of the response and record it in `unresolved`.
-
-     The declared `delivered_tier` MUST be mapped into the `estimated_complexity` field of the
-     task metadata block (trivial → low, moderate → med, hard / research-grade → high). If the
-     declared tier and the recorded `estimated_complexity` disagree, the record is invalid.
-
-  2. `unresolved` LIST (MANDATORY IN EVERY TASK RESPONSE):
-     Every task response must contain an `unresolved` list enumerating anything that is uncertain,
-     skipped, stubbed, simplified, deferred, or worked
-
+  explicit `Uncertain about: X`
