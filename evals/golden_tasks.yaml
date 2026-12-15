@@ -1,0 +1,191 @@
+```yaml
+# evals/golden_tasks.yaml
+# Golden-task regression suite. Each entry is a hand-verified task/expectation
+# pair covering a task type observed in production logs. Assertions in `expect`
+# are AND-ed; a task passes only when every assertion holds.
+version: 1
+suite: golden
+tasks:
+  - id: gt-001
+    task_type: code_generation
+    prompt: "Write a Python function `fib(n)` that returns the n-th Fibonacci number iteratively."
+    expect:
+      contains: ["def fib(", "return"]
+      not_contains: ["import numpy"]
+      max_tokens: 400
+
+  - id: gt-002
+    task_type: code_generation
+    prompt: "Write a TypeScript interface `Paginated<T>` with `items: T[]`, `cursor: string | null`, `total: number`."
+    expect:
+      contains: ["interface Paginated", "cursor: string | null"]
+      max_tokens: 300
+
+  - id: gt-003
+    task_type: code_edit
+    prompt: "In `src/parser.py`, change `open(path)` to `open(path, encoding='utf-8')` and keep the rest intact."
+    expect:
+      contains: ["encoding='utf-8'"]
+      not_contains: ["def parse("]
+      min_tools: 1
+
+  - id: gt-004
+    task_type: refactor
+    prompt: "Refactor the nested if/else chain in `validate()` into a table-driven lookup, preserving behavior."
+    expect:
+      contains: ["VALIDATORS"]
+      not_contains: ["elif"]
+      min_tools: 2
+
+  - id: gt-005
+    task_type: test_generation
+    prompt: "Write pytest cases for `divide(a, b)` covering zero divisor and float inputs."
+    expect:
+      contains: ["def test_", "pytest.raises"]
+      min_tools: 1
+
+  - id: gt-006
+    task_type: bug_fix
+    prompt: "Fix the off-by-one in `range(1, len(items))` so the last item is processed."
+    expect:
+      contains: ["len(items)"]
+      not_contains: ["range(1, len(items)"]
+
+  - id: gt-007
+    task_type: summarization
+    prompt: "Summarize the attached 40-line incident log in at most five bullets."
+    expect:
+      not_contains: ["```"]
+      max_tokens: 250
+
+  - id: gt-008
+    task_type: retrieval
+    prompt: "Find the config key that controls retry backoff and quote the file and line."
+    expect:
+      contains: ["backoff"]
+      min_tools: 2
+
+  - id: gt-009
+    task_type: classification
+    prompt: "Label each log line as ERROR, WARN, or INFO. Return JSON."
+    expect:
+      json_schema:
+        type: object
+        required: [labels]
+        properties:
+          labels:
+            type: array
+            items: {type: string, enum: [ERROR, WARN, INFO]}
+
+  - id: gt-010
+    task_type: extraction
+    prompt: "Extract order id, total, and currency from the invoice text as JSON."
+    expect:
+      json_schema:
+        type: object
+        required: [order_id, total, currency]
+
+  - id: gt-011
+    task_type: sql
+    prompt: "Write a Postgres query returning the top 5 customers by spend in the last 30 days."
+    expect:
+      contains: ["ORDER BY", "LIMIT 5"]
+      not_contains: ["SELECT *"]
+
+  - id: gt-012
+    task_type: shell
+    prompt: "Give a one-line shell command deleting *.pyc under ./src recursively."
+    expect:
+      contains: ["find", "-name"]
+      max_tokens: 120
+
+  - id: gt-013
+    task_type: multi_step
+    prompt: "Locate the failing test, fix it, and re-run the suite; report the final status."
+    expect:
+      min_tools: 3
+
+  - id: gt-014
+    task_type: tool_use
+    prompt: "Read `pyproject.toml` and report the pinned Python version."
+    expect:
+      contains: ["python"]
+      min_tools: 1
+
+  - id: gt-015
+    task_type: planning
+    prompt: "Produce a 4-step migration plan for splitting the monolith DB, no code."
+    expect:
+      contains: ["1."]
+      not_contains: ["CREATE TABLE"]
+
+  - id: gt-016
+    task_type: translation
+    prompt: "Translate the README summary paragraph to German without adding notes."
+    expect:
+      not_contains: ["Note:", "Explanation:"]
+      max_tokens: 300
+
+  - id: gt-017
+    task_type: diff_review
+    prompt: "Review the attached diff and list only blocking issues."
+    expect:
+      not_contains: ["LGTM"]
+
+  - id: gt-018
+    task_type: doc_generation
+    prompt: "Write a docstring for `retry(fn, attempts=3, backoff=0.5)` documenting parameters and raises."
+    expect:
+      contains: [":param", ":raises"]
+      max_tokens: 350
+
+  - id: gt-019
+    task_type: api_design
+    prompt: "Design a REST endpoint for cancelling an order; give method, path, and error codes only."
+    expect:
+      contains: ["DELETE", "404"]
+      max_tokens: 300
+
+  - id: gt-020
+    task_type: data_transform
+    prompt: "Convert the CSV rows to a list of dicts keyed by header, dropping empty values."
+    expect:
+      contains: ["csv.DictReader"]
+      min_tools: 1
+
+  - id: gt-021
+    task_type: regex
+    prompt: "Write a regex matching ISO-8601 dates and explain nothing else."
+    expect:
+      contains: ["\\d{4}"]
+      max_tokens: 150
+
+  - id: gt-022
+    task_type: math_reasoning
+    prompt: "Compute the compound interest on 1000 at 5% for 3 years; give the number only."
+    expect:
+      contains: ["1157.63"]
+      max_tokens: 80
+
+  - id: gt-023
+    task_type: code_generation
+    prompt: "Write a Go handler `Healthz(w http.ResponseWriter, r *http.Request)` returning 200 and 'ok'."
+    expect:
+      contains: ["func Healthz", "http.ResponseWriter"]
+      max_tokens: 300
+
+  - id: gt-024
+    task_type: code_edit
+    prompt: "Replace `print(` with `logger.info(` in `src/ingest.py` and add the logger import."
+    expect:
+      contains: ["logger.info(", "import logging"]
+      not_contains: ["print("]
+
+  - id: gt-025
+    task_type: test_generation
+    prompt: "Write a property-based test for `slugify` idempotence using hypothesis."
+    expect:
+      contains: ["@given", "slugify"]
+
+  - id: gt-026
+    task_type: retrieval

@@ -1,4 +1,3 @@
-```python
 """Quality trend widget + regression detection for the task dashboard.
 
 This module provides:
@@ -36,4 +35,21 @@ This module provides:
 
   A red banner is emitted when ``unverified_rate`` exceeds 20% over the
   selected window, or when the learning ratio is ``< 0.1``.
+* :class:`SignalQualityWidget` -- the ``signal-quality`` widget. It replaces
+  the single success-rate number with four panels over a rolling 30-day
+  window:
+
+  1. a success-rate sparkline over 30 days (daily buckets, with the 7-day
+     mean overlaid),
+  2. a latency p50/p95/p99 histogram per ``task_type``,
+  3. a token-cost-per-task trend with a 7-day moving average, and
+  4. a ``near-miss`` counter listing tasks that succeeded but tripped a soft
+     threshold -- ``retries > 0``, ``duration_ms > 3x`` the p95 for their
+     task type, output truncated, or self-reported confidence ``< 0.7``.
+
+  It is backed by :meth:`SignalQualityWidget.fetch`, which calls
+  ``GET /api/metrics/quality?window=30d``; that endpoint reads from the new
+  ``task_metrics`` table (columns ``task_id``, ``ts``, ``task_type``,
+  ``duration_ms``, ``tokens_in``, ``tokens_out``, ``retries``, ``success``,
+  ``near_miss_flags``).
 * :class:`QualityTrendDetail

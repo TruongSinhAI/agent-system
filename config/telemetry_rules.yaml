@@ -121,6 +121,15 @@ task_record:
         Composite score blending verification outcome, retry pressure, and
         silent-failure signals. A task with no verification evidence scores 0.0.
 
+    # ---- near-miss tracking (succeeded tasks that still look fragile) ----
+    near_miss_flags:
+      type: list
+      item_type: string
+      description: >
+        Names of the near-miss conditions that fired for this task. Empty for
+        a clean success. Populated by the `near_miss` anomaly rule and used by
+        the dashboard to separate clean successes from lucky ones.
+
   # ---- structured telemetry (collected for EVERY task) ----
   telemetry:
     description: >
@@ -198,6 +207,10 @@ task_record:
         - threshold
         - task_count
         - emitted_at
+    # Small-sample guard: any rate or percentile shown on the dashboard for a
+    # task type with fewer than 30 runs in the window is rendered as
+    # 'insufficient data' instead of a bare 100.0% (or other point estimate).
+    min_sample_size: 30
     rules:
       - id: verification_gap
         flag: "verification gap, success criteria may be trivially satisfied"
@@ -211,17 +224,4 @@ task_record:
           too weak to fail, not that the work is flawless.
 
       - id: throughput_degradation
-        flag: "throughput degradation"
-        when: mean latency rising > 20% week-over-week
-        window: 7d
-        compare_to: previous 7d
-        metric: mean_latency
-        severity: warning
-
-      - id: automation_candidate
-        flag: "automation candidate"
-        when: any task_signature appearing > 50 times/day
-        window: 1d
-        group_by: task_signature
-        severity: info
-```
+       
