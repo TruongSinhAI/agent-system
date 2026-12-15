@@ -66,7 +66,18 @@ task_classification:
 # -----------------------------------------------------------------------------
 routing:
   default:
-    success_threshold: 0.80
+    # SLO rule set: replaces the single `success_threshold` rule. A task is
+    # evaluated against all three dimensions below; any breach is a soft
+    # failure rather than a hard one.
+    slo:
+      latency_slo_ms:
+        p95: 30000
+      cost_slo_tokens_per_task: 8000
+      quality_slo_min: 3.5
+    violation_action: log_and_flag   # soft failure -> same failure feed as
+                                     # hard failures (task_outcomes stream),
+                                     # so the 'Recent Failures' panel shows
+                                     # real degradation instead of staying empty
     max_retries: 2
   by_task_type:
     code_edit:
@@ -131,86 +142,4 @@ regression_watch:
     min_long_window_attempts: 100
   monitored_task_types:
     - code_edit
-    - code_review
-    - test_generation
-    - debugging
-    - refactor
-    - documentation
-    - research
-    - data_query
-    - deployment
-    - planning
-  excluded_task_types:
-    - unclassified
-  action:
-    on_trigger: warn
-    channel: daily_digest
-    severity: warning
-    message_template: >
-      REGRESSION: {task_type} success rate is {short_rate} over the last 7 days,
-      {drop_pp} percentage points below its {long_rate} 30-day mean.
-    include_in_digest:
-      - task_type
-      - short_rate
-      - long_rate
-      - drop_pp
-      - attempt_count
-      - dominant_failure_mode
-    dedupe:
-      window_hours: 24
-      repeat_if_still_regressing: true
-    escalate_after_consecutive_days: 3
-    escalate_to: oncall
-
-# -----------------------------------------------------------------------------
-# REPETITION AUTOMATION
-# Detects task clusters that recur often enough to be worth automating. When a
-# cluster crosses the repetition threshold and clears the novelty gate, an
-# `AUTOMATION_CANDIDATE` event is emitted and appended to the proposals queue
-# for human review. Automation proposals never suppress exploration: work that
-# is sufficiently novel is tagged `EXPLORE` and kept out of the queue so that
-# genuinely new tasks continue to be exercised.
-# -----------------------------------------------------------------------------
-repetition_automation:
-  enabled: true
-  window_days: 7
-  threshold: 20                        # occurrences per 7-day window
-  min_success_rate: 0.99               # clusters below this are not automatable
-  actions:
-    - suggest_template
-    - suggest_deterministic_handler
-
-  on_threshold_crossed:
-    event: AUTOMATION_CANDIDATE
-    fields:
-      - cluster_id
-      - occurrence_count
-      - most_common_tool_call_sequence
-    queue: proposals/                  # append-only proposals queue
-    dedupe:
-      window_days: 7
-      repeat_if_still_crossing: true
-
-  novelty_gate:
-    enabled: true
-    similarity_metric: intent_similarity_to_kb
-    similarity_threshold: 0.70
-    below_threshold_tag: EXPLORE
-    exclude_from_automation_proposals: true
-    rationale: >
-      Tasks whose intent similarity to the KB is below 0.70 are tagged EXPLORE
-      and excluded from automation proposals, preserving coverage of genuinely
-      new work.
-
-# -----------------------------------------------------------------------------
-# VERIFICATION
-# Three standing rules that keep the success signal honest: writes must be
-# confirmed, the failure detector must be probed, and KB procedures must be
-# re-validated before reuse. All three rule outcomes are logged to the same
-# metrics stream as task outcomes (see `metrics_stream` below).
-# -----------------------------------------------------------------------------
-verification:
-  metrics_stream:
-    target: task_outcomes                 # same stream, no separate sink
-    tag: verification_rule
-   
+    - code

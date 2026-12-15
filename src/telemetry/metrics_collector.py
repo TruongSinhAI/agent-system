@@ -1,4 +1,4 @@
-Structured per-task telemetry for the `system` CLI.
+Structured per-task telemetry for the `agent` CLI.
 
 The collector replaces the legacy binary success/failure counter with a
 record-per-task telemetry stream that keeps the *shape* of a run, not just its
@@ -35,11 +35,15 @@ verdict:
       "silent_failure_reason": str
     }
 
-Every completed task emits one `TaskTelemetryRecord` carrying
+The collector is registered on the existing task-completion callback, so call
+sites need no extra instrumentation: every completed task emits one
+`TaskTelemetryRecord` carrying
 `task_id`, `task_type`, `started_at`, `ended_at`, `duration_ms`,
 `prompt_tokens`, `completion_tokens`, `token_cost`, `cost_usd`,
 `tool_calls`, `tool_call_count`, `retry_count`, `exit_code`,
-`verification_passed`, `success_reason` and `failure_stage`.
+`verification_passed`, `success_reason` and `failure_stage`. The same callback
+also drives the daily rollup job, so aggregation is never a separate step that
+can be forgotten at a call site.
 
 Latency, token consumption, tool usage and cost are captured per task rather
 than folded into a single success/failure counter:
@@ -79,21 +83,14 @@ Records are persisted four ways:
 * ``data/metrics/daily_summary.json`` -- per-day rollups (p50/p95/p99 latency,
   task count, average and total cost) used to render the digest trend line.
 * ``metrics/history.db`` -- SQLite database holding the per-task rows and the
-  daily rollups, so latency and cost trends survive restarts and can be
-  queried without replaying the JSONL files. The schema is created
-  idempotently on first use; every flush appends within a single transaction.
+  daily rollups written by the rollup job, so latency and cost trends survive
+  restarts and can be queried without replaying the JSONL files. The schema is
+  created idempotently on first use; every flush appends within a single
+  transaction.
 
 Querying the window
 
-`system metrics report --window 7d` prints a table of task_type x
+`agent stats --window 7d --by-kind` prints a table of task_type x
 {count, p50_ms, p95_ms, p99_ms, avg_tokens, avg_cost_usd, total_cost_usd},
-computed from `metrics/history.db` over the trailing window:
-
-    $ system metrics report --window 7d
-    task_type          count   p50_ms   p95_ms   p99_ms   avg_tokens  avg_cost_usd  total_cost_usd
-    codegen               412     8420    21930    38110       19340         0.0412          16.97
-    refactor               96     6115    18402    30988       11205         0.0271           2.60
-    review                233     1290     3480     5920        4310         0.0088           2.05
-    ALL                   741     6980    20140    36220       15020         0.0301          21.62
-
-`--window` accepts `Nd`/`Nh` durations (`7d`, `24h
+computed from `metrics/history.db` over the trailing window. `--by-kind` groups
+the rows by `task_type` and appends an `ALL

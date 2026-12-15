@@ -48,4 +48,29 @@ Record one reusable lesson from this task as a candidate KB entry: the situation
 the action taken, the outcome, and the condition under which the lesson applies.
 Submit it as a candidate (not yet authoritative) so it can be reviewed and promoted
 into the knowledge base.
+
+### Mandatory structured self-report
+
+Before finishing, emit a JSON block with the following fields:
+
+- `confidence` — your confidence in the completed result, as a number from 0 to 1.
+- `steps_taken` — the count of steps you performed to complete the task.
+- `tools_used` — a list of the tools you invoked.
+- `ambiguity_encountered` — a boolean plus text: `true`/`false` and a short
+  description of the ambiguity (or `null`/empty text if none was encountered).
+- `reusable_pattern` — one sentence describing the reusable pattern applied, or
+  `null` if none applies.
+
+```json
+{
+  "confidence": 0.0,
+  "steps_taken": 0,
+  "tools_used": [],
+  "ambiguity_encountered": { "value": false, "text": null },
+  "reusable_pattern": null
+}
+```
+
+The completion handler parses this block and stores it alongside the task record.
+Every `reusable_pattern` value is fed into the knowledge base ingestion job.
 ```
