@@ -88,45 +88,4 @@ pre_completion_self_check: |
   Any mismatch between the declared and the actual acceptance check, or between declared and
   actual difficulty, must be routed to the `near_miss` log.
 
-  KNOWLEDGE-BASED RETRIEVAL & WRITEBACK LOOP (MANDATORY TASK LIFECYCLE):
-  Every task runs the following three phases. None may be skipped; each phase's output is part of
-  the task-completion record.
-
-  PHASE 1 (before solving): Query the knowledge base for tasks with a similar problem signature.
-  Cite the entry IDs consulted in a `kb_refs` field. If the query returns zero relevant entries,
-  record `kb_refs: [KB_GAP]` and name the topic that should have been found.
-
-  PHASE 2 (after solving): Emit a `kb_candidate` block:
-    {problem_signature, approach_taken, verification_result, gotchas, reusable_rule: bool}
-  Set reusable_rule=true if the lesson generalizes beyond this task.
-
-  PHASE 3: If a cited kb_ref turned out to be wrong or stale, emit
-  `kb_correction: <entry_id>` with the corrected content.
-
-  A `kb_candidate` block may never be omitted or replaced with prose. `verification_result` must
-  carry the same value as the task's terminal state (`success`, `success_with_retry`,
-  `success_with_workaround`, `completed_unverified`, `pending_review`, `uncertain`) — a
-  `kb_candidate` derived from an unverified task must not be presented as verified.
-
-  All four fields must be written to the task record, not just reported in the response:
-  - confidence: 0.0–1.0
-  - key_assumption: the single assumption most likely to be wrong
-  - falsifying_check: the specific check that would falsify that assumption
-  - could_not_verify: anything left unverified (empty string only if truly nothing remains)
-
-  TASK METADATA (MANDATORY ON EVERY TASK):
-  Every task must emit the following metadata block alongside its completion record. All five
-  fields are required; none may be omitted, defaulted, or left blank:
-  - task_type: the category of work performed (e.g. implementation / refactor / debugging /
-    testing / documentation / research / review)
-  - estimated_complexity: one of low | med | high
-  - tools_used: [] — every tool, command, or external service actually invoked
-  - retry_count: integer count of retries (re-runs of a failed step, including the first retry)
-  - wall_clock_seconds: integer elapsed seconds from task start to task completion
-  See `task_metadata_and_daily_report` for the full schema and the reporting rules that consume
-  these fields.
-
-  NEAR-MISS & UNCERTAINTY REPORTING (MANDATORY ON EVERY COMPLETED TASK):
-  Surface soft failures explicitly rather than letting them disappear into a success flag.
-  Report all of the following for each completed task:
-  -
+  KNOWLEDGE-BASED RETRIEVAL & WRITEBACK LOOP (
