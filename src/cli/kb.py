@@ -89,47 +89,23 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         `task_signature` and reuse count (hit count) so an operator can
         see at a glance which precedents have actually paid off.
 
+    python -m src.cli kb add --tag <tag> --body <text> [--kind fact]
+        Manual entry: writes one entry under `kb/entries/` tagged `<tag>`
+        with body `<text>`, status `candidate`, hit count zero, and a
+        freshly minted id. This is the operator path for a lesson that was
+        never captured from a trace.
+
+    python -m src.cli kb stats [--by-tag] [--by-age] [--by-hits]
+        Store census. `--by-tag` groups entries by tag, `--by-age` buckets
+        them by age (0-7d, 8-30d, 31-90d, 90d+), and `--by-hits` prints the
+        hit-count histogram alongside the top entries by reuse.
+
+    python -m src.cli kb prune --older-than 90d --min-hits 0 [--dry-run]
+        Retire unused entries: anything older than `--older-than` whose
+        hit count is at or below `--min-hits` is marked `retired` (or
+        deleted under `--delete`). `--min-hits 0` is the default, so a
+        never-retrieved entry is pruned by default.
+
 Wiring: `kb query` is called from the agent bootstrap, which takes the
 top-3 retrieved entries and injects them into the system prompt under a
-`## Prior successful approaches` block before task execution, and logs the
-entry IDs that were actually cited on the resulting task result record so
-retrieval usefulness is measurable over time. The group is registered by
-`register_kb()` from the main argparse entrypoint in `src/cli/__main__.py`,
-alongside the existing `run`, `plan`, and `doctor` commands.
-"""
-
-from __future__ import annotations
-
-import argparse
-import json
-import math
-import re
-import sys
-from collections import Counter, defaultdict
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Callable, Iterable, List, Optional, Sequence
-
-ENTRY_DIR = Path("kb/entries")
-BASE_FILE = Path("kb/base.jsonl")
-EPISODE_FILE = Path("kb/episodes.jsonl")
-TOP_K_DEFAULT = 5
-
-# --------------------------------------------------------------------------
-# kb command group
-# --------------------------------------------------------------------------
-
-KB_SUBCOMMANDS: Sequence[str] = ("list", "show", "promote", "prune", "stats")
-
-_DURATION_RE = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$")
-_DURATION_UNITS = {"s": "seconds", "m": "minutes", "h": "hours",
-                   "d": "days", "w": "weeks"}
-
-
-@dataclass
-class Entry:
-    """One knowledge-base entry, as stored on disk under `kb/entries/`."""
-
-    id: str
-    kind: str =
+`## Prior successful approaches` block before task execution, and logs

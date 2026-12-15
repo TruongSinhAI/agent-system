@@ -14,6 +14,13 @@ silent failure:
 Findings are appended to ``data/anomalies.jsonl`` (one JSON object per line,
 deduplicated by ``fingerprint`` within the run) and exposed to the dashboard
 via ``load_findings`` / ``dashboard_payload``.
+
+A scheduled agent (``agent run anomaly --window 24h``) additionally compares
+the current window against a 7-day rolling baseline on four axes: task-type mix
+shift, p95 latency drift, retry-rate increase, and tool-call-count increase.
+Any breach is written to the KB tagged ``anomaly``, summarised on one line, and
+appended to ``reports/anomalies.log``. The agent is installed as a cron entry
+(see ``install_cron``).
 """
 
 from __future__ import annotations
@@ -22,6 +29,7 @@ import hashlib
 import json
 import os
 import statistics
+import subprocess
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -35,8 +43,19 @@ LATENCY_MULTIPLIER = 3.0
 TOOL_REPEAT_THRESHOLD = 5
 AUTOMATION_MIN_PER_DAY = 10
 
+BASELINE_DAYS = 7
+MIX_SHIFT_THRESHOLD = 0.15
+LATENCY_DRIFT_THRESHOLD = 25.0
+RETRY_RATE_DELTA = 0.05
+TOOL_CALL_DELTA = 0.25
+
 ANOMALIES_PATH = Path(os.environ.get("ANOMALIES_PATH", "data/anomalies.jsonl"))
 TRACES_PATH = Path(os.environ.get("TRACES_PATH", "data/traces.jsonl"))
+KB_PATH = Path(os.environ.get("KB_PATH", "data/kb.jsonl"))
+ANOMALY_LOG_PATH = Path(os.environ.get("ANOMALY_LOG_PATH", "reports/anomalies.log"))
+KB_TAG = "anomaly"
+CRON_SCHEDULE = "0 * * * *"
+CRON_COMMAND = "python -m silent_failure_agent agent run anomaly --window 24h"
 
 SEVERITY = {
     "retry": "low",
@@ -44,6 +63,10 @@ SEVERITY = {
     "tool_loop": "high",
     "empty_success": "high",
     "automation_candidate": "low",
+    "mix_shift": "medium",
+    "latency_drift": "medium",
+    "retry_rate": "medium",
+    "tool_call_increase": "high",
 }
 
 
@@ -91,147 +114,5 @@ def _parse_ts(value: Any) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def iter_traces(path: Path = TRACES_PATH) -> Iterator[dict[str, Any]]:
-    if not path.exists():
-        return
-    with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                yield json.loads(line)
-            except json.JSONDecodeError:
-                continue
-
-
-def in_window(trace: Mapping[str, Any], start: datetime) -> bool:
-    ts = _parse_ts(trace.get("ts") or trace.get("timestamp"))
-    return ts is not None and ts >= start
-
-
-def _is_empty(output: Any) -> bool:
-    if output is None:
-        return True
-    if isinstance(output, str):
-        return output.strip() == ""
-    if isinstance(output, (list, tuple, dict, set)):
-        return len(output) == 0
-    return False
-
-
-def detect_retries(trace: Mapping[str, Any]) -> list[Finding]:
-    attempts = trace.get("attempts")
-    if not isinstance(attempts, int) or attempts <= RETRY_ATTEMPT_THRESHOLD:
-        return []
-    tid = trace.get("trace_id")
-    return [
-        Finding(
-            kind="retry",
-            fingerprint=_fp("retry", tid, attempts),
-            severity=SEVERITY["retry"],
-            detail={
-                "trace_id": tid,
-                "task_signature": trace.get("task_signature"),
-                "attempts": attempts,
-            },
-        )
-    ]
-
-
-def detect_tool_loops(trace: Mapping[str, Any]) -> list[Finding]:
-    calls = Counter()
-    for step in trace.get("steps") or []:
-        tool = step.get("tool") or step.get("tool_name")
-        if tool:
-            calls[str(tool)] += 1
-    out: list[Finding] = []
-    for tool, count in calls.items():
-        if count > TOOL_REPEAT_THRESHOLD:
-            out.append(
-                Finding(
-                    kind="tool_loop",
-                    fingerprint=_fp("tool_loop", trace.get("trace_id"), tool),
-                    severity=SEVERITY["tool_loop"],
-                    detail={
-                        "trace_id": trace.get("trace_id"),
-                        "tool": tool,
-                        "calls": count,
-                        "threshold": TOOL_REPEAT_THRESHOLD,
-                    },
-                )
-            )
-    return out
-
-
-def detect_empty_success(trace: Mapping[str, Any]) -> list[Finding]:
-    out: list[Finding] = []
-    for idx, step in enumerate(trace.get("steps") or []):
-        if step.get("status") != "success" and step.get("ok") is not True:
-            continue
-        if _is_empty(step.get("output")):
-            out.append(
-                Finding(
-                    kind="empty_success",
-                    fingerprint=_fp("empty_success", trace.get("trace_id"), idx),
-                    severity=SEVERITY["empty_success"],
-                    detail={
-                        "trace_id": trace.get("trace_id"),
-                        "step_index": idx,
-                        "tool": step.get("tool") or step.get("tool_name"),
-                    },
-                )
-            )
-    return out
-
-
-def detect_latency_spikes(
-    traces: Sequence[Mapping[str, Any]],
-) -> list[Finding]:
-    """Flag latencies above 3x the rolling median of the same task_signature."""
-    by_signature: dict[str, list[tuple[datetime, float, Any]]] = defaultdict(list)
-    for trace in traces:
-        sig = trace.get("task_signature")
-        lat = trace.get("latency_ms") or trace.get("duration_ms")
-        ts = _parse_ts(trace.get("ts") or trace.get("timestamp"))
-        if sig and isinstance(lat, (int, float)) and ts is not None:
-            by_signature[str(sig)].append((ts, float(lat), trace.get("trace_id")))
-
-    out: list[Finding] = []
-    for sig, samples in by_signature.items():
-        samples.sort(key=lambda s: s[0])
-        for i, (ts, lat, tid) in enumerate(samples):
-            prior = [s[1] for s in samples[max(0, i - 20) : i]]
-            if len(prior) < 5:
-                continue
-            median = statistics.median(prior)
-            if median > 0 and lat > LATENCY_MULTIPLIER * median:
-                out.append(
-                    Finding(
-                        kind="latency_spike",
-                        fingerprint=_fp("latency_spike", tid, sig),
-                        severity=SEVERITY["latency_spike"],
-                        detail={
-                            "trace_id": tid,
-                            "task_signature": sig,
-                            "latency_ms": lat,
-                            "rolling_median_ms": round(median, 2),
-                            "ratio": round(lat / median, 2),
-                            "sample_size": len(prior),
-                        },
-                    )
-                )
-    return out
-
-
-def detect_automation_candidates(
-    traces: Sequence[Mapping[str, Any]],
-) -> list[Finding]:
-    counts: Counter[str] = Counter()
-    examples: dict[str, Any] = {}
-    for trace in traces:
-        sig = trace.get("task_signature")
-        if not sig:
-            continue
-        sig = str(sig)
-        counts
+def _parse_window(value: Any) -> timedelta:
+    text

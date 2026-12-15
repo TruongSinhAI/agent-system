@@ -88,11 +88,4 @@ A task that clears every clause above but carries one or more criteria with `res
 
 ## 5. Independent Verification Rule and Per-`task_type` Exit Criteria
 
-**Rule: Success must be independently verified, not self-reported.** A task may be marked `success` only when a check independent of the executor's own narrative has been run and its machine-readable result recorded in `verification`. The executor's summary, confidence, or "done" statement carries no weight. Every `task_type` MUST have a machine-checkable exit criterion defined for it, and the executor MUST run that check before marking success.
-
-### 5.1 Exit criteria by `task_type`
-
-| `task_type` | Machine-checkable exit criterion | Check that MUST be run before marking success |
-|---|---|---|
-| `file_write` / `edit` | File exists, is non-zero-length, and parses under its declared grammar (YAML/JSON/Python/TS parse cleanly) | `stat <path>` for existence and size > 0, then the parser for that language |
-| `http_call` | Response status is 2xx
+**Rule: Success must be independently verified, not self-reported.** A task may be marked `success` only when a check independent of the executor's own narrative has

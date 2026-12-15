@@ -130,14 +130,4 @@ logged and swallowed, so telemetry can never fail a task.
 ``stats`` prints a 7-day table over the daily files, one row per
 ``task_type``, plus an ``ALL`` row::
 
-    $ stats --days 7
-
-    task_type   n     p50_ms   p95_ms   mean_cost_usd   mean_tool_calls   retry_rate
-    refactor    812   940      6210     0.0431          7.2               0.124
-    review      1104  410      1880     0.0118          2.1               0.041
-    scaffold    640   2310     11400    0.0902          14.6              0.203
-    ALL         2556  880      5980     0.0412          7.1               0.118
-
-Column notes:
-
-* ``p50_ms``
+    $ stats --

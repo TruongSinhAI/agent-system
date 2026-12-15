@@ -126,43 +126,4 @@ Nine responsibilities live in this module:
    runs as a nightly job (``python scripts/ingest_success_traces.py``) over the
    day's task log -- **882 entries** in the current run.  The job
 
-   * reads the day's log and **groups entries by task signature**, where a
-     signature is the triple ``(normalized prompt template, tool sequence,
-     duration)``.  The prompt template is the intent string with literals
-     (numbers, paths, identifiers, quoted spans) replaced by ``{}`` placeholders
-     and whitespace collapsed; the tool sequence is the ordered list of tool
-     names with repeated adjacent calls collapsed to one; duration is bucketed
-     to the nearest power-of-two millisecond so near-identical traces land in
-
-9. **Automatic post-task knowledge writer (run patterns)** --
-   ``record_run_pattern(task)`` runs after every **successful** task and
-   extracts a six-field projection of the finished run::
-
-       {
-         task_signature, input_hash, tool_sequence[],
-         prompt_template_used, output_summary, duration_ms
-       }
-
-   ``task_signature`` is the stable identity of the run (normalized intent +
-   ordered tool sequence), ``input_hash`` is the SHA-256 of the canonicalized
-   input payload, and ``prompt_template_used`` is the literal prompt template
-   string that produced the winning completion.  The record is upserted into
-   the knowledge store at ``knowledge/entries.jsonl`` as::
-
-       {
-         id, kind: "run_pattern", signature, embedding,
-         payload, hit_count, last_used, created_at
-       }
-
-   where ``payload`` holds the six extracted fields verbatim, ``embedding`` is
-   the dense vector of ``task_signature``, ``hit_count`` starts
-
-10. **Nightly auto-ingestion pipeline (top-decile traces)
-
-11. **Automatic post-task capture + promotion pipeline** -- ``ingest(task_result)``
-   runs after **every** completed task and serializes a six-field projection of
-   the run into ``src/knowledge/store.jsonl`` (append-only JSONL)::
-
-       {
-         task_signature, normalized_prompt, tool_call_sequence[],
-         duration_ms
+   * reads the day's log and **groups
