@@ -14,8 +14,10 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         defaults to `TOP_K_DEFAULT`; `--kind` restricts the ranking to one
         entry kind. Ranking is hybrid: a BM25 pass over the indexed fields
         (body, tags, signature, tools) blended with a cosine pass over
-        entry embeddings when an embedder is available. This is the read
-        path the task planner calls before every run.
+        entry embeddings when an embedder is available. Each hit is
+        returned with its blended confidence score so the caller can see
+        how strong the precedent is. This is the read path the task
+        planner calls before every run.
 
     python -m src.cli kb add <text> --signature <sig> [--kind run_pattern]
                              [--tools a,b] [--tags a,b] [--source <task_id>]
@@ -26,6 +28,13 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         records the task the entry came from so provenance survives
         promotion. Entries added this way start as `candidate` with a
         zero hit count.
+
+    python -m src.cli kb add --type procedure --task-type <name> --body '...'
+        Operator-shaped write path: `--type` is the entry kind
+        (procedure|rule|fact, aliased by `--kind`), `--task-type <name>`
+        records the task family the entry applies to, and `--body '...'`
+        is the rule text. Writes one entry under `kb/entries/` with status
+        `candidate`, hit count zero, and a freshly minted id.
 
     python -m src.cli kb list [--sort occurrences|recent|id] [--kind <kind>]
                              [--limit N]
@@ -38,9 +47,10 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
                              [--confidence 0.9]
         Promote a high-hit run pattern into a durable rule: the entry's
         kind is rewritten to `--kind`, its status moves from `candidate`
-        to `promoted`, an optional `--confidence` prior is stamped onto
-        the entry, and the promotion is stamped with the current UTC
-        time. Refuses to touch ids that are not on disk.
+        to `promoted`, an optional `--confidence` prior (e.g.
+        `--confidence 0.9`) is stamped onto the entry, and the promotion
+        is stamped with the current UTC time. Refuses to touch ids that
+        are not on disk.
 
     python -m src.cli kb promote --signature <hash> --note "..."
         Hand-write a rule straight from a trace, with no entry to promote.
@@ -57,7 +67,9 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         Print the total entry count, the per-kind breakdown, the top-10
         most-retrieved entries by hit_count, the store-wide hit rate
         (entries with hit_count > 0 over all live entries), and the stale
-        entries (untouched for more than 30 days).
+        entries (untouched for more than 30 days). The same census is
+        rendered into the daily report, so the KB's usefulness is visible
+        in the operator's normal read rather than hidden behind a command.
 
     python -m src.cli kb prune --older-than 90d [--dry-run]
     python -m src.cli kb prune --stale 30d [--min-confidence 0.3] [--dry-run]
@@ -68,8 +80,11 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         retrieval confidence never rose above the threshold.
 
     python -m src.cli kb export --format json [--out <path>]
-        Serialise the whole store. `--format json` (the only format today)
-        writes a JSON array of entry objects, to `--out` or to stdout.
+    python -m src.cli kb export --format jsonl [--out <path>]
+        Serialise the whole store. `--format json` writes a JSON array of
+        entry objects; `--format jsonl` writes one entry per line, which
+        is the shape `kb/base.jsonl` and the offline reindex jobs expect.
+        Both write to `--out` or to stdout.
 
     python -m src.cli kb distill [--since 7d] [--min-cluster 5]
         Run the clustering/promotion job: bucket the entries created
@@ -108,6 +123,10 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
 
 Subcommand group added for the operator surface:
 
-    python -m src.cli kb add --text "..." [--tags a,b] [--source <task
+    python -m src.cli kb add --text "..." [--tags a,b] [--source <task_id>]
         Write one entry from a free-text body. `--text` is the rule body,
-        `
+        `--tags` a comma-separated tag list, and `--source <task_id>` the
+        originating task; the entry lands as `candidate` with hit count
+        zero.
+
+The daily report now

@@ -13,4 +13,30 @@ post_task:
   # Guard against store bloat: at most 3 entries captured per task.
   capture_budget:
     max_entries_per_task: 3
+
+  # Per-task-type success-rate thresholds (replaces the former global gate).
+  success_rate_thresholds:
+    default: 0.90
+    by_task_type:
+      code_edit: 0.85
+      refactoring: 0.75
+      research: 0.80
+      qa_run: 0.95
+
+  # Soft failures: counted toward review, no postmortem emitted.
+  soft_failure:
+    empty_result: true
+    retries_gt: 2
+    duration_gt_p95: true
+
+  # Any task type whose 7-day soft-failure rate exceeds 15% is auto-flagged
+  # for review, and its last 10 traces are appended to knowledge/candidates/
+  # for human or agent triage.
+  soft_failure_review:
+    window_days: 7
+    rate_threshold: 0.15
+    on_breach:
+      auto_flag_for_review: true
+      append_traces: 10
+      traces_path: knowledge/candidates/
 ```
