@@ -1,0 +1,47 @@
+# Silent-Failure Detection Ruleset
+
+Rationale: a 100.0% success rate across 1161 tasks is more likely a measurement gap than true perfection. The rules below make unverified successes visible instead of counting them as wins.
+
+## Rule 1 — Re-verify exit-code-only verifiers
+
+Any task whose verifier is `exit_code == 0` only must be re-verified with at least one output assertion. A task passes re-verification only if one of the following holds:
+
+- the declared artifact exists and is non-zero bytes
+- the declared HTTP endpoint returns a 2xx status
+- the declared table/query returns row count > 0
+- the declared artifact parses against its declared schema
+
+Tasks with no declared output contract are flagged `no_output_contract` and routed to manual review rather than passed by default.
+
+## Rule 2 — Empty output is not success
+
+Tasks returning empty stdout/stderr, an empty result set, or 0-byte artifacts are recorded as `unverified`, never `success`. This applies even when the exit code is 0.
+
+## Rule 3 — Success-confidence field
+
+Every run emits:
+
+```
+success_rate_confidence = verified_successes / total_successes
+```
+
+`verified_successes` counts only tasks that satisfied Rule 1 or Rule 2. `total_successes` is the headline count as currently reported. The field is surfaced alongside the headline metric in every report, dashboard tile, and alert payload — never as a footnote.
+
+## Rule 4 — Daily unverified threshold alert
+
+If more than 15% of a day's tasks are `unverified`, emit a WARN line to `logs/alerts.log`:
+
+```
+WARN <ISO-8601 timestamp> unverified_ratio=<pct> unverified=<n> total=<n> threshold=15%
+```
+
+The alert is emitted once per day per run scope and is not suppressed by a 100.0% headline success rate.
+
+## Status vocabulary
+
+| Status | Meaning |
+| --- | --- |
+| `success` | Exit code 0 and at least one output assertion passed |
+| `unverified` | Exit code 0 but no output assertion, or empty/0-byte output |
+| `no_output_contract` | Task declares no verifiable output; cannot be confirmed |
+| `failure` | Non-zero exit code or failed output assertion |
