@@ -17,6 +17,25 @@ Pipeline
    listing each proposed template, its sample size, and its average duration
    against the ad-hoc baseline for that task type.
 
+Background agents
+-----------------
+`pattern-miner` — a second nightly agent, run via cron, that shares the same
+knowledge base but works at a finer grain than the template promoter:
+
+* It reads the task log (`knowledge/base.jsonl`).
+* It clusters tasks by the pair `(tool_sequence, input_schema_hash)`, where
+  `input_schema_hash` is a stable digest of the argument *shape* (sorted key
+  names plus value types), not of the argument values.
+* A cluster qualifies when it occurs **>= 5 times** (`PATTERN_MIN_FREQUENCY`).
+* For every qualifying cluster it writes a candidate playbook to
+  `knowledge/candidates/<pattern_name>.md` carrying the fields
+  `pattern_name`, `frequency`, `avg_duration`, and `suggested_auto_apply`
+  (true when `frequency >= 20` **and** the outcome variance is zero, i.e.
+  every record in the cluster has the same `success` value).
+* `--promote` moves candidates whose frequency is at or above
+  `PATTERN_PROMOTE_FREQUENCY` (20) into `knowledge/entries/` automatically,
+  instead of leaving them for human review.
+
 Expected record schema (missing keys degrade gracefully):
 
     {
@@ -34,6 +53,7 @@ Usage
     python nightly_template_promoter.py --base knowledge/base.jsonl \
         --templates knowledge/templates --report reports/template_proposals.md \
         --min-uses 20 --dry-run
+    python nightly_template_promoter.py --mine --promote
 """
 
 from __future__ import annotations
@@ -42,6 +62,7 @@ import argparse
 import collections
 import datetime as _dt
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -58,6 +79,10 @@ DEFAULT_BASE = "knowledge/base.jsonl"
 DEFAULT_TEMPLATES_DIR = "knowledge/templates"
 DEFAULT_REPORT = "reports/template_proposals.md"
 
+#: pattern-miner output locations.
+DEFAULT_CANDIDATES_DIR = "knowledge/candidates"
+DEFAULT_ENTRIES_DIR = "knowledge/entries"
+
 #: A sequence must be used STRICTLY more than this many times.
 MIN_USES = 20
 #: A sequence must have this success rate (inclusive) to be promoted.
@@ -68,6 +93,13 @@ PLACEHOLDER_MIN_VARIANTS = 2
 MAX_OBSERVED_VALUES = 6
 #: Template body guard rails.
 MAX_TEMPLATE_BYTES = 64 * 1024
+
+#: pattern-miner: a (sequence, schema) cluster must occur at least this often.
+PATTERN_MIN_FREQUENCY = 5
+#: pattern-miner: candidates at or above this frequency are auto-promoted.
+PATTERN_PROMOTE_FREQUENCY = 20
+#: pattern-miner: minimum frequency for `suggested_auto_apply`.
+PATTERN_AUTO_APPLY_FREQUENCY = 20
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 SAFE_ARG_RE = re.compile(r"[^A-Za-z0-9_]+")
@@ -130,70 +162,17 @@ class Candidate:
         return self.previous_body is None
 
 
-# --------------------------------------------------------------------------- #
-# Loading
-# --------------------------------------------------------------------------- #
+@dataclass
+class PatternCluster:
+    """One `(tool_sequence, input_schema_hash)` bucket produced by pattern-miner."""
 
+    pattern_name: str
+    task_type: str
+    sequence: Tuple[str, ...]
+    schema_hash: str
+    records: List[Record] = field(default_factory=list)
+    candidate_path: Optional[Path] = None
+    promoted_path: Optional[Path] = None
 
-def _coerce_tools(raw: Any) -> Tuple[str, ...]:
-    if raw is None:
-        return ()
-    if isinstance(raw, str):
-        parts = re.split(r"[>\u2192,\s]+", raw)
-        return tuple(p.strip() for p in parts if p.strip())
-    if isinstance(raw, (list, tuple)):
-        return tuple(str(t).strip() for t in raw if str(t).strip())
-    return (str(raw),)
-
-
-def _coerce_success(raw: Any) -> bool:
-    if isinstance(raw, bool):
-        return raw
-    if isinstance(raw, (int, float)):
-        return raw != 0
-    if isinstance(raw, str):
-        return raw.strip().lower() in {"1", "true", "yes", "y", "ok", "success"}
-    return False
-
-
-def _coerce_duration(raw: Any) -> Optional[int]:
-    if raw is None:
-        return None
-    try:
-        return int(round(float(raw)))
-    except (TypeError, ValueError):
-        return None
-
-
-def load_records(path: Path) -> List[Record]:
-    """Read the JSONL knowledge base, skipping blank/malformed lines."""
-    records: List[Record] = []
-    if not path.exists():
-        return records
-    with path.open("r", encoding="utf-8") as fh:
-        for line_no, line in enumerate(fh, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                print(f"[warn] base.jsonl:{line_no}: malformed JSON — skipped", file=sys.stderr)
-                continue
-            if not isinstance(obj, dict):
-                continue
-            tools = _coerce_tools(
-                obj.get("tools") or obj.get("tool_sequence") or obj.get("sequence")
-            )
-            if not tools:
-                continue
-            args = obj.get("args")
-            if not isinstance(args, dict):
-                args = {}
-            records.append(
-                Record(
-                    ts=str(obj.get("ts", "")),
-                    task_type=str(obj.get("task_type") or obj.get("type") or "unknown"),
-                    tools=tools,
-                    success=_coerce_success(
-                        obj.get("success",
+    @property
+    def frequency(self) -> int:

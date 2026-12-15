@@ -1,0 +1,233 @@
+```python
+"""dashboard_widgets.py
+
+Dashboard widget: "Throughput vs Learning"
+
+Dual-axis time series:
+  left axis  - tasks completed per day (bars)
+  right axis - KB entries created per day (line) and KB lookup hit-rate (line)
+
+Overlays a shaded "learning gap" region wherever task volume is high and KB
+growth is zero, plus a summary badge reading "KB empty - no compounding".
+
+Wired to the same data source as kb-stats.py (see SHARED_SOURCE below) so the
+widget and the stats script can never disagree.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+# --------------------------------------------------------------------------
+# Shared data source (identical to kb-stats.py)
+# --------------------------------------------------------------------------
+
+SHARED_SOURCE = os.environ.get(
+    "KB_DATA_SOURCE",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "kb.db"),
+)
+
+# A day counts as "high task volume" at or above this many completed tasks.
+HIGH_VOLUME_THRESHOLD = 5
+
+# Hit-rate at or below this is treated as "no learning signal".
+IDLE_HIT_RATE = 0.0
+
+
+@dataclass
+class DayPoint:
+    day: date
+    tasks_completed: int = 0
+    kb_entries_created: int = 0
+    kb_lookups: int = 0
+    kb_lookup_hits: int = 0
+
+    @property
+    def hit_rate(self) -> float:
+        if self.kb_lookups == 0:
+            return 0.0
+        return self.kb_lookup_hits / self.kb_lookups
+
+
+@dataclass
+class Series:
+    points: List[DayPoint] = field(default_factory=list)
+
+    # -- derived helpers -------------------------------------------------
+    @property
+    def days(self) -> List[date]:
+        return [p.day for p in self.points]
+
+    @property
+    def task_totals(self) -> List[int]:
+        return [p.tasks_completed for p in self.points]
+
+    @property
+    def kb_created(self) -> List[int]:
+        return [p.kb_entries_created for p in self.points]
+
+    @property
+    def hit_rates(self) -> List[float]:
+        return [p.hit_rate for p in self.points]
+
+    def learning_gaps(self, high_volume: int = HIGH_VOLUME_THRESHOLD) -> List[Tuple[date, date]]:
+        """Contiguous spans where task volume is high and KB growth is zero."""
+        gaps: List[Tuple[date, date]] = []
+        start: Optional[date] = None
+        for p in self.points:
+            is_gap = p.tasks_completed >= high_volume and p.kb_entries_created == 0
+            if is_gap and start is None:
+                start = p.day
+            elif not is_gap and start is not None:
+                gaps.append((start, prev_day))
+                start = None
+            prev_day = p.day
+        if start is not None:
+            gaps.append((start, self.points[-1].day))
+        return gaps
+
+    def kb_is_empty(self) -> bool:
+        return sum(p.kb_entries_created for p in self.points) == 0
+
+
+# --------------------------------------------------------------------------
+# Loading
+# --------------------------------------------------------------------------
+
+def load_series(
+    source: str = SHARED_SOURCE,
+    start: Optional[date] = None,
+    end: Optional[date] = None,
+) -> Series:
+    """Read the same tables kb-stats.py reads: tasks and kb_entries."""
+    end = end or date.today()
+    start = start or (end - timedelta(days=29))
+
+    if source.endswith(".json"):
+        return _load_json(source, start, end)
+    return _load_sqlite(source, start, end)
+
+
+def _blank_range(start: date, end: date) -> Series:
+    series = Series()
+    day = start
+    while day <= end:
+        series.points.append(DayPoint(day=day))
+        day += timedelta(days=1)
+    return series
+
+
+def _load_sqlite(source: str, start: date, end: date) -> Series:
+    series = _blank_range(start, end)
+    index = {p.day: p for p in series.points}
+
+    if not os.path.exists(source):
+        return series
+
+    con = sqlite3.connect(source)
+    con.row_factory = sqlite3.Row
+    try:
+        rows = con.execute(
+            """
+            SELECT date(completed_at) AS day,
+                   COUNT(*)           AS tasks_completed
+            FROM tasks
+            WHERE date(completed_at) BETWEEN ? AND ?
+            GROUP BY day
+            """,
+            (start.isoformat(), end.isoformat()),
+        ).fetchall()
+        for r in rows:
+            if r["day"] in index:
+                index[r["day"]].tasks_completed = r["tasks_completed"]
+
+        rows = con.execute(
+            """
+            SELECT date(created_at) AS day,
+                   COUNT(*)         AS kb_entries_created
+            FROM kb_entries
+            WHERE date(created_at) BETWEEN ? AND ?
+            GROUP BY day
+            """,
+            (start.isoformat(), end.isoformat()),
+        ).fetchall()
+        for r in rows:
+            if r["day"] in index:
+                index[r["day"]].kb_entries_created = r["kb_entries_created"]
+
+        rows = con.execute(
+            """
+            SELECT date(looked_up_at)                    AS day,
+                   COUNT(*)                              AS kb_lookups,
+                   SUM(CASE WHEN hit = 1 THEN 1 ELSE 0 END) AS kb_lookup_hits
+            FROM kb_lookups
+            WHERE date(looked_up_at) BETWEEN ? AND ?
+            GROUP BY day
+            """,
+            (start.isoformat(), end.isoformat()),
+        ).fetchall()
+        for r in rows:
+            if r["day"] in index:
+                index[r["day"]].kb_lookups = r["kb_lookups"] or 0
+                index[r["day"]].kb_lookup_hits = r["kb_lookup_hits"] or 0
+    finally:
+        con.close()
+
+    return series
+
+
+def _load_json(source: str, start: date, end: date) -> Series:
+    series = _blank_range(start, end)
+    index = {p.day: p for p in series.points}
+    if not os.path.exists(source):
+        return series
+    with open(source, "r", encoding="utf-8") as fh:
+        payload: Dict[str, Any] = json.load(fh)
+    for row in payload.get("days", []):
+        key = date.fromisoformat(row["day"])
+        if key in index:
+            p = index[key]
+            p.tasks_completed = int(row.get("tasks_completed", 0))
+            p.kb_entries_created = int(row.get("kb_entries_created", 0))
+            p.kb_lookups = int(row.get("kb_lookups", 0))
+            p.kb_lookup_hits = int(row.get("kb_lookup_hits", 0))
+    return series
+
+
+# --------------------------------------------------------------------------
+# Rendering (SVG, no external deps)
+# --------------------------------------------------------------------------
+
+WIDTH = 960
+HEIGHT = 320
+MARGIN_L = 56
+MARGIN_R = 56
+MARGIN_T = 48
+MARGIN_B = 40
+PLOT_W = WIDTH - MARGIN_L - MARGIN_R
+PLOT_H = HEIGHT - MARGIN_T - MARGIN_B
+
+BAR_COLOR = "#4c78a8"
+KB_LINE_COLOR = "#f58518"
+HIT_LINE_COLOR = "#54a24b"
+GAP_COLOR = "#e45756"
+
+
+def render_svg(series: Series, high_volume: int = HIGH_VOLUME_THRESHOLD) -> str:
+    n = max(len(series.points), 1)
+    max_tasks = max(series.task_totals + [1])
+    max_kb = max(series.kb_created + [1])
+
+    def x(i: int) -> float:
+        return MARGIN_L + (i + 0.5) * (PLOT_W / n)
+
+    def y_tasks(v: int) -> float:
+        return MARGIN_T + PLOT_H - (v / max_tasks) * PLOT_H
+
+    def y_right(v: float) -> float:
+        return MARGIN_T + PLOT_H - v * P

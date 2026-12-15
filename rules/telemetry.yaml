@@ -1,0 +1,101 @@
+```python
+"""Degenerate signal detection for the reporting pipeline.
+
+When a reporting window reports success_rate == 1.0 and failed_tasks == 0
+three times in a row, pass/fail metrics carry no information any more.  The
+reporter then switches to quality metrics: p50/p95 latency, retry count,
+token/cost per task, and manual-override count.  A WARNING line is emitted so
+operators know the dashboard changed mode.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Iterable, List, Sequence
+
+SATURATION_THRESHOLD = 3
+WARNING_LINE = "success rate is saturated; switching to quality metrics"
+
+
+@dataclass
+class Window:
+    success_rate: float
+    failed_tasks: int
+    p50_latency_ms: float = 0.0
+    p95_latency_ms: float = 0.0
+    retry_count: int = 0
+    tokens_per_task: float = 0.0
+    cost_per_task: float = 0.0
+    manual_overrides: int = 0
+
+
+@dataclass
+class DegenerateSignalTracker:
+    """Tracks consecutive saturated windows and the resulting report mode."""
+
+    threshold: int = SATURATION_THRESHOLD
+    consecutive_saturated: int = 0
+    quality_mode: bool = False
+    _mode_switched: bool = field(default=False, init=False)
+
+    def _is_saturated(self, window: Window) -> bool:
+        return window.success_rate == 1.0 and window.failed_tasks == 0
+
+    def observe(self, window: Window) -> List[str]:
+        """Record a window and return any WARNING lines to emit."""
+        warnings: List[str] = []
+
+        if self._is_saturated(window):
+            self.consecutive_saturated += 1
+        else:
+            self.consecutive_saturated = 0
+            if self.quality_mode:
+                self.quality_mode = False
+                self._mode_switched = False
+
+        if (
+            not self._mode_switched
+            and self.consecutive_saturated >= self.threshold
+        ):
+            self.quality_mode = True
+            self._mode_switched = True
+            warnings.append(f"WARNING: {WARNING_LINE}")
+
+        return warnings
+
+    def observe_all(self, windows: Iterable[Window]) -> List[str]:
+        warnings: List[str] = []
+        for window in windows:
+            warnings.extend(self.observe(window))
+        return warnings
+
+
+def render_report(windows: Sequence[Window],
+                  tracker: DegenerateSignalTracker | None = None) -> str:
+    """Render the report for `windows`, honouring the degenerate signal rule."""
+    tracker = tracker or DegenerateSignalTracker()
+    lines: List[str] = tracker.observe_all(windows)
+
+    if tracker.quality_mode:
+        for window in windows:
+            lines.append(
+                "quality: p50={p50:.1f}ms p95={p95:.1f}ms retries={r} "
+                "tokens/task={t:.2f} cost/task={c:.4f} overrides={o}".format(
+                    p50=window.p50_latency_ms,
+                    p95=window.p95_latency_ms,
+                    r=window.retry_count,
+                    t=window.tokens_per_task,
+                    c=window.cost_per_task,
+                    o=window.manual_overrides,
+                )
+            )
+    else:
+        for window in windows:
+            lines.append(
+                "pass/fail: success_rate={s:.4f} failed={f}".format(
+                    s=window.success_rate, f=window.failed_tasks
+                )
+            )
+
+    return "\n".join(lines)
+```
