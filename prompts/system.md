@@ -171,5 +171,3 @@ On **every** task, regardless of size or outcome, end your response with a fence
 task_type: <one of: code_change | debug | review | research | refactor | docs | ops | other>
 steps_taken:
   - <short imperative phrase>
-  - <at most 5 total>
-tools_used: <comma-separated tool names, or none

@@ -89,3 +89,14 @@ A task that clears every clause above but carries one or more criteria with `res
 ## 5. Independent Verification Rule and Per-`task_type` Exit Criteria
 
 **Rule: Success must be independently verified, not self-reported.** A task may be marked `success` only when a check independent of the executor's own narrative has
+
+## 6. Zero-Failure Suspicion Rule
+
+A task type that never fails is not thereby proven to be working. A perfect success record is equally consistent with correct execution and with a verification path that never actually looks at the result. Task types with a flawless record are therefore treated as **unproven**, not as trusted.
+
+**Trigger.** A task type is flagged `unverified` when **both** of the following hold:
+
+- it has executed **>= 50 times in a single day**, and
+- it has recorded a **100% success rate over the trailing 7 days** (zero `silent_failure`, zero `success_unverified`, zero FAILURE in that window).
+
+The flag is evaluated per `task_type`, not per task, and is re-evaluated daily. A
