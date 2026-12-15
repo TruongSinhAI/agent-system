@@ -1,0 +1,176 @@
+"""Nightly promotion/demotion rule engine for the knowledge base.
+
+Rules
+-----
+1. Promotion: when a (task_type, tool_sequence) pattern reaches count >= 5 in
+   ``knowledge/base.jsonl`` with zero near-misses, write it as a heuristic entry
+   to ``knowledge/heuristics.jsonl`` with fields::
+
+       {pattern, recommended_tools, avg_latency, confidence}
+
+   where ``confidence`` is ``count / total_of_type`` (total occurrences of that
+   task_type in the base log).
+
+2. Demotion: any heuristic whose near-miss rate exceeds 15% is flagged
+   ``needs_review: true`` for human review.
+
+Run as a nightly cron, e.g.::
+
+    17 3 * * *  cd /srv/kb && python -m src.kb.promote >> /var/log/kb-promote.log 2>&1
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Dict, Iterable, List, Sequence, Tuple
+
+BASE_PATH = os.environ.get("KB_BASE", "knowledge/base.jsonl")
+HEURISTICS_PATH = os.environ.get("KB_HEURISTICS", "knowledge/heuristics.jsonl")
+
+PROMOTION_MIN_COUNT = 5
+NEAR_MISS_RATE_LIMIT = 0.15
+
+
+@dataclass
+class PatternStat:
+    task_type: str
+    tool_sequence: Tuple[str, ...]
+    count: int = 0
+    near_misses: int = 0
+    latencies: List[float] = field(default_factory=list)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _read_jsonl(path: str) -> List[dict]:
+    if not os.path.exists(path):
+        return []
+    entries: List[dict] = []
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entries.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                print(f"[warn] {path}:{lineno}: skipping malformed line ({exc})")
+    return entries
+
+
+def _write_jsonl(path: str, entries: Iterable[dict]) -> None:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        for entry in entries:
+            fh.write(json.dumps(entry, sort_keys=False) + "\n")
+    os.replace(tmp, path)
+
+
+def _key(entry: dict) -> Tuple[str, Tuple[str, ...]]:
+    tools = entry.get("tools") or entry.get("tool_sequence") or []
+    return (entry.get("task_type", ""), tuple(tools))
+
+
+def aggregate(base_entries: Sequence[dict]) -> Dict[Tuple[str, Tuple[str, ...]], PatternStat]:
+    stats: Dict[Tuple[str, Tuple[str, ...]], PatternStat] = defaultdict(
+        lambda: PatternStat(task_type="", tool_sequence=())
+    )
+    for entry in base_entries:
+        key = _key(entry)
+        stat = stats[key]
+        stat.task_type, stat.tool_sequence = key
+        stat.count += 1
+        if entry.get("near_miss"):
+            stat.near_misses += 1
+        latency = entry.get("latency") or entry.get("latency_ms")
+        if latency is not None:
+            stat.latencies.append(float(latency))
+    return stats
+
+
+def promote(stats: Dict[Tuple[str, Tuple[str, ...]], PatternStat],
+            totals_of_type: Dict[str, int]) -> List[dict]:
+    """Return heuristic entries that satisfy the promotion rule."""
+    promoted: List[dict] = []
+    for stat in stats.values():
+        if stat.count < PROMOTION_MIN_COUNT or stat.near_misses != 0:
+            continue
+        total = totals_of_type.get(stat.task_type, 0) or stat.count
+        avg_latency = sum(stat.latencies) / len(stat.latencies) if stat.latencies else None
+        promoted.append({
+            "pattern": {
+                "task_type": stat.task_type,
+                "tool_sequence": list(stat.tool_sequence),
+            },
+            "recommended_tools": list(stat.tool_sequence),
+            "avg_latency": avg_latency,
+            "confidence": stat.count / total,
+            "promoted_at": _now(),
+            "source_count": stat.count,
+            "needs_review": False,
+        })
+    return promoted
+
+
+def demote(heuristics: Sequence[dict], base_entries: Sequence[dict]) -> List[dict]:
+    """Flag heuristics whose observed near-miss rate exceeds 15%."""
+    misses: Dict[Tuple[str, Tuple[str, ...]], int] = defaultdict(int)
+    seen: Dict[Tuple[str, Tuple[str, ...]], int] = defaultdict(int)
+    for entry in base_entries:
+        key = _key(entry)
+        seen[key] += 1
+        if entry.get("near_miss"):
+            misses[key] += 1
+
+    updated: List[dict] = []
+    for heur in heuristics:
+        pat = heur.get("pattern", {})
+        key = (pat.get("task_type", ""), tuple(pat.get("tool_sequence", [])))
+        total = seen.get(key, 0)
+        rate = (misses.get(key, 0) / total) if total else 0.0
+        heur = dict(heur)
+        heur["near_miss_rate"] = rate
+        if rate > NEAR_MISS_RATE_LIMIT:
+            heur["needs_review"] = True
+            heur["flagged_at"] = _now()
+        updated.append(heur)
+    return updated
+
+
+def run(base_path: str = BASE_PATH, heuristics_path: str = HEURISTICS_PATH) -> None:
+    base_entries = _read_jsonl(base_path)
+    stats = aggregate(base_entries)
+
+    totals_of_type: Dict[str, int] = defaultdict(int)
+    for stat in stats.values():
+        totals_of_type[stat.task_type] += stat.count
+
+    existing = _read_jsonl(heuristics_path)
+    existing_keys = {
+        (h.get("pattern", {}).get("task_type", ""),
+         tuple(h.get("pattern", {}).get("tool_sequence", [])))
+        for h in existing
+    }
+
+    new_heuristics = [h for h in promote(stats, totals_of_type)
+                      if (h["pattern"]["task_type"], tuple(h["recommended_tools"]))
+                      not in existing_keys]
+
+    merged = existing + new_heuristics
+    final = demote(merged, base_entries)
+
+    _write_jsonl(heuristics_path, final)
+    print(f"[promote] base={len(base_entries)} new={len(new_heuristics)} "
+          f"heuristics={len(final)} "
+          f"flagged={sum(1 for h in final if h.get('needs_review'))}")
+
+
+if __name__ == "__main__":
+    run()
