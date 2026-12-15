@@ -42,6 +42,13 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         the entry, and the promotion is stamped with the current UTC
         time. Refuses to touch ids that are not on disk.
 
+    python -m src.cli kb promote --signature <hash> --note "..."
+        Hand-write a rule straight from a trace, with no entry to promote.
+        `--signature <hash>` is the trace signature the rule is distilled
+        from and `--note "..."` is the rule body; the entry is written
+        with kind `rule`, status `promoted`, and a hit count of one so the
+        hand-authored rule is retrievable immediately.
+
     python -m src.cli kb retire <entry_id>
         Mark an entry `retired` so it drops out of retrieval and listing
         defaults while its record stays on disk for audit. Idempotent.
@@ -73,19 +80,22 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         Nothing is written; promotion stays a human/agent decision made
         through `kb promote`.
 
-    python -m src.cli kb query <text> [--top-k 5]
-        Hybrid retrieval over `kb/base.jsonl`: BM25 over the indexed
-        fields blended with cosine similarity over stored embeddings,
-        rescaled to a 0..1 confidence. Prints the matching patterns with
-        their confidence, kind, and hit count.
+    python -m src.cli kb query <text> [--k 5] [--min-score 0.6]
+        Hybrid retrieval over `knowledge_base/entries`: a BM25 pass over
+        the indexed fields blended with cosine similarity over stored
+        embeddings when an embedder is available. `--k` caps the result
+        set at the top-K entries and `--min-score` drops anything scoring
+        below the threshold. Prints the ranked entries with their
+        `task_signature` and reuse count (hit count) so an operator can
+        see at a glance which precedents have actually paid off.
 
-Wiring: `kb search` is called from the agent's preflight, which injects the
-top-3 matching entries into the system prompt as `precedent` context before
-task execution, and logs the injected entry ids on the resulting episode
-record so retrieval precision can be measured over time. The group is
-registered by `register_kb()` from the main argparse entrypoint in
-`src/cli/__main__.py`, alongside the existing `run`, `plan`, and `doctor`
-commands.
+Wiring: `kb query` is called from the agent bootstrap, which takes the
+top-3 retrieved entries and injects them into the system prompt under a
+`## Prior successful approaches` block before task execution, and logs the
+entry IDs that were actually cited on the resulting task result record so
+retrieval usefulness is measurable over time. The group is registered by
+`register_kb()` from the main argparse entrypoint in `src/cli/__main__.py`,
+alongside the existing `run`, `plan`, and `doctor` commands.
 """
 
 from __future__ import annotations
