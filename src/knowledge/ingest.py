@@ -140,15 +140,4 @@ Eight responsibilities live in this module:
    A **nightly compaction job** (``python scripts/compact_kb.py``, scheduled at
    03:00 local) then walks the store and applies two rules:
 
-   * entries with ``hit_count >= 3`` are **promoted** into the curated
-     ``playbook`` section, carrying their ``winning_strategy`` and
-     ``tool_sequence`` forward as the canonical recipe for that task type;
-   * entries **untouched for 60 days
-
-8. **Automatic post-task ingestion hook (structured record + similarity
-   merge)** -- ``kb_ingest.record(task)`` is registered on the task executor's
-   completion path and fires on **every** completed task, writing one
-   structured record to the knowledge base::
-
-       {
-         task_id, timestamp, normalized_intent, tool_calls
+   * entries with ``hit

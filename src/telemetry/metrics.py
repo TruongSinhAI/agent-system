@@ -69,3 +69,29 @@ reflects recent behaviour.
 ``metrics regress --baseline 7d`` compares the current window against the
 prior 7-day baseline and alerts when p95 latency or mean token cost rises
 by more than 25%.
+
+### Slow success detector
+
+Alongside the existing pass/fail counter, a slow success detector watches
+for tasks that complete successfully but do so expensively.  For every
+completed task it records three fields into a rolling 7-day window:
+
+- ``duration_ms`` -- wall-clock duration of the task,
+- ``token_cost`` -- total token cost across all attempts,
+- ``tool_call_count`` -- number of tool invocations made.
+
+On each write the window is recomputed per ``task_type``, yielding a p50
+and a p95 for both ``duration_ms`` and ``token_cost``.  A task is flagged
+as a ``degraded_success`` when it exceeds **2x** its task type's p95
+duration **or** **3x** its task type's p95 token cost; either condition
+alone is sufficient.  Flagged tasks are emitted to a separate
+``degraded_success`` counter rather than the pass/fail counter, so a
+slow-but-correct run never registers as a failure and never disappears
+from view.
+
+The daily digest surfaces both counters on one line, e.g.
+``failed: 0, degraded: N``, where ``N`` is the number of
+``degraded_success`` events recorded in the last 24 hours.  A non-zero
+``degraded`` count with a zero ``failed`` count is the signature this
+detector exists to catch: the pipeline is green while individual tasks
+have drifted well past their own baseline.

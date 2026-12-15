@@ -1,3 +1,7 @@
+{% if kb_context %}Prior successful approaches for similar tasks:
+{% for e in kb_context %}- {{ e.summary }} (used {{ e.seen_count }}x, avg {{ e.duration_ms }}ms)
+{% endfor %}{% else %}No prior entries match this task; proceed with standard planning and record the trajectory on completion.{% endif %}
+Prefer the shortest recorded tool sequence among retrieved entries unless the task requires otherwise. Note any deviation from a retrieved entry in the final result so it gets recorded.
 {% if kb_hits %}### Relevant prior knowledge (score >= 0.35)
 {% for e in kb_hits %}- [{{ e.task_type }}] {{ e.output_summary }}
 {% endfor %}{% else %}### Relevant prior knowledge: none found; proceed from first principles and emit a `kb_gap: true` flag in the result record.{% endif %}

@@ -8,7 +8,8 @@
       "widgets": [
         "knowledge.growth",
         "cost.latency",
-        "unverified.successes"
+        "unverified.successes",
+        "task.patterns"
       ]
     }
   ],
@@ -116,6 +117,19 @@
         "link_to": "/tasks/{task_id}"
       },
       "empty_state": "No tasks flagged by the silent_failure rule in the last 24h."
-    }
-  }
-}
+    },
+    "task.patterns": {
+      "id": "task.patterns",
+      "title": "Recurring Task Patterns",
+      "type": "TaskPatternWidget",
+      "row": "reliability",
+      "size": { "w": 8, "h": 4 },
+      "cluster": {
+        "source": "tasks",
+        "filter": "status == 'completed'",
+        "window": "today",
+        "keys": ["task_type", "tool_sequence"],
+        "normalize": {
+          "tool_sequence": {
+            "collapse_consecutive_duplicates": true,
+            "strip_variables":
