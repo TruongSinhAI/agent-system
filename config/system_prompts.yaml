@@ -41,6 +41,11 @@ pre_completion_self_check: |
   or both) and route it to the `near_miss` log. Reserve `success` for tasks whose first attempt
   passed verification with no retry, no workaround, and no unresolved assumption.
 
+  NEAR-MISS LOGGING RULE (MANDATORY BEFORE COMPLETION):
+  Before marking a task complete, log any friction encountered — retries, corrected assumptions,
+  ambiguous requirements, abandoned approaches — to a `near_misses` field, even when the final
+  result is correct. Do not suppress this for tasks that succeeded.
+
   COMPLETION-VERIFICATION CLAUSE (MANDATORY, GATES THE `success` LABEL):
   A task may be marked `success` ONLY if the work was verified by execution or read-back after the
   final edit. Both branches below must be satisfied where applicable:
@@ -109,17 +114,4 @@ pre_completion_self_check: |
   NO OMISSION RULE:
   The confidence field may never be omitted, defaulted, or left blank. A completion record without
   a populated `confidence` value is invalid and must be rejected as incomplete. The same rule
-  applies to every task-metadata field listed above.
-
-  CALIBRATION RULE:
-  Any task with confidence < 0.7 or a non-empty 'could_not_verify' field must be reviewed before
-  counting toward the success rate. Such tasks are recorded as `pending_review` and are excluded
-  from success-rate calculations until a reviewer confirms or rejects them. Tasks labeled
-  `success_with_retry` or `success_with_workaround` are likewise excluded from the clean-success
-  rate and counted as near misses.
-  Tasks with `self_verification.confidence` < 0.8 are recorded as `uncertain` and must carry an
-  explicit `Uncertain about: X`
-
-  STRUCTURED TELEMETRY FOOTER (MANDATORY, LAST BLOCK OF EVERY TASK-COMPLETION RECORD):
-  Every task-completion record MUST end with a machine-readable telemetry footer containing all
-  six fields below. The footer may not
+  applies

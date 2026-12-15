@@ -47,6 +47,21 @@ weekly_summary_report:
     source: near_miss_logging_record_cause
     one_line_per_cause: true
     aggregation: group_by_cause_with_count
+  success_rate_report:
+    required: true
+    report_both_figures_side_by_side: true
+    headline_figure: verified_success_rate
+    headline_success_rate:
+      name: verified_success_rate
+      basis: task_records_with_machine_checkable_criterion_passed
+      excludes_self_reported: true
+    secondary_figure: self_reported_success_rate
+    self_reported_success_rate:
+      name: self_reported_success_rate
+      basis: task_records_tagged_self_reported
+      includes_self_reported: true
+    side_by_side_output_required: true
+    never_report_headline_without_secondary: true
 
 success_definition:
   operational: verification_passed_and_recorded
@@ -191,20 +206,14 @@ verification_gate:
   required_command_source: project_configured_scripts
   commands_must
 
-success_criteria:
-  version: 3
-  replaces_implicit_success_definition: true
-  explicit_and_falsifiable: true
-  recording_rule: task_recorded_as_success_only_when_its_gate_returns_true
-  gate_must_be_machine_checkable: true
-  minimum_gates_per_task_class: 1
-  no_applicable_gate_outcome: unverified
-  unverified_is_not_success: true
-  unverified_excluded_from_success_counts: true
-  never_reclassify_unverified_as_success: true
-  verifiable_evidence_required_before_success: true
+completion_criterion:
+  required_on_every_task_record: true
   applies_to: every_task
-  minimum_evidence_items_per_task: 3
-  required_evidence_items:
-    - executable_check
-    - captured_check_output
+  machine_checkable_required: true
+  recorded_at: task_start
+  recorded_before_execution: true
+  recorded_before_success_claim: true
+  after_the_fact_recording_is_invalid: true
+  criterion_changing_mid_task_requires_rerecording_at_start: true
+  accepted_criterion_types:
+    - test_exit_code
