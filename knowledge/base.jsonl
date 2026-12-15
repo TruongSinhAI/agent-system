@@ -2,84 +2,68 @@
 
 Append-only JSONL store of reusable task insights. One record per line.
 
-The store used to be empty (0 entries) while 954 tasks completed successfully today — 100% of the system's learning
-signal was being discarded. A post-task hook now closes that gap: it appends one structured record per completed task,
-and a nightly promotion job turns repeated, fully-successful clusters into permanent `pattern` records. The base is
-seeded today by backfilling from the existing 972-task run log, so it starts with 972 records instead of 0.
+The store used to be empty (0 entries) while tasks completed successfully — 100% of the system's learning signal
+was being discarded. It is now bootstrapped: a nightly auto-ingest job appends one structured record per completed
+task, and the base is seeded by backfilling the last 7 days of run logs (993 tasks), so it starts with 993 records
+instead of 0. The health report now carries a `kb_stats` block so `Total entries: 0` can no longer occur silently.
 
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
-- Success-capture pipeline: after every task completes with `status=success`, appends exactly one structured entry to
-  `knowledge/base.jsonl` (schema below)
-- Post-task hook: runs at the end of every completed task and appends exactly one JSONL record per task to
-  `knowledge/base.jsonl` with the hook schema below; `outcome` is `"success"` for completed tasks
-- Seed flag: `--seed-kb` performs the backfill from the 972-task run log idempotently (dedupe on `task_id`)
+- Auto-ingest job: nightly, writes exactly one record per completed task to `knowledge/base.jsonl` using the schema
+  below; `outcome` is `"success"` for completed tasks
+- Seed flag: `--seed-kb` performs the backfill from the last 7 days of run logs (993 tasks) idempotently (dedupe on
+  the dedupe key)
 - Cap: 5,000 entries
 - Eviction: LRU by least-referenced count — the least-referenced entries are dropped first when the cap is hit
-- Promotion job: nightly, clusters entries by `task_class` and promotes qualifying clusters into permanent
+- Promotion job: nightly, clusters entries by `task_type` and promotes qualifying clusters into permanent
   `pattern` records (see below)
 - Playbooks: `knowledge/playbooks/<intent_slug>.md` (consolidated entries emitted by `kb-compact`)
 - Retrieval hook: before planning a new task, queries the base by task-class and injects the top-3 highest-confidence
   entries into the system prompt as a `prior art` block
+- Health report: emits a `kb_stats` block (see below)
 
-## Success-capture pipeline
-
-After every task completes with `status=success`, one structured entry is appended to `knowledge/base.jsonl`:
-
-```json
-{"task_id": "<uuid>", "timestamp": "<ISO8601>", "task_type": "<normalized task type>", "prompt_hash": "<sha256(prompt[:512])>", "tool_calls": ["..."], "tokens_used": 0, "latency_ms": 0, "output_checksum": "<sha256(output)>", "tags": ["..."]}
-```
-
-- `task_id` — uuid, stable identifier for the completed task; the dedupe key for `--seed-kb`
-- `timestamp` — ISO8601 timestamp of task completion
-- `task_type` — normalized task type
-- `prompt_hash` — `sha256(prompt[:512])`
-- `tool_calls` — ordered list of tools invoked by the task
-- `tokens_used` — integer tokens consumed
-- `latency_ms` — integer wall-clock duration of the task
-- `output_checksum` — checksum of the task's output
-- `tags` — list of tags attached to the task
-
-Tasks that do not complete with `status=success` append nothing.
-
-## Backfill / `--seed-kb`
-
-`--seed-kb` backfills `knowledge/base.jsonl` from the existing 972-task run log so the empty knowledge base starts
-with 972 records instead of 0. The backfill is idempotent: it dedupes on `task_id`, so re-running the flag never
-appends a second line for a task already present. Records already in the base are skipped; only unseen `task_id`
-values are appended.
-
-## Post-task hook record schema (append-only JSONL)
+## Auto-ingest record schema (append-only JSONL)
 
 One record per line, no updates in place — a re-run appends, never rewrites:
 
 ```json
-{"id": "<uuid>", "ts": "<ISO8601>", "task_class": "<normalized task type>", "prompt_hash": "<sha256(prompt[:512])>", "tools_used": ["..."], "tokens": 0, "latency_ms": 0, "retries": 0, "outcome": "success", "extracted_rule": "<one-sentence generalizable heuristic>"}
+{"ts": "<ISO8601>", "task_type": "<normalized task type>", "prompt_hash": "<sha256(prompt[:512])>", "tool_sequence": ["..."], "duration_ms": 0, "tokens": 0, "retries": 0, "outcome": "success", "error_class": "<null or class name>"}
 ```
 
-- `id` — uuid, stable entry identifier
 - `ts` — ISO8601 timestamp of task completion
-- `task_class` — normalized task type
+- `task_type` — normalized task type
 - `prompt_hash` — `sha256(prompt[:512])`
-- `tools_used` — ordered list of tools used
+- `tool_sequence` — ordered list of tools invoked by the task
+- `duration_ms` — integer wall-clock duration of the task
 - `tokens` — integer tokens consumed
-- `latency_ms` — integer wall-clock duration of the task
 - `retries` — integer retry count
-- `outcome` — `"success"`
-- `extracted_rule` — one-sentence generalizable heuristic
+- `outcome` — `"success"` for completed tasks
+- `error_class` — `null` when `outcome` is `"success"`, otherwise the failure class
+
+## Backfill / `--seed-kb`
+
+`--seed-kb` backfills `knowledge/base.jsonl` from the last 7 days of run logs (993 tasks) so the empty knowledge base
+starts with 993 records instead of 0. The backfill is idempotent: it dedupes on the dedupe key, so re-running the
+flag never appends a second line for a key already present. Records already in the base are skipped; only unseen keys
+are appended.
+
+## Nightly auto-ingest job
+
+The nightly job walks every task completed since the last run and appends exactly one record per task to
+`knowledge/base.jsonl`. Tasks with no completion event append nothing.
 
 ## Nightly promotion job
 
-The nightly job clusters entries by `task_class` and promotes any cluster with `n >= 5` and 100% success into a
+The nightly job clusters entries by `task_type` and promotes any cluster with `n >= 5` and 100% success into a
 permanent record:
 
 - `type` — `"pattern"`
-- `task_class` — the cluster's normalized task type
+- `task_type` — the cluster's normalized task type
 - `n` — number of supporting entries in the cluster
 - `confidence` — `n/(n+5)`
 - `rule` — the cluster's distilled heuristic
 
-Promoted `pattern` records are permanent: they are not subject to the 5,000-entry LRU cap that applies to raw hook
+Promoted `pattern` records are permanent: they are not subject to the 5,000-entry LRU cap that applies to raw ingest
 records.
 
 ## Retrieval hook
@@ -87,9 +71,23 @@ records.
 Before planning a new task, query the base by task-class and inject the top-3 highest-confidence entries into the
 system prompt as a `prior art` block.
 
+## Health report `kb_stats`
+
+The health report now carries a `kb_stats` block so an empty base can no longer pass silently as
+`Total entries: 0`:
+
+- `total_entries` — line count of `knowledge/base.jsonl`
+- `backfilled` — number of records written by the last `--seed-kb` run
+- `ingested_last_night` — records appended by the last auto-ingest run
+- `patterns` — count of promoted `pattern` records
+- `by_task_type` — per-class entry counts
+- `stale_days` — days since the newest record's `ts`
+
+`total_entries: 0` is reported as a warning rather than an informational line.
+
 ## Dedupe
 
-Dedupe key is `normalized(task_class)` (lowercased, whitespace-collapsed, input shape canonicalized).
+Dedupe key is `normalized(task_type)` (lowercased, whitespace-collapsed, input shape canonicalized).
 On a re-run that produces the same key, the existing entry's reference count is incremented and `ts` updated instead
-of appending a duplicate line; a new key appends a new line. `--seed-kb` uses a separate key, `task_id`, and skips
-rather than increments for ids already present.
+of appending a duplicate line; a new key appends a new line. `--seed-kb` uses the same key and skips rather than
+increments for keys already present.
