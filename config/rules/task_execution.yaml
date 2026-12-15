@@ -1,0 +1,50 @@
+success_definition:
+  # Currently treats only exit-status as success. Extended below.
+  criteria:
+    - id: exit_status
+      description: Process exits with status 0.
+      required: true
+      pre_existing: true
+    - id: output_valid
+      description: Output is non-empty and validates against the task's declared schema.
+      required: true
+      checks:
+        - non_empty
+        - schema_valid
+    - id: no_degraded_mode
+      description: No fallback or degraded-mode flag is set for the run.
+      required: true
+      checks:
+        - fallback_flag_unset
+        - degraded_mode_flag_unset
+    - id: within_timeout_budget
+      description: Completion occurs within the task's declared timeout budget.
+      required: true
+      checks:
+        - elapsed_time_lte_declared_timeout
+
+  classification:
+    success:
+      requires_all_of: [exit_status, output_valid, no_degraded_mode, within_timeout_budget]
+    success_degraded:
+      # Tasks meeting only the exit-status condition (or any subset that
+      # excludes one or more of the extended criteria) are logged as
+      # success_degraded rather than success.
+      requires: [exit_status]
+      excluded_from_headline: true
+      record:
+        - which_criteria_failed
+        - degraded_reason
+    failure:
+      requires: [exit_status_not_zero]
+
+  reporting:
+    headline_figure:
+      metric: success_rate
+      denominator: all_tasks
+      numerator: tasks_classified_success
+      excludes: [success_degraded, failure]
+      target: 100%
+    degraded_tally:
+      reported_separately: true
+      never_counted_in_headline: true

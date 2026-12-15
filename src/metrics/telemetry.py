@@ -50,6 +50,35 @@ Each line is a single JSON object holding the raw record fields listed above
 most recent ``RETENTION_DAYS`` (90) daily records are kept; older records are
 pruned on every ``flush()`` / ``prune()`` call.
 
+Performance telemetry
+---------------------
+A second, purpose-built telemetry layer sits alongside the daily record stream
+and persists one line per task into::
+
+    metrics/telemetry.jsonl
+
+Each telemetry line carries the per-task performance fields only:
+
+  * ``latency_p50`` / ``latency_p95`` / ``latency_p99`` (ms)
+  * ``token_in`` / ``token_out``
+  * ``cost_usd``
+  * ``tool_call_count``
+  * ``retry_count``
+
+Telemetry is written by ``TelemetryCollector`` (see ``record()``), which is
+invoked from the same ``finally`` block as ``MetricsCollector`` so that both
+streams stay in lock-step. Telemetry lines are pruned on the same
+``RETENTION_DAYS`` horizon as the daily file.
+
+Regression alerts
+-----------------
+``TelemetryCollector.regression_alerts()`` compares the p95 latency of the most
+recent ``BASELINE_WINDOW_DAYS`` (7) days against the trailing 7-day baseline
+(the mean p95 of the preceding window) and raises an alert whenever the recent
+p95 rises by more than ``P95_REGRESSION_THRESHOLD`` (25%). Alerts are plain
+dictionaries (``metric``, ``baseline``, ``current``, ``delta_pct``,
+``threshold``) and are surfaced by the CLI and the dashboard widget.
+
 CLI
 ---
 The collector is exposed through::
@@ -68,11 +97,28 @@ which prints one row per day for the last ``DAILY_REPORT_DAYS`` (7) days with
 unscored bucket), followed by a 7-day trend delta line comparing the most
 recent day against the mean of the preceding days.
 
+The telemetry layer is exposed through::
+
+    agent metrics report --window 7d
+
+which prints one row per day for the requested window with ``volume``,
+``p50_latency_ms``, ``p95_latency_ms``, ``p99_latency_ms``, ``tokens_in``,
+``tokens_out``, ``cost_usd``, ``tool_calls`` and ``retries``, followed by the
+7-day p95 sparkline, the daily-cost sparkline and any regression alerts.
+
+Dashboard
+---------
+``dashboard_widgets()`` renders the performance widget: a 7-day sparkline of
+p95 latency and a 7-day sparkline of daily cost, displayed alongside the
+existing success-rate card. Regression alerts are rendered as a banner line
+directly beneath the sparklines.
+
 Wiring
 ------
-``MetricsCollector`` is wired into the task runner's ``finally`` block so that
-every code path -- success, exception, timeout and cancellation -- emits
-exactly one record; see ``agent/task_runner.py``.
+``MetricsCollector`` and ``TelemetryCollector`` are wired into the task runner's
+``finally`` block so that every code path -- success, exception, timeout and
+cancellation -- emits exactly one record to each stream; see
+``agent/task_runner.py``.
 """
 
 from __future__ import annotations
@@ -93,6 +139,15 @@ DAILY_REPORT_DAYS = 7
 QUALITY_BUCKETS = (1, 2, 3, 4, 5)
 
 OUTCOMES = ("completed", "failed", "timeout", "skipped")
+
+# -- performance telemetry layer -------------------------------------------
+
+TELEMETRY_FILE = Path("metrics/telemetry.jsonl")
+TELEMETRY_WINDOW_DAYS = 7
+BASELINE_WINDOW_DAYS = 7
+P95_REGRESSION_THRESHOLD = 0.25
+SPARKLINE_BUCKETS = 7
+SPARKLINE_RAMP = " .:-=+*#@"
 
 
 @dataclass
@@ -126,76 +181,4 @@ class TaskRecord:
         return self.tokens_in
 
     @property
-    def output_token_count(self) -> int:
-        return self.tokens_out
-
-    @property
-    def day(self) -> str:
-        return datetime.fromtimestamp(self.ts, tz=timezone.utc).date().isoformat()
-
-    @property
-    def total_tokens(self) -> int:
-        return self.tokens_in + self.tokens_out
-
-
-def percentile(samples: Sequence[float], q: float) -> float:
-    """Nearest-rank percentile over raw latency samples; 0.0 when empty."""
-    if not samples:
-        return 0.0
-    ordered = sorted(samples)
-    rank = max(1, min(len(ordered), math.ceil(q * len(ordered))))
-    return float(ordered[rank - 1])
-
-
-class MetricsCollector:
-    """Buffers raw per-task records and flushes them to ``metrics/daily.jsonl``."""
-
-    def __init__(self, daily_file: Path | str = DAILY_FILE) -> None:
-        self.daily_file = Path(daily_file)
-        self._buffer: List[TaskRecord] = []
-
-    # ------------------------------------------------------------------ write
-
-    def record(self, rec: TaskRecord) -> None:
-        """Buffer one task record. Called from the task runner's finally block."""
-        if rec.outcome not in OUTCOMES:
-            raise ValueError(f"unknown outcome {rec.outcome!r}")
-        if not 0 <= rec.quality_score <= 5:
-            raise ValueError(f"quality_score out of range: {rec.quality_score!r}")
-        self._buffer.append(rec)
-
-    def flush(self) -> int:
-        """Append buffered records to ``metrics/daily.jsonl``."""
-        if not self._buffer:
-            return 0
-        self.daily_file.parent.mkdir(parents=True, exist_ok=True)
-        with self.daily_file.open("a", encoding="utf-8") as fh:
-            for rec in self._buffer:
-                fh.write(json.dumps(asdict(rec), sort_keys=True) + "\n")
-        n = len(self._buffer)
-        self._buffer.clear()
-        self.prune()
-        return n
-
-    def prune(self) -> None:
-        """Drop records older than ``RETENTION_DAYS`` from the daily file."""
-        if not self.daily_file.exists():
-            return
-        cutoff = date.today() - timedelta(days=RETENTION_DAYS)
-        keep: List[str] = []
-        with self.daily_file.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                try:
-                    day = date.fromisoformat(str(data.get("day", "")))
-                except ValueError:
-                    continue
-                if day >= cutoff:
-                    keep.append(json.dumps(data, sort_keys=True))
-        tmp = self.daily_file.with_suffix(".
+    def output_token_count
