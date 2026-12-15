@@ -117,3 +117,22 @@ recoverable.
 ``kb stats`` is wired into the existing daily report, so KB growth (new entries
 per day, plus the by-``intent_class`` breakdown and KB age) is a visible metric
 alongside the other daily figures.
+
+A ``kb`` command group is registered in the main argparse/click entrypoint
+alongside the existing commands, exposing four subcommands::
+
+    kb ingest --since 7d
+    kb stats
+    kb promote --min-hits 3
+    kb export --format markdown --out docs/playbook.md
+
+``kb ingest --since 7d`` backfills the KB from historical telemetry, scanning
+the run logs for the last ``N`` days and appending every qualifying run as a new
+entry.  ``kb stats`` prints the entry count, the top-10 entries by
+``hit_count`` and the coverage percentage of task types (the share of task types
+that have at least one matching KB entry).  ``kb promote --min-hits 3`` moves
+every entry whose ``hit_count`` is at least ``3`` into the playbook, promoting
+frequently reused guidance into the standing procedure set.
+``kb export --format markdown --out docs/playbook.md`` serialises the KB as a
+Markdown playbook and writes it to the given path, producing a reviewable
+document of the current curated guidance.

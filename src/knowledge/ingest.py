@@ -117,3 +117,30 @@ Eight responsibilities live in this module:
    block, so it runs after every task regardless of success or failure and
    **never blocks or fails the task** -- exceptions are swallowed and logged at
    WARNING level (``kb.novelty.ingest.error``).
+
+7. **Automatic post-task writer + nightly compaction** -- ``kb_writer.record(task)``
+   is registered as a post-task hook and runs on **every** task completion.
+   It extracts a five-field projection of the finished task::
+
+       {
+         task_type, input_signature, winning_strategy, duration, tool_sequence
+       }
+
+   and **upserts** it into the knowledge base keyed by a *normalized
+   task-type hash* -- the lowercased, punctuation-stripped, stop-word-trimmed
+   ``task_type`` collapsed to a stable digest, so cosmetic variations of the
+   same task type land on one row.  If an entry already exists under that key
+   the writer **increments ``hit_count``** and **overwrites ``winning_strategy``
+   with the latest one** (the strategy that actually produced the winning
+   outcome), refreshing ``last_seen`` and the ``duration`` aggregate; if no
+   entry exists it **creates** one with ``hit_count: 1``.  The write is a
+   single read-modify-write guarded by the store's key lock, so concurrent
+   tasks of the same type cannot lose an increment.
+
+   A **nightly compaction job** (``python scripts/compact_kb.py``, scheduled at
+   03:00 local) then walks the store and applies two rules:
+
+   * entries with ``hit_count >= 3`` are **promoted** into the curated
+     ``playbook`` section, carrying their ``winning_strategy`` and
+     ``tool_sequence`` forward as the canonical recipe for that task type;
+   * entries **untouched for 60 days

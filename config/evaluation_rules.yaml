@@ -1,0 +1,62 @@
+```yaml
+# Success criteria definition
+# v2: replaces the binary pass/fail criterion with a scored rubric.
+
+success_definition_version: 2
+
+success_criteria:
+  output_valid:
+    type: boolean
+    required: true
+    description: Task output parses and satisfies the declared output schema.
+
+  completeness_score:
+    type: float
+    range: [0.0, 1.0]
+    threshold: 0.8
+    required: true
+    description: Fraction of required deliverables present and non-empty.
+
+  no_unresolved_placeholders:
+    type: boolean
+    required: true
+    description: >
+      Output contains no TODO, TBD, FIXME, <placeholder>, or
+      un-substituted template tokens.
+
+  tool_calls_within_budget:
+    type: boolean
+    required: true
+    description: Tool invocation count is at or below the per-task budget.
+
+  latency_within_p95:
+    type: boolean
+    required: true
+    description: End-to-end task latency is at or below the p95 latency target.
+
+status_reporting:
+  success:
+    condition: all_criteria_pass
+    description: >
+      A task reports 'success' only when every criterion above passes.
+  degraded:
+    condition: any_criterion_fails
+    description: >
+      Any failing criterion downgrades the task to 'degraded'.
+  failed:
+    condition: output_valid == false
+    description: >
+      An invalid output is reported as 'degraded' as well, but is excluded
+      from completeness_score aggregation.
+
+migration:
+  baseline_version: 1
+  baseline_measure: binary pass/fail
+  baseline_tasks: 654
+  baseline_success_rate: 1.0
+  note: >
+    Pre-v2 baseline is 654 tasks at 100% success under the old binary
+    criterion. That figure is not comparable to v2 results and must not be
+    silently diffed against them; report baseline and v2 numbers separately
+    until a v2 baseline is established.
+```
