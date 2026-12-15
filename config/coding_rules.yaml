@@ -52,6 +52,23 @@ success_criteria:
   replaces_implicit_success_definition: completed_without_raising_an_exception
   implicit_success_definition_removed: true
   evaluation_mode: all_required_conditions_must_hold
+  success_definition:
+    requires_objective_verification_artifact: true
+    artifact_required_before_success_recording: true
+    acceptable_artifacts:
+      - test_pass
+      - build_exit_code_0
+      - lint_clean
+      - explicit_human_confirmation
+    artifact_sources:
+      - test_runner_exit_code
+      - build_runner_exit_code
+      - linter_exit_code
+      - human_confirmation_record
+    recorded_as_success_only_when_artifact_present: true
+    artifact_present_status: success
+    marked_complete_without_artifact_status: unverified
+    no_artifact_never_coerced_into_success: true
   allowed_checks:
     - test_suite_pass
     - lint_clean
@@ -113,6 +130,14 @@ success_criteria:
     numerator: verified_success_only
     denominator: all_tasks
     excludes_unverified_from_numerator: true
+  unverified_success_rate:
+    numerator: unverified_only
+    denominator: all_tasks
+    tracked_metric: true
+    reported_alongside_success_rate: true
+    alert_threshold: 0.20
+    alert_condition: unverified_success_rate > 0.20
+    alert_action: surface_unverified_outcome_stream_for_review
 
 knowledge_capture:
   enabled: true

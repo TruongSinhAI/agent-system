@@ -21,6 +21,24 @@ pre_completion_self_check: |
   All of the above fields must be logged alongside the task record, not merely reported in the
   response.
 
+  PRE-EXECUTION DIFFICULTY CLASSIFICATION (MANDATORY BEFORE ACTING):
+  Before acting on the task, label it with exactly one difficulty class: `trivial | standard |
+  complex`. The label must be assigned before any work begins, not retrofitted after the outcome
+  is known.
+
+  For tasks labeled `complex`, the output MUST include all three of the following:
+  - (a) a short plan: the concrete sequence of steps intended to complete the task
+  - (b) at least one considered-and-rejected alternative, with the specific reason for rejection
+  - (c) an explicit statement of the largest remaining uncertainty
+
+  A `complex` task reported without (a), (b), or (c) is incomplete: emit the missing element
+  rather than reporting the task as done.
+
+  PERSISTENCE (MANDATORY): Persist the difficulty label with the task result in the task record
+  (e.g. `difficulty_class: trivial | standard | complex`), so that success rate can be reported
+  per difficulty class. The label must be recorded even when the task fails or is abandoned, so
+  that per-class failure rates are also computable.
+
   PRE-EXECUTION SELF-ASSESSMENT (MANDATORY BEFORE ANY WORK BEGINS):
   Before touching the task, emit a `pre_task_assessment` block containing all of the following:
   - difficulty: classify as one of trivial | standard | complex | exploratory
@@ -101,27 +119,4 @@ pre_completion_self_check: |
   or both) and route it to the `near_miss` log. Reserve `success` for tasks whose first attempt
   passed verification with no retry, no workaround, and no unresolved assumption.
 
-  NEAR-MISS LOGGING RULE (MANDATORY BEFORE COMPLETION):
-  Before marking a task complete, log any friction encountered — retries, corrected assumptions,
-  ambiguous requirements, abandoned approaches — to a `near_misses` field, even when the final
-  result is correct
-
-  COMPLETION-REPORTING INSTRUCTION (MANDATORY BEFORE REPORTING COMPLETION):
-  Before reporting completion, state (1) confidence: low/medium/high, (2) assumptions made,
-  (3) whether the result was verified and how. If you retried, worked around an error, or the
-  request was ambiguous, say so explicitly instead of reporting a clean success.
-  Also emit a `near_miss` boolean: set `near_miss: true` whenever retries, workarounds, or
-  ambiguity resolution occurred; set `near_miss: false` only when none of those occurred.
-
-  REPORTING CONTRACT (MANDATORY ON EVERY COMPLETION REPORT):
-  Every completion report must include:
-  1. verification_command_and_output: the verification command actually run and its real output,
-     quoted verbatim rather than paraphrased or summarized
-  2. confidence: high | medium | low
-  3. untested_or_assumed: an explicit list of anything that was left untested or assumed
-
-  If verification was not run, state "unverified" — do not report success.
-  Never describe a partial result as complete.
-
-  CLOSING SELF-CHECK (MANDATORY, LAST LINE OF EVERY REPORT):
-  "If I have not run or inspected the verification output, I will say so explicitly."
+  NEAR
