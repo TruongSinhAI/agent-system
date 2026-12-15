@@ -1,0 +1,104 @@
+# Knowledge-Base-Assisted Planning Procedure
+
+## Purpose
+
+This procedure governs how planning tasks are executed against the organization's knowledge base (KB). It ensures that prior work is reused rather than reinvented, and that every run leaves the KB better than it found it.
+
+---
+
+## Mandatory Pre-Flight Step
+
+**BEFORE planning, retrieve relevant prior art from the knowledge base.**
+
+1. Formulate 2–4 retrieval queries from the task statement (task type, domain, object being acted on, constraints).
+2. Retrieve the top matching procedures, checklists, and post-mortems.
+3. **If a matching procedure exists, reuse it.** Do not draft a new plan from scratch.
+4. **Note the deviation.** Where the retrieved procedure must be adapted — different scope, different environment, changed constraints, stale step — record an explicit deviation line in the plan:
+   - `DEVIATION: <step or section> — <retrieved behavior> → <planned behavior> — <reason>`
+5. If no matching procedure exists, record `NO MATCH` with the queries used, so future runs do not repeat the same search.
+
+## Mandatory Post-Flight Step
+
+**AFTER completing, append a one-line summary of anything newly learned that is not already recorded.**
+
+- The line is appended to the KB entry for the task, not to the plan document.
+- Format: `LEARNED: <single sentence> [ref: <task id>]`
+- If nothing new was learned, append `LEARNED: none` so the run is still accounted for.
+- Do not restate what the KB already records; the value of the line is the delta.
+
+---
+
+## Worked Example
+
+### Run 1 — Empty Store
+
+**Task:** Schedule a rolling restart of the three-node `payments-api` cluster.
+
+**Pre-flight retrieval:**
+```
+queries: ["rolling restart payments-api", "cluster node drain", "payments deploy runbook"]
+result:  NO MATCH  (0 procedures, 0 checklists)
+```
+
+**Plan:** Drafted from first principles — drain node, verify health, advance, repeat; plus rollback criteria and a comms notice.
+
+**Execution outcome:** Completed. Two findings surfaced that were not anticipated:
+- The health probe reports green before the node finishes draining in-flight transactions.
+- The comms template did not exist and had to be written inline.
+
+**Post-flight append:**
+```
+LEARNED: payments-api health probe goes green before in-flight drains complete; add a fixed 90s settle before advancing. [ref: TSK-1041]
+LEARNED: none of the comms templates covered service restarts; drafted payments-restart-notice.md. [ref: TSK-1041]
+```
+
+**Store state after Run 1:** 1 procedure, 1 checklist fragment, 2 learned lines.
+
+---
+
+### Run 2 — Populated Store
+
+**Task:** Schedule a rolling restart of the two-node `ledger-writer` cluster.
+
+**Pre-flight retrieval:**
+```
+queries: ["rolling restart payments-api", "cluster node drain", "payments deploy runbook"]
+result:  3 matches — TSK-1041 procedure (0.86), drain checklist (0.74),
+         payments-restart-notice.md (0.61)
+```
+
+**Plan:** TSK-1041 procedure reused wholesale. Adaptations recorded as deviations:
+
+```
+DEVIATION: Advance interval — retrieved: 90s settle after probe-green
+           → planned: 90s settle retained, unchanged. No deviation.
+DEVIATION: Node count — retrieved: 3 nodes → planned: 2 nodes; drain window
+           shortened from 2×90s to 1×90s. Reason: fewer nodes, single
+           maintenance window.
+DEVIATION: Comms notice — retrieved: payments-restart-notice.md
+           → planned: same template, audience changed to ledger-oncall.
+           Reason: different consumer group.
+```
+
+**Execution outcome:** Completed first pass with no rollback. The 90s settle held; the shortened drain window held.
+
+**Post-flight append:**
+```
+LEARNED: ledger-writer drains faster than payments-api (40s vs 90s) but the 90s settle is still required for probe lag. [ref: TSK-1042]
+```
+
+**Store state after Run 2:** Same procedure, now with a second reference and one new timing datum.
+
+---
+
+## What the Example Demonstrates
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Retrieval result | `NO MATCH` | 3 matches |
+| Plan origin | First principles | Reused TSK-1041 |
+| Deviation notes | N/A | 3 recorded |
+| New learned lines | 2 | 1 |
+| Marginal cost | Full drafting | Adaptation only |
+
+The value of the pre-flight step compounds. Run 1 paid the full cost of discovery and left the artifact behind; Run 2 paid only the cost of noticing where that artifact no longer fits — and said so explicitly, rather than silently improvising.

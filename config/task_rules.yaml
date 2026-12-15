@@ -1,0 +1,16 @@
+```yaml
+post_task:
+  # Emitted after every task completes, routed by outcome.
+  on_success:
+    emit_knowledge_candidate: true
+  on_failure:
+    emit_failure_postmortem: true
+
+  # Only run capture logic for tasks above this complexity threshold.
+  # Trivial one-step tasks (complexity 1) are skipped entirely.
+  min_task_complexity_for_capture: 2
+
+  # Guard against store bloat: at most 3 entries captured per task.
+  capture_budget:
+    max_entries_per_task: 3
+```

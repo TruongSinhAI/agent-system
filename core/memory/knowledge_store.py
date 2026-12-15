@@ -1,0 +1,92 @@
+# Auto-Extraction Pipeline
+
+Runs automatically after **every successful task** (i.e., any task whose final status is `success`). The pipeline harvests reusable knowledge from the completed run and persists it into the knowledge base so subsequent tasks can benefit without re-deriving it.
+
+## 1. Trigger
+
+```
+on_task_complete(task):
+    if task.status != SUCCESS:
+        return            # failures are handled by the error-avoidance extractor only
+    run_extraction(task)
+```
+
+## 2. Parse Phase
+
+From the completed task, extract the following four inputs:
+
+| Input | Source | Notes |
+|---|---|---|
+| **Input** | `task.input` | Normalized request text + structured parameters |
+| **Plan** | `task.plan` | Ordered step graph, dependencies, decision points |
+| **Tool calls** | `task.trace[]` | Tool name, arguments, return value, latency, status |
+| **Final output** | `task.output` | Result payload + any rendered artifacts |
+
+## 3. Extract Phase
+
+Produce reusable artifacts of four kinds:
+
+- **`entity`** — named objects, schemas, identifiers, and their relationships observed in the input/output.
+- **`parameter_default`** — argument values that were supplied or inferred and that produced a successful result; retained as candidate defaults for the originating tool.
+- **`tool_sequence`** — the ordered subsequence of tool calls that satisfied the plan, including argument bindings between steps.
+- **`error_avoidance_heuristic`** — preconditions, guard clauses, retries, or ordering constraints that prevented or recovered from a non-fatal error.
+
+Each artifact is embedded into a dense vector via the configured embedding model before upsert.
+
+## 4. Upsert Phase
+
+Knowledge base entries use the schema:
+
+```json
+{
+  "id": "kb_<uuid>",
+  "key": "<stable, human-readable identifier>",
+  "value": "<serialized artifact payload>",
+  "kind": "entity | parameter_default | tool_sequence | error_avoidance_heuristic",
+  "source_task_id": "<task.id>",
+  "embedding": "<float[]>",
+  "hit_count": 0,
+  "last_used_at": null,
+  "confidence": 0.0
+}
+```
+
+### Deduplication rule
+
+Before inserting, search the knowledge base for the nearest neighbors of the artifact embedding:
+
+```
+neighbors = kb.search(embedding, top_k=10)
+for n in neighbors:
+    if cosine_similarity(embedding, n.embedding) > 0.92:
+        merge(n, artifact)      # union of value fields, max(confidence), refresh last_used_at
+        n.hit_count += 1        # reinforce instead of inserting a near-duplicate
+        kb.update(n)
+        return
+kb.insert(artifact)
+```
+
+- **Cosine similarity > 0.92** ⇒ treat as a near-duplicate: **merge and increment `hit_count`**; do **not** insert.
+- **Cosine similarity ≤ 0.92** ⇒ insert as a new entry with `hit_count = 0`.
+
+### Merge semantics
+
+- `value`: deep-merge; scalar conflicts resolved in favor of the newer artifact, with `confidence` recomputed as a hit-count-weighted average.
+- `source_task_id`: replaced with the most recent contributing task; prior provenance retained in `value.provenance[]`.
+- `embedding`: refreshed to the merged centroid, re-normalized.
+- `last_used_at`: set to the current timestamp on both merge and retrieval.
+
+## 5. Retrieval
+
+On task start, candidate artifacts are fetched by embedding similarity against the task input, ranked by
+
+```
+score = cosine_similarity * log(1 + hit_count) * confidence
+```
+
+and injected into the planner as hints. Retrieved entries have `hit_count` and `last_used_at` updated.
+
+## 6. Failure Handling
+
+- Extraction errors are non-fatal: the task result is committed first, extraction runs asynchronously, and any exception is logged and discarded.
+- Entries whose `confidence` decays below threshold, or whose `last_used_at` exceeds the retention window, are eligible for pruning by the background compaction job.
