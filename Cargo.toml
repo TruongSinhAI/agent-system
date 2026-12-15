@@ -16,3 +16,7 @@ tiny_http = "0.12"
 
 [dev-dependencies]
 tempfile = "3.0"
+
+[lib]
+name = "agent_system"
+path = "src/lib.rs"
