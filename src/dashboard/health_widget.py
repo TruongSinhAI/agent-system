@@ -15,6 +15,23 @@ Integrity signals implemented:
   EMPTY_KB          alert   knowledge_entries == 0 and tasks > 20
   UNVERIFIED_RATIO  gauge   share of tasks lacking any verification gate
   COVERAGE          stat    % of distinct task_types exercised in the last 7 days
+
+Operator dashboard
+------------------
+
+:func:`render_health_widget` is backed by :class:`HealthWidget`, which renders
+four panels *beyond* the raw success rate:
+
+  1. Throughput trend  -- a 14-day sparkline with a 7-day moving average
+     overlaid, so a flat or decaying run is visible at a glance.
+  2. Latency profile   -- p50/p95/p99 histogram per task type.
+  3. Token spend       -- tokens burned per *successful* task, with the
+     week-over-week delta that exposes efficiency regressions.
+  4. Confidence banner -- degrades green -> amber -> red as
+     ``task_volume x quality_score`` falls, and explicitly warns when high
+     volume rests on unmeasured quality or an empty knowledge base.
+
+The same payload is available to scripts via ``metrics health --json``.
 """
 
 from __future__ import annotations
@@ -30,31 +47,4 @@ __all__ = [
     "Task",
     "HealthSnapshot",
     "HealthAlert",
-    "Gauge",
-    "HealthReport",
-    "SATURATED_RUN_LIMIT",
-    "EMPTY_KB_TASK_LIMIT",
-    "COVERAGE_WINDOW_DAYS",
-    "build_report",
-    "render_health_widget",
-    "cmd_health",
-    "register",
-    "main",
-]
-
-# --------------------------------------------------------------------------
-# Thresholds
-# --------------------------------------------------------------------------
-
-#: A streak strictly longer than this with zero failures means the metric is
-#: saturated (nothing is failing, so the number carries no information).
-SATURATED_RUN_LIMIT = 50
-
-#: With more tasks than this and an empty knowledge base, "success" is hollow.
-EMPTY_KB_TASK_LIMIT = 20
-
-#: Rolling window used by the coverage statistic.
-COVERAGE_WINDOW_DAYS = 7
-
-#: Gauge bands for UNVERIFIED_RATIO (upper bound, band name), evaluated in order.
-UNVERIFIED_BANDS: Tuple[Tuple[float, str],
+    "Gauge
