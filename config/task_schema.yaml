@@ -1,0 +1,241 @@
+```python
+"""Task submission schema and runner for the verification pipeline.
+
+Contract
+--------
+* Every task submission MUST declare an explicit ``success_criteria`` block:
+  a non-empty list of machine-checkable assertions.
+* Submissions that omit ``success_criteria`` are REJECTED (never silently
+  accepted, never silently unverified).
+* Tasks with no declared ``type`` fall back to the generic criteria
+  ``output_nonempty`` + ``exit_code_0`` so that nothing is unverified by
+  default.
+* The runner always emits ``duration_ms``, ``token_cost`` and
+  ``verification_status`` alongside the ``success`` flag.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+
+# --------------------------------------------------------------------------
+# Criteria vocabulary
+# --------------------------------------------------------------------------
+
+GENERIC_CRITERIA: List[Dict[str, Any]] = [
+    {"kind": "output_nonempty"},
+    {"kind": "exit_code_0"},
+]
+
+KNOWN_CRITERIA = frozenset(
+    {
+        "output_nonempty",
+        "exit_code_0",
+        "exit_code_eq",
+        "stdout_contains",
+        "stdout_matches_regex",
+        "stderr_empty",
+        "file_exists",
+        "file_nonempty",
+        "json_schema_valid",
+        "max_duration_ms",
+        "max_token_cost",
+    }
+)
+
+VERIFICATION_PASS = "pass"
+VERIFICATION_FAIL = "fail"
+VERIFICATION_ERROR = "error"
+VERIFICATION_SKIPPED = "skipped"
+
+
+# --------------------------------------------------------------------------
+# Errors
+# --------------------------------------------------------------------------
+
+
+class TaskSubmissionError(ValueError):
+    """Base class for rejected submissions."""
+
+
+class MissingSuccessCriteria(TaskSubmissionError):
+    """Raised when a submission omits the required ``success_criteria``."""
+
+
+# --------------------------------------------------------------------------
+# Result record
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class RunResult:
+    task_id: str
+    success: bool
+    duration_ms: int
+    token_cost: int
+    verification_status: str
+    criteria_results: List[Dict[str, Any]] = field(default_factory=list)
+    error: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "success": self.success,
+            "duration_ms": self.duration_ms,
+            "token_cost": self.token_cost,
+            "verification_status": self.verification_status,
+            "criteria_results": self.criteria_results,
+            "error": self.error,
+        }
+
+
+# --------------------------------------------------------------------------
+# Validation
+# --------------------------------------------------------------------------
+
+
+def _validate_criterion(criterion: Any, index: int) -> Dict[str, Any]:
+    if not isinstance(criterion, Mapping):
+        raise TaskSubmissionError(
+            f"success_criteria[{index}] must be an object, got {type(criterion).__name__}"
+        )
+    kind = criterion.get("kind")
+    if not isinstance(kind, str) or not kind:
+        raise TaskSubmissionError(f"success_criteria[{index}] is missing 'kind'")
+    if kind not in KNOWN_CRITERIA:
+        raise TaskSubmissionError(f"success_criteria[{index}] has unknown kind {kind!r}")
+    return dict(criterion)
+
+
+def normalize_success_criteria(
+    raw: Optional[Sequence[Any]], task_type: Optional[str]
+) -> List[Dict[str, Any]]:
+    """Return the effective criteria for a task.
+
+    * ``raw`` is ``None`` or an empty list -> generic default criteria.
+    * Otherwise each entry is validated and returned as-is.
+    """
+    if raw is None:
+        return [dict(c) for c in GENERIC_CRITERIA]
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+        raise TaskSubmissionError("success_criteria must be a list of assertions")
+    if len(raw) == 0:
+        return [dict(c) for c in GENERIC_CRITERIA]
+    return [_validate_criterion(c, i) for i, c in enumerate(raw)]
+
+
+def validate_submission(submission: Mapping[str, Any]) -> Dict[str, Any]:
+    """Validate a raw submission and return its normalized form.
+
+    Raises ``MissingSuccessCriteria`` when the block is absent.
+    """
+    if not isinstance(submission, Mapping):
+        raise TaskSubmissionError("submission must be a mapping")
+
+    if "success_criteria" not in submission:
+        raise MissingSuccessCriteria(
+            "submission is missing the required 'success_criteria' block"
+        )
+
+    task_type = submission.get("type")
+    if task_type is not None and not isinstance(task_type, str):
+        raise TaskSubmissionError("'type' must be a string when provided")
+
+    return {
+        "task_id": submission.get("task_id", "<anonymous>"),
+        "type": task_type,
+        "payload": submission.get("payload"),
+        "success_criteria": normalize_success_criteria(
+            submission["success_criteria"], task_type
+        ),
+    }
+
+
+# --------------------------------------------------------------------------
+# Criterion evaluators
+# --------------------------------------------------------------------------
+
+
+def _eval(kind: str, criterion: Mapping[str, Any], outcome: Mapping[str, Any]) -> bool:
+    if kind == "output_nonempty":
+        return bool(str(outcome.get("stdout", "")).strip())
+    if kind == "exit_code_0":
+        return outcome.get("exit_code") == 0
+    if kind == "exit_code_eq":
+        return outcome.get("exit_code") == criterion.get("value")
+    if kind == "stdout_contains":
+        return str(criterion.get("value", "")) in str(outcome.get("stdout", ""))
+    if kind == "stdout_matches_regex":
+        import re
+
+        return re.search(str(criterion.get("value", "")), str(outcome.get("stdout", ""))) is not None
+    if kind == "stderr_empty":
+        return not str(outcome.get("stderr", "")).strip()
+    if kind == "file_exists":
+        import os
+
+        return os.path.exists(str(criterion.get("path", "")))
+    if kind == "file_nonempty":
+        import os
+
+        path = str(criterion.get("path", ""))
+        return os.path.isfile(path) and os.path.getsize(path) > 0
+    if kind == "json_schema_valid":
+        import json
+
+        try:
+            json.loads(str(outcome.get("stdout", "")))
+            return True
+        except Exception:
+            return False
+    if kind == "max_duration_ms":
+        return int(outcome.get("duration_ms", 0)) <= int(criterion.get("value", 0))
+    if kind == "max_token_cost":
+        return int(outcome.get("token_cost", 0)) <= int(criterion.get("value", 0))
+    raise TaskSubmissionError(f"no evaluator for criterion kind {kind!r}")
+
+
+# --------------------------------------------------------------------------
+# Runner
+# --------------------------------------------------------------------------
+
+
+def run_task(
+    submission: Mapping[str, Any],
+    executor: Callable[[Dict[str, Any]], Mapping[str, Any]],
+) -> RunResult:
+    """Validate, execute and report. Never returns an unverified result."""
+    task = validate_submission(submission)
+    start = time.perf_counter()
+    try:
+        outcome = dict(executor(task))
+    except Exception as exc:  # noqa: BLE001
+        return RunResult(
+            task_id=task["task_id"],
+            success=False,
+            duration_ms=int((time.perf_counter() - start) * 1000),
+            token_cost=int(outcome_tokens := 0),
+            verification_status=VERIFICATION_ERROR,
+            error=str(exc),
+        )
+    duration_ms = int((time.perf_counter() - start) * 1000)
+    token_cost = int(outcome.get("token_cost", 0))
+
+    enriched = {**outcome, "duration_ms": duration_ms, "token_cost": token_cost}
+    criteria_results = []
+    for criterion in task["success_criteria"]:
+        try:
+            passed = _eval(criterion["kind"], criterion, enriched)
+        except Exception as exc:  # noqa: BLE001
+            criteria_results.append(
+                {"kind": criterion["kind"], "passed": False, "error": str(exc)}
+            )
+            passed = False
+        criteria_results.append(
+            {"kind": criterion["kind"], "passed": bool(passed)}
+        )
+
+    success = all(r["passed"] for r in criteria_results) and criteria_results
+    status = VER

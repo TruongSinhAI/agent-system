@@ -9,6 +9,7 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote [--min-count 5] [--min-confidence 0.8] [--dry-run]
     agent kb promote [--min-hits 5] [--top 20] [--apply]
     agent kb promote [--window 7d] [--min-occurrences 3] [--dry-run]
+    agent kb promote --min-seen 5 --min-days 3
     agent kb demote --stale-days 90
     agent kb prune --stale 90d
     agent kb retire <entry_id> --reason <text>
@@ -119,29 +120,5 @@ Supporting flags for the windowed form:
 Malformed trace input — a line that does not parse as a trace record — aborts
 the run with exit code 1 and reports the offending line number.
 
-`kb prune` is the maintenance counterpart to the windowed form: it walks
-`knowledge/base.jsonl` and decays the confidence of every entry that has not
-been hit for `--stale` (default `90d`) or more, by 0.1 per 30 days of inactivity,
-then archives any entry whose confidence falls below 0.2.
-
-    agent kb prune --stale 90d
-    agent kb prune --stale 30d --dry-run
-
-    --stale <d>  inactivity threshold before decay begins (default 90d)
-
-`kb demote` is the inverse operation: it archives rules from
-`knowledge/rules.yaml` that have stopped firing, moving them to the archive
-with a reason recorded for audit.
-
-    agent kb demote --stale-days 90
-    agent kb demote --stale-days 30 --dry-run
-
-    --stale-days <n>  archive rules with no recorded hit for n days
-                      (default 90)
-
-`kb stats` additionally prints per-rule hit-rates: for each rule in
-`knowledge/rules.yaml`, the number of times it fired, the number of tasks it
-was eligible for, and the resulting hit-rate, ordered from most to least
-effective.  It also reports the total number of knowledge-base entries, the
-`hit_count` distribution across those entries (how many entries have each
-hit-count bucket), and the top-10 signatures by volume.
+`kb promote` has a fifth, seen-across-days form that scans
+`knowledge/base

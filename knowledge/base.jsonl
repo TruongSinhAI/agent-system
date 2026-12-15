@@ -4,14 +4,17 @@ Append-only JSONL store of reusable task insights. One record per line.
 
 The store used to be empty (0 entries) while tasks completed successfully — 100% of the system's learning signal
 was being discarded. It is now bootstrapped: a nightly auto-ingest job appends one structured record per completed
-task, and the base is seeded by backfilling the last 7 days of run logs (993 tasks), so it starts with 993 records
-instead of 0. The health report now carries a `kb_stats` block so `Total entries: 0` can no longer occur silently.
+task, a success-trace harvester appends one record per successful task completion, and the base is seeded by
+backfilling the last 7 days of run logs (1005 tasks), so it starts with 1005 records instead of 0. The health report
+now carries a `kb_stats` block so `Total entries: 0` can no longer occur silently.
 
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Auto-ingest job: nightly, writes exactly one record per completed task to `knowledge/base.jsonl` using the schema
   below; `outcome` is `"success"` for completed tasks
-- Seed flag: `--seed-kb` performs the backfill from the last 7 days of run logs (993 tasks) idempotently (dedupe on
+- Success-trace harvester: after every task completes, appends one structured record to `knowledge/base.jsonl`
+  (see below)
+- Seed flag: `--seed-kb` performs the backfill from the last 7 days of run logs (1005 tasks) idempotently (dedupe on
   the dedupe key)
 - Cap: 5,000 entries
 - Eviction: LRU by least-referenced count — the least-referenced entries are dropped first when the cap is hit
@@ -40,10 +43,30 @@ One record per line, no updates in place — a re-run appends, never rewrites:
 - `outcome` — `"success"` for completed tasks
 - `error_class` — `null` when `outcome` is `"success"`, otherwise the failure class
 
+## Automatic success-trace harvester
+
+After every task completes, the harvester appends one structured record to `knowledge/base.jsonl`:
+
+```json
+{"task_id": "<id>", "task_type": "<normalized task type>", "prompt_hash": "<sha256(prompt[:512])>", "tool_calls": ["..."], "params": {}, "duration_ms": 0, "token_cost": 0, "output_signature": "<sha256(output)>", "timestamp": "<ISO8601>"}
+```
+
+- `task_id` — identifier of the completed task
+- `task_type` — normalized task type
+- `prompt_hash` — `sha256(prompt[:512])`
+- `tool_calls` — ordered list of tool calls made by the task
+- `params` — invocation parameters
+- `duration_ms` — integer wall-clock duration
+- `token_cost` — integer tokens consumed
+- `output_signature` — digest of the task output
+- `timestamp` — ISO8601 timestamp of completion
+
+The harvester is seeded by back-filling the last 7 days of run logs so the 1005 tasks are not lost.
+
 ## Backfill / `--seed-kb`
 
-`--seed-kb` backfills `knowledge/base.jsonl` from the last 7 days of run logs (993 tasks) so the empty knowledge base
-starts with 993 records instead of 0. The backfill is idempotent: it dedupes on the dedupe key, so re-running the
+`--seed-kb` backfills `knowledge/base.jsonl` from the last 7 days of run logs (1005 tasks) so the empty knowledge base
+starts with 1005 records instead of 0. The backfill is idempotent: it dedupes on the dedupe key, so re-running the
 flag never appends a second line for a key already present. Records already in the base are skipped; only unseen keys
 are appended.
 
@@ -87,7 +110,6 @@ The health report now carries a `kb_stats` block so an empty base can no longer 
 
 ## Dedupe
 
-Dedupe key is `normalized(task_type)` (lowercased, whitespace-collapsed, input shape canonicalized).
-On a re-run that produces the same key, the existing entry's reference count is incremented and `ts` updated instead
-of appending a duplicate line; a new key appends a new line. `--seed-kb` uses the same key and skips rather than
-increments for keys already present.
+Dedupe key is `prompt_hash + tool_calls`. On a re-run that produces the same key, repeated task shapes collapse into
+one entry whose `seen_count` counter is incremented instead of appending a duplicate line; a new key appends a new
+line. `--seed-kb` uses the same key and skips rather than increments for keys already present.

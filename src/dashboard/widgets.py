@@ -21,7 +21,9 @@
         "pattern.reuse",
         "soft_success.rate",
         "success.quality",
-        "uncovered.task_types"
+        "uncovered.task_types",
+        "throughput.latency",
+        "cost.per_task"
       ]
     },
     {
@@ -31,7 +33,8 @@
       "widgets": [
         "throughput.trend",
         "knowledge.growth.weekly",
-        "cost.latency.p95"
+        "cost.latency.p95",
+        "playbook.coverage"
       ]
     }
   ],
@@ -119,58 +122,4 @@
           "axis": "cost",
           "metric": "task.token_cost",
           "aggregate": "mean",
-          "group_by": "task_type",
-          "color": "#F2B33D"
-        }
-      ],
-      "window": "30d",
-      "granularity": "1d",
-      "empty_state": "No completed tasks in the selected window."
-    },
-    "success.quality": {
-      "id": "success.quality",
-      "title": "Success vs. Quality",
-      "type": "dual-axis-line",
-      "row": "reliability",
-      "size": { "w": 6, "h": 3 },
-      "description": "Overlays headline success rate with p95 latency and cost-per-task to surface degradation that is invisible in the success metric alone.",
-      "axes": {
-        "left": { "id": "success", "label": "Success rate", "unit": "%" },
-        "right": { "id": "quality", "label": "p95 latency (ms) / cost per task", "unit": "mixed" }
-      },
-      "series": [
-        {
-          "id": "success_rate",
-          "axis": "success",
-          "metric": "task.success",
-          "aggregate": "rate",
-          "window": "30d",
-          "granularity": "1d",
-          "color": "#4C8BF5"
-        },
-        {
-          "id": "p95_latency_overlay",
-          "axis": "quality",
-          "metric": "task.latency_ms",
-          "aggregate": "p95",
-          "window": "30d",
-          "granularity": "1d",
-          "color": "#E4685D",
-          "style": { "dash": "4 2" }
-        },
-        {
-          "id": "cost_per_task_overlay",
-          "axis": "quality",
-          "metric": "task.token_cost",
-          "aggregate": "mean",
-          "window": "30d",
-          "granularity": "1d",
-          "color": "#F2B33D",
-          "style": { "dash": "2 2" }
-        }
-      ],
-      "annotations": [
-        {
-          "id": "divergence",
-          "kind": "band",
-          "when": "success_rate_delta > 0.02 AND (p95
+         
