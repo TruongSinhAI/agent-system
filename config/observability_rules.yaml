@@ -6,13 +6,24 @@ system can still be silently producing nothing: zero captures, zero failures
 type. The rules below fire on those *absence* conditions and route a warning
 into the **daily ops digest** with a suggested diagnostic command attached.
 
+The **leading-indicator** group that follows replaces the "failures == 0"
+signal as the primary early-warning surface: instead of waiting for the system
+to go quiet, it watches for the degradation that precedes silence — slipping
+success rates, latency regressions, tasks that "succeed" by returning nothing,
+capture shortfalls against completed work, and day-over-day volume collapse.
+
 ```yaml
 # ops/alerting-rules/data-absence.yaml
 #
 # Metric assumptions (see ops/metrics/contract.md):
 #   knowledge_entries_captured_total{source}          counter, monotonic
 #   pipeline_tasks_total{task_type}                   counter, monotonic
+#   pipeline_tasks_completed_total{task_type}         counter, monotonic
+#   pipeline_successes_total{task_type}               counter, monotonic
 #   pipeline_failures_total{task_type, stage}         counter, monotonic
+#   pipeline_task_duration_seconds{task_type}         histogram (…_bucket, …_count)
+#   pipeline_outputs_total{task_type, outcome}        counter; outcome in
+#                                                     {empty, trivial, substantive}
 #   validation_steps_total{task_type}                 counter, monotonic
 #   task_type_declared                                gauge, 1 per known task type
 #
@@ -30,85 +41,4 @@ groups:
       # ---------------------------------------------------------------------
       - alert: knowledge_growth_stalled
         expr: |
-            sum(increase(knowledge_entries_captured_total[7d])) == 0
-              and
-            sum(increase(pipeline_tasks_total[7d])) > 50
-        for: 6h
-        labels:
-          severity: warning
-          class: data-absence
-          digest: "true"
-        annotations:
-          summary: "Knowledge base has not grown in 7 days despite >50 tasks"
-          description: >-
-            0 entries captured over a rolling 7-day window while
-            {{ $value | printf \"%.0f\" }} tasks were executed. Either capture
-            is failing silently or the ingest hook is no longer wired up.
-          diagnostic_command: >-
-            knowledge-ctl ingest --dry-run --since 7d --verbose | tail -40
-          followup: >-
-            If the dry run reports 0 candidates, check the ingest hook
-            registration: `knowledge-ctl hooks list --stage post_task`.
-
-      # ---------------------------------------------------------------------
-      # (b) Zero failures AND zero validation steps for a week.
-      #     Zero failures is only reassuring if validation actually ran;
-      #     with no validation steps the "clean" signal is meaningless.
-      # ---------------------------------------------------------------------
-      - alert: zero_failure_suspicion
-        expr: |
-            sum(increase(pipeline_failures_total[7d])) == 0
-              and
-            sum(increase(validation_steps_total[7d])) == 0
-        for: 7d
-        labels:
-          severity: warning
-          class: data-absence
-          digest: "true"
-        annotations:
-          summary: "7 consecutive days with 0 failures and 0 validation steps"
-          description: >-
-            failure_count has been 0 for 7 consecutive days while
-            validation_step_count is also 0. Validation is most likely not
-            running at all, so the absence of failures carries no signal.
-          diagnostic_command: >-
-            knowledge-ctl validate --run --task-type all --dry-report;
-            systemctl is-active knowledge-validator
-          followup: >-
-            Confirm the validator schedule:
-            `systemctl list-timers knowledge-validate.timer`.
-
-      # ---------------------------------------------------------------------
-      # (c) A known task type has fewer than 10 recorded samples in 7 days.
-      #     Covers both "declared but silent" types and thin-but-nonzero ones.
-      #     The `or` arm catches task types whose counter has no samples at
-      #     all (prometheus `absent`-style gap), which the left arm misses.
-      # ---------------------------------------------------------------------
-      - alert: metric_coverage_gap
-        expr: |
-            sum by (task_type) (increase(pipeline_tasks_total[7d])) < 10
-              or
-            (1 * task_type_declared) == 0 * (1 * task_type_declared)
-        for: 12h
-        labels:
-          severity: warning
-          class: data-absence
-          digest: "true"
-        annotations:
-          summary: "Task type '{{ $labels.task_type }}' has <10 samples in 7 days"
-          description: >-
-            Recorded samples for task_type={{ $labels.task_type }} are below
-            the coverage floor of 10 in a 7-day window (or the type is declared
-            but emits no samples). Downstream metrics for this type are
-            unreliable.
-          diagnostic_command: >-
-            knowledge-ctl metrics dump --metric pipeline_tasks_total
-            --group-by task_type --window 7d --min-count 10
-          followup: >-
-            Compare against the declared inventory:
-            `knowledge-ctl task-types list --emitting-samples-only=false`.
-```
-
-## Notes
-
-- **Rolling window vs. `for`.** Rules (
+           

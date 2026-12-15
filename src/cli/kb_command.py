@@ -4,13 +4,16 @@
 
 Provides the ``kb`` subcommand group with four actions:
 
-  kb bootstrap --last N     backfill playbooks from historical successful traces
-  kb list --type TASK_TYPE  list playbooks for a task type
-  kb recall --query TEXT    top-3 matching playbooks with confidence scores
-  kb stats                  entry count, coverage by task_type, staleness
+  kb stats                              entry count, growth rate, top-retrieved
+                                        patterns and entries stale for >90d
+  kb search <query>                     top-5 ranked entries with scores
+  kb lint                               duplicate / contradictory / empty entries
+  kb promote <episode_id> --to patterns promote a captured episode into a durable
+                                        rule
 
-``stats``/``bootstrap`` also render a coverage table so an operator can see at a
-glance which task types still have no playbook.
+Everything is backed by a single JSON index at ``data/knowledge/index.json``
+(override with ``KB_INDEX_PATH``).  Every subcommand accepts ``--json`` so the
+output can be consumed by scripts and CI jobs.
 
 The module is intentionally dependency-free (stdlib only) and exposes:
 
@@ -29,32 +32,35 @@ import json
 import math
 import os
 import re
-import sqlite3
 import sys
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 # --------------------------------------------------------------------------- #
 # Configuration
 # --------------------------------------------------------------------------- #
 
-DEFAULT_DB_PATH = os.environ.get(
-    "KB_PATH", str(Path.home() / ".local" / "share" / "kb" / "playbooks.db")
-)
-DEFAULT_TRACES_PATH = os.environ.get(
-    "KB_TRACES_PATH", str(Path.home() / ".local" / "share" / "kb" / "traces.jsonl")
+DEFAULT_INDEX_PATH = os.environ.get(
+    "KB_INDEX_PATH",
+    str(Path.cwd() / "data" / "knowledge" / "index.json"),
 )
 
-DEFAULT_BOOTSTRAP_LAST = 500
-RECALL_TOP_K = 3
+DEFAULT_SEARCH_TOP_K = 5
+DEFAULT_STALE_DAYS = 90
+DEFAULT_GROWTH_WINDOW_DAYS = 30
 
-# A trace is considered a "successful" one when its status/outcome matches.
-SUCCESS_STATUSES = {
-    "success", "succeeded", "successful", "ok", "completed", "complete",
-    "done", "resolved", "pass", "passed", "true", "1",
-}
-FAILURE_STATUSES = {
-    "failure", "failed", "error", "
+INDEX_VERSION = 1
+
+KIND_EPISODE = "episode"
+KIND_PATTERN = "pattern"
+KIND_RULE = "rule"
+DURABLE_KINDS = (KIND_PATTERN, KIND_RULE)
+
+# Where `kb promote <id> --to <target>` is allowed to send an episode.
+PROMOTE_TARGETS = {
+    "patterns": KIND_PATTERN,
+    "pattern": KIND_PATTERN,
