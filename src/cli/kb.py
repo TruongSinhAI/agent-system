@@ -128,3 +128,9 @@ Operator knowledge-base group (SQLite/JSON backed):
         `--source <task_id>` records the task the entry was distilled
         from (`--source human` for an operator-authored lesson). The entry
         is written with a freshly minted
+
+`kb` command group (ingest / query / stats / export):
+
+    python -m src.cli kb ingest [--since 7d] [--task-type X]
+        Batch-convert existing task logs into KB records. Every task log
+        created inside the `--since` window is walked, each one distilled

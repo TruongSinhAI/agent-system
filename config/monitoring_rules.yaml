@@ -170,4 +170,33 @@ monitors:
       Over 200 tasks should not produce zero failures and zero extracted
       entries; the extractors or the failure paths are not running, so the
       knowledge base is frozen while volume continues.
-```
+
+  # (h) Near miss — success that cost a retry, a fallback, or the whole budget
+  # A task can finish green while barely holding together. Any of one retry,
+  # a fallback path, or execution past 80% of the time budget is a task that
+  # succeeded by luck rather than by fit, and it is the first place a future
+  # failure will come from.
+  - metric: near_miss
+    description: >
+      Task succeeded but required >= 1 retry, used a fallback path, or ran at
+      > 80% of its time budget.
+    window: 24h
+    threshold:
+      any_of:
+        - retries: ">= 1"
+        - fallback_path_used: "== true"
+        - budget_used_ratio: "> 0.80"
+    severity: warning
+    message: "succeeded without margin"
+    notify: [#slack]
+    action:
+      auto_write_kb:
+        tag: "signal: near_miss"
+        capture: [task_type, retries, fallback_path_used, budget_used_ratio]
+    rationale: >
+      A green result that needed a retry, a fallback, or the last fifth of its
+      budget is not a healthy result; recording it as a signal keeps the near
+      misses visible before they convert into failures.
+
+  # (i) Cost outlier — a task that spent three times what its peers spend
+  # Token cost is a

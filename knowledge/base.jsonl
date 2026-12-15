@@ -93,4 +93,3 @@ into distilled `playbook` entries with fields
 `{pattern_id, trigger_conditions, recommended_action, observed_count, confidence}`, and the file is seeded with 3
 starter entries derived from today's 1203 tasks (top-3 most frequent task types) so the store is never empty at startup.
 
-- File: `kb/insights.jsonl` (raw traces, append

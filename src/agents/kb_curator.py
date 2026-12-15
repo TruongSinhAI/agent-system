@@ -34,3 +34,15 @@ Contradictions are never auto-resolved; both variants are preserved until a huma
 ## 4. Emit the daily digest
 
 After scoring, archiving, and conflict detection, write one paragraph to `logs/kb_digest.md` summarizing the run: how many entries were added, how many were archived and why, and which entries conflicted. The digest is appended, one paragraph per night, so the log reads as a running history of knowledge-base churn.
+
+## 5. Weekly KB Curator
+
+A second agent, also invoked by the scheduler with cron `0 4 * * 1`, runs the weekly KB Curator pass. It:
+
+1. Reads `knowledge/patterns/*.md` together with the last 7 days of `near_miss` and `cost_outlier` events.
+2. Identifies the top 3 recurring inefficiencies or repeated manual steps in that window.
+3. Drafts a concrete proposed change as a diff-style patch against either `config/monitoring_rules.yaml`, a prompt template, or a new pattern doc.
+4. Opens the patch as a pending proposal in `proposals/`, with evidence links to the source `task_ids`.
+5. Applies the proposal automatically only if the same pattern appears in >=5 independent tasks; otherwise it leaves the proposal pending for human approval.
+
+The weekly pass emits a one-line weekly digest: `N proposals, M auto-applied, top pattern: X`.
