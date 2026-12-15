@@ -89,3 +89,49 @@ rule set; nothing in this pass mutates the active rule set directly.
 Finally the run emits a single markdown digest covering the day's clusters,
 proposed playbooks, root-cause hypotheses and pending approvals to
 ``reports/daily_reflection.md`` (:func:`write_daily_report`).
+
+Per-batch post-mortems
+----------------------
+:class:`ReflectionAgent` is a third pass that runs **after each task batch**
+rather than on a schedule, so that expensive or low-confidence work is noticed
+while it is still cheap to correct. For every task in the batch it checks two
+triggers:
+
+* the task's duration exceeds the **p95** for its ``task_type``
+  (:func:`duration_p95`, computed over the trailing window of completed runs of
+  the same type), **or**
+* the planner's confidence for the task is below ``0.7``
+  (:data:`CONFIDENCE_FLOOR`).
+
+Either trigger is sufficient; a task that is both slow *and* low-confidence
+produces a single post-mortem, not two.
+
+For each triggered task the agent generates a short structured post-mortem::
+
+    {
+      "task_type": "web_research",
+      "what_was_expensive": "112s wall clock, 3 retries of fetch_page",
+      "suspected_cause": "planner confidence 0.42; no site-specific selector hint",
+      "proposed_rule": "for web_research, prefer site_hint over generic crawl"
+    }
+
+The four keys are always present — ``what_was_expensive`` and
+``suspected_cause`` are filled from the batch's timing and planner metadata, and
+``proposed_rule`` is the actionable change the agent wants promoted
+(:func:`post_mortem`).
+
+Proposals are appended, one JSON object per line, to ``kb/proposals.jsonl``
+(:func:`append_proposal`) and are surfaced by a new review command::
+
+    kb review --pending   # lists unaccepted proposals from kb/proposals.jsonl
+
+Accepting a proposal writes the rule into ``rules/auto/`` as a standalone file
+(:func:`accept_proposal`), which the planner loads on its next run; rejecting
+one marks the proposal ``rejected`` in place and leaves the rule set untouched.
+Nothing in this pass mutates ``rules/auto/`` without an explicit accept.
+
+To avoid review fatigue the pass is capped at :data:`MAX_PENDING_PROPOSALS`
+(**5**) pending proposals per calendar day: once five unaccepted proposals are
+already in the queue, further triggered tasks are counted but not written, and
+the digest notes how many were suppressed. The counter resets at midnight
+(:func:`pending_today`).

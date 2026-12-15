@@ -3,7 +3,7 @@ System health: surface metric-integrity warnings instead of raw success rates.
 Raw success rates are trivially gameable: a run that never exercises a
 verification gate, or one that only ever replays trivial tasks, reports 100%
 while proving very little.  This module computes *integrity* signals and
-exposes them through four surfaces:
+exposes them through five surfaces:
 
   * CLI  -- ``system health`` (subcommand of the ``system`` CLI group), with
     ``check`` and ``widget`` actions plus a ``--json`` payload.
@@ -14,6 +14,8 @@ exposes them through four surfaces:
     below, rendered to the terminal or to HTML with ``--html``.
   * CLI  -- ``dashboard``, the compact terminal widget described below, with
     per-panel thresholds and exit code 1 on breach.
+  * CLI  -- ``dashboard --panel health``, the ops-dashboard health panel
+    described below, also embedded in the daily digest email.
   * UI   -- :func:`render_health_widget`, the dashboard panel body.
 
 Integrity signals implemented:
@@ -44,6 +46,28 @@ The same payload is available to scripts via ``metrics health --json``.
 ``system dashboard show``:
 
   1. Trust Panel    -- success rate vs. verified
+
+Ops dashboard health panel
+--------------------------
+
+:func:`render_health_widget` is backed by :class:`HealthWidget`, which renders
+the ops dashboard's health view as four panels:
+
+  1. Success-rate sparkline -- daily success rate over the last 30 days,
+     drawn with eight-level braille blocks and annotated with the 7-day mean
+     so a decaying run is visible without reading numbers.
+  2. p95 duration trend by task type -- one p95 series per task type across
+     the same 30-day window, with the current value labelled per series.
+  3. KB growth curve -- entries added per week alongside the total entry
+     count and the daily KB hit rate, so a flat KB is distinguishable from a
+     KB that is growing but unused.
+  4. No-data warnings banner -- fires when any metric has had zero samples in
+     the last 24h, listing the affected metrics by name rather than rendering
+     an empty panel that reads as "healthy".
+
+The panel is registered as ``dashboard --panel health`` and is included in the
+existing daily digest email, where the banner is rendered as a leading
+warning block above the digest body.
 
 Dashboard widget
 ----------------
