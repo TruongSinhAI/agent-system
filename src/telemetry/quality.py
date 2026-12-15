@@ -59,6 +59,32 @@ A task is *degraded* when it succeeded yet retries >=
 ``metrics report --window 7d`` prints the success rate, the degraded rate,
 p50/p95 latency and the top-5 degraded task types over the requested window.
 
+Near-miss quality scoring
+-------------------------
+
+A 100.0% success rate with zero failures is an uninformative signal, so every
+task is additionally scored on four *soft-failure* axes by
+:class:`NearMissSignal` and collapsed into a single composite
+``quality_score`` in ``[0, 1]`` that is logged alongside the binary outcome:
+
+    * ``latency_ratio``          - ``duration_ms`` divided by the p95 baseline
+                                   for the task's *category*
+                                   (:data:`NEAR_MISS_CATEGORY_BASELINES`),
+                                   flagged when it exceeds 1.0
+    * ``retry_count > 0``        - any retry at all is a soft failure
+    * ``verification_score``     - 0-1 score from :class:`VerificationScorer`;
+                                   flagged when it is < 0.8
+    * ``human_correction``       - True when the user re-runs or edits the same
+                                   ``task_id`` within
+                                   ``HUMAN_CORRECTION_WINDOW_SECONDS`` (600s)
+
+``quality_score`` is the weighted mean of the four axis scores with the
+weights in :data:`NEAR_MISS_AXIS_WEIGHTS`; a task that succeeded on every axis
+scores 1.0 and a task that tripped all four scores 0.0. :class:`NearMissLog`
+persists these records to ``data/metrics/near_miss.jsonl`` and
+:func:`near_misses_command` implements ``telemetry near-misses --window 7d``,
+which ranks tasks by ``quality_score`` even though they "succeeded".
+
 Only the standard library is used.
 """
 
@@ -94,64 +120,4 @@ __all__ = [
     "USER_CORRECTION_WINDOW_SECONDS",
     "DAILY_METRICS_PATH",
     "HEALTH_WINDOW_DAYS",
-    "SelfScoreHeuristic",
-    "TaskSignal",
-    "DailyRollup",
-    "QualityTelemetry",
-    "OutputValidator",
-    "NearMissRecord",
-    "NearMissTelemetry",
-    "DegradedTaskType",
-    "NEAR_MISS_RETRY_THRESHOLD",
-    "NEAR_MISS_TOOL_ERROR_THRESHOLD",
-    "NEAR_MISS_LATENCY_FACTOR",
-    "NEAR_MISS_VALIDATION_THRESHOLD",
-    "NEAR_MISS_P95_BASELINE_MS",
-    "metrics_report",
-]
-
-# --------------------------------------------------------------------------
-# thresholds and paths
-# --------------------------------------------------------------------------
-
-SILENT_FAILURE_TOOL_ERROR_THRESHOLD = 3
-SILENT_FAILURE_QUALITY_THRESHOLD = 0.45
-USER_CORRECTION_WINDOW_SECONDS = 900
-HEALTH_WINDOW_DAYS = 7
-
-DAILY_METRICS_PATH = Path(
-    os.environ.get("KB_METRICS_PATH", "data/metrics/daily.jsonl")
-)
-NEAR_MISS_PATH = Path(
-    os.environ.get("KB_NEAR_MISS_PATH", "data/metrics/near_miss.jsonl")
-)
-
-NEAR_MISS_RETRY_THRESHOLD = 1
-NEAR_MISS_TOOL_ERROR_THRESHOLD = 1
-NEAR_MISS_LATENCY_FACTOR = 1.5
-NEAR_MISS_VALIDATION_THRESHOLD = 0.6
-NEAR_MISS_P95_BASELINE_MS = float(
-    os.environ.get("KB_NEAR_MISS_P95_MS", "4000")
-)
-
-_SPARK = "▁▂▃▄▅▆▇█"
-
-
-# --------------------------------------------------------------------------
-# small helpers
-# --------------------------------------------------------------------------
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _day_key(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).date().isoformat()
-
-
-def percentile(values: Sequence[float], q: float) -> float:
-    """Linear-interpolated percentile; ``0.0`` for an empty sample."""
-    clean = sorted(float(v) for v in values)
-    if not clean:
-        return 0.0
-    if len
+    "SelfScore

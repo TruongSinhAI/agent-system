@@ -1,0 +1,15 @@
+# Stagnation Detector Rule
+
+## Rule: `stagnation-detector`
+
+**Trigger conditions** (any of):
+
+1. `success_rate >= 99.5% AND total_tasks >= 500 AND knowledge_entries == 0`
+2. `success_rate >= 99.5%` for 7 consecutive days `AND no new rule promoted in 14 days`
+
+**Action on trigger:**
+
+- Emit warning: `system is healthy but not learning`
+- Auto-run: `kb distill --min-occurrences 3 --since 7d` to seed candidate rules
+
+**Severity:** `info` (not `error`) — so it never fires during genuine healthy growth.

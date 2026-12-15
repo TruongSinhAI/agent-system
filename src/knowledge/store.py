@@ -1,4 +1,4 @@
-Persistent knowledge base.
+"""Persistent knowledge base.
 
 This module implements a self-updating knowledge base that learns from every
 completed task.  It is dependency-free (stdlib only): the durable store is an
@@ -12,14 +12,28 @@ Auto-capture pipeline
 Every successful task is captured by ``post_commit_hook(task_result)``, which
 builds a structured entry
 
-``{task_id, timestamp, task_type, normalized_prompt, tool_call_sequence,
-  duration_ms, tokens, output_hash, tags[]}``
+``{task_id, ts, category, prompt_hash, tool_calls, latency_ms, tokens,
+  outcome, retry_count, verification_score}``
 
 and appends it to ``knowledge/entries.jsonl``.  Before the entry is appended it
 is compared against the in-memory vector index; if its embedding is at least
 ``DEDUP_THRESHOLD`` (0.92) cosine-similar to an existing entry the two runs
 collapse into that entry and its ``seen_count`` counter is incremented instead
 of writing a duplicate line.
+
+``KnowledgeStore.append(entry)``
+    Write one capture record to the JSONL log (and mirror it into the index).
+    This is the single write path used by the task-completion hook, so the base
+    grows from zero to a real corpus with no manual curation.  Returns the
+    stored entry.
+
+``KnowledgeStore.query(category, limit=DEFAULT_TOP_K)``
+    Return up to *limit* entries for ``category``, ranked by
+    ``verification_score`` blended with ``seen_count``.
+
+``KnowledgeStore.top_patterns(min_count=3)``
+    Group entries by ``(prompt_hash, category)`` and return every pattern seen
+    at least *min_count* times, richest first.
 
 ``KnowledgeStore.add(entry)``
     Dedup-check, append (or bump ``seen_count``), and insert/update the vector.
@@ -64,14 +78,27 @@ Entry schema
 ``last_used_at``        unix timestamp of the most recent retrieval
 ``score``               retrieval-weighted relevance, decays over time
 
+Capture schema (``knowledge/entries.jsonl``)
+--------------------------------------------
+``task_id``             id of the completed task
+``ts``                  unix timestamp of completion
+``category``            one of ``CATEGORIES``
+``prompt_hash``         stable hash of the normalized task template
+``tool_calls``          ordered list of tool names invoked
+``latency_ms``          wall-clock duration in milliseconds
+``tokens``              tokens consumed
+``outcome``             ``ok`` | ``error`` | ``timeout``
+``retry_count``         number of retries before success
+``verification_score``  0.0-1.0 self-verification of the result
+
 Wiring
 ------
 ``post_commit_hook(task_result)`` is registered on the task executor's
-post-commit hook.  Every successful task writes exactly one capture entry keyed
-by the normalized task signature (the prompt template with arguments stripped)
-and stores the successful prompt, the tool call sequence and the wall-clock
-duration.  Before this hook existed the ~1188 daily successful runs were
-discarded; they now land in the knowledge base.
+post-commit hook.  Every successful task calls ``KnowledgeStore.append()`` with
+a capture record keyed by the normalized task signature (the prompt template
+with arguments stripped) and stores the prompt hash, the tool call sequence and
+the wall-clock duration.  Before this hook existed the ~1188 daily successful
+runs were discarded; they now land in the knowledge base.
 """
 
 from __future__ import annotations
@@ -105,6 +132,11 @@ DEDUP_THRESHOLD = 0.92
 SEEN_WEIGHT = 0.02
 SEEN_CAP = 1.0
 
+PATTERN_MIN_COUNT = 3
+
+CATEGORIES = ("task_pattern", "error_fix", "prompt_variant", "tool_usage")
+OUTCOMES = ("ok", "error", "timeout")
+
 KINDS = ("task_pattern", "error_fix", "prompt_variant", "tool_usage")
 
 ENTRY_FIELDS = (
@@ -120,71 +152,18 @@ ENTRY_FIELDS = (
 
 CAPTURE_FIELDS = (
     "task_id",
-    "timestamp",
-    "task_type",
-    "normalized_prompt",
-    "tool_call_sequence",
-    "duration_ms",
+    "ts",
+    "category",
+    "prompt_hash",
+    "tool_calls",
+    "latency_ms",
     "tokens",
-    "output_hash",
-    "tags",
+    "outcome",
+    "retry_count",
+    "verification_score",
     "seen_count",
 )
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS kb_entries (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind            TEXT NOT NULL,
-    key             TEXT NOT NULL,
-    value           TEXT NOT NULL,
-    source_task_id  TEXT,
-    hit_count       INTEGER NOT NULL DEFAULT 0,
-    last_used_at    REAL NOT NULL,
-    score           REAL NOT NULL DEFAULT 1.0,
-    UNIQUE (kind, key)
-);
-CREATE INDEX IF NOT EXISTS idx_kb_kind_score ON kb_entries (kind, score DESC);
-CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(
-    key,
-    value,
-    content='kb_entries',
-    content_rowid='id',
-    tokenize='porter unicode61'
-);
-CREATE TRIGGER IF NOT EXISTS kb_entries_ai AFTER INSERT ON kb_entries BEGIN
-    INSERT INTO kb_fts (rowid, key, value) VALUES (new.id, new.key, new.value);
-END;
-CREATE TRIGGER IF NOT EXISTS kb_entries_au AFTER UPDATE OF key, value ON kb_entries BEGIN
-    INSERT INTO kb_fts (kb_fts, rowid, key, value)
-        VALUES ('delete', old.id, old.key, old.value);
-    INSERT INTO kb_fts (rowid, key, value) VALUES (new.id, new.key, new.value);
-END;
-CREATE TRIGGER IF NOT EXISTS kb_entries_ad AFTER DELETE ON kb_entries BEGIN
-    INSERT INTO kb_fts (kb_fts, rowid, key, value)
-        VALUES ('delete', old.id, old.key, old.value);
-END;
-"""
-
-
-# --------------------------------------------------------------------------- #
-# Normalization / signatures
-# --------------------------------------------------------------------------- #
-_ARG_RE = re.compile(r"\([^()]*\)")
-_QUOTED_RE = re.compile(r"(['\"])[^'\"]*\1")
-_URL_RE = re.compile(r"\b(?:https?://|file://)\S+")
-_PATH_RE = re.compile(r"(?:/|\.{1,2}/)[\w./-]+")
-_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
-_HEX_RE = re.compile(r"\b[0-9a-fA-F]{7,}\b")
-_WS_RE = re.compile(r"\s+")
-
-
-def normalize(text: str) -> str:
-    """Lowercase, strip punctuation, collapse whitespace."""
-    out = []
-    for ch in text.lower():
-        out.append(ch if ch.isalnum() or ch.isspace() else " ")
-    return " ".join("".join(out).split())
-
-
-def task_signature(text: str) -> str:
-    """Normalized task template: arguments, paths, urls and
+    id              INTEGER PRIMARY
