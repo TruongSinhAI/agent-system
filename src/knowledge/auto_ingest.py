@@ -128,3 +128,57 @@ writes one structured record to `knowledge/entries.jsonl`:
 Writes are gated by a novelty check: the record's `intent_embedding` is
 compared against the embeddings of existing entries, and it is stored only if
 the maximum cosine similarity is below 0.85. Entries at
+
+Post-task reflection hook
+-------------------------
+An eleventh path reflects on the finished task itself rather than on its raw
+trace. It runs after every successful task and writes one structured KB entry
+describing what was done, not merely what happened:
+
+    orchestrator.register_hook("on_task_reflect", reflect_on_task)
+
+The entry schema is:
+
+    {
+      "task_signature":   "<sha256 of normalized prompt + tool sequence>",
+      "task_type":        "<task_type>",
+      "tools_used":       ["<tool>", "<tool>", ...],
+      "params":           "<parameters with values masked as {name}>",
+      "duration_ms":      int,
+      "token_cost":       int,
+      "outcome":          "success" | "failure" | "partial",
+      "reusable_pattern": "<distilled description of the reusable pattern>",
+      "seen_count":       1,
+      "confidence":       "low" | "medium" | "high"
+    }
+
+`task_signature` is the deduplication key. A repeat observation of a
+signature does not append a near-identical entry; it increments `seen_count`
+on the existing entry instead:
+
+    key = sha256(normalize(prompt) + normalize(tool_sequence))
+    if key in index:
+        index[key]["seen_count"] += 1
+        if index[key]["seen_count"] >= 3:
+            index[key]["confidence"] = "high"
+    else:
+        index[key] = new_entry()   # seen_count = 1, confidence = "low"
+
+Entries are promoted to `confidence: high` at `seen_count >= 3`, which is the
+threshold at which a pattern is treated as established rather than
+occasional; below that they remain `low` or `medium` as `seen_count` grows.
+
+The hook is wired into the task executor's `finally` block, so it fires on
+both the success and the failure path and cannot be skipped by an early
+return or a raised exception:
+
+    try:
+        result = executor.run(task)
+        task.outcome = "success"
+        return result
+    except TaskError as exc:
+        task.outcome = "failure"
+        task.error = exc
+        raise
+    finally:
+        reflect_on_task(task

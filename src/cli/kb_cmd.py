@@ -156,6 +156,3 @@ A ``kb`` CLI subcommand group is added for pattern inspection and promotion::
     kb promote <pattern_id> --to prompts/
     kb stats
 
-``kb list [--type T] [--limit N]`` enumerates the stored patterns, optionally
-filtered to one ``--type`` and capped at ``--limit`` rows.  ``kb show
-<p

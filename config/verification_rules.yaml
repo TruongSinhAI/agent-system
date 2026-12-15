@@ -83,24 +83,4 @@ A daily `verify-audit` job samples **5% of completed tasks** (rounded up, minimu
 
 Every task must declare an **`expected_output_check`** at emit time, and the runner must evaluate that check **before** marking the task `success`. The declaration is mandatory and must take exactly one of three forms:
 
-- `non_empty_result` — the result payload is present and non-empty.
-- `schema_match` — the result re-validates against the task's declared output schema.
-- `explicit_assertion` — one or more named assertions, each with its own `expected` and `observed` value, evaluated independently.
-
-A task with no `expected_output_check` declaration is rejected at emit time; it cannot be run to `success`. If a task **produces an output but the declared check cannot be evaluated** — the check references a field that was never emitted, the side-effect target is unreachable, the assertion's observed value cannot be read, or the check itself errors — the task is recorded `outcome: unverified`, **not** `success`. An unevaluable check is never treated as a pass, and an uncheckable output is never promoted to success by inference.
-
-```yaml
-post_condition:
-  required_declaration: expected_output_check
-  allowed_forms:
-    - non_empty_result
-    - schema_match
-    - explicit_assertion
-  evaluate_before: success
-  missing_declaration: reject_at_emit
-  unevaluable_check:
-    outcome: unverified
-    never: success
-```
-
-**Threshold rule.** Any `task_type` whose
+- `non_empty_result` — the result payload is present

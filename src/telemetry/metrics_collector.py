@@ -9,6 +9,7 @@ record therefore carries `duration_ms`, `retry_count`, the token/cost spent,
 `tool_calls_made` and a `task_type` label:
 
     {
+      "timestamp":        str,   # ISO-8601, UTC, task completion time
       "task_id":          str,
       "task_type":        str,
       "started_at":       str,   # ISO-8601, UTC
@@ -19,7 +20,7 @@ record therefore carries `duration_ms`, `retry_count`, the token/cost spent,
       "tokens_in":        int,   # alias of prompt_tokens
       "tokens_out":       int,   # alias of completion_tokens
       "token_cost":       float,
-      "cost_usd":         float,
+      "cost_usd":         float, # estimated cost for the task
       "tool_calls":       [str, ...],
       "tool_calls_made":  int,   # alias of tool_call_count
       "tool_call_count":  int,
@@ -99,33 +100,17 @@ and the hourly buckets are what explain *why* those numbers moved.
 
 MetricsCollector
 
-`MetricsCollector` is the object that owns the per-task stream and the daily
-JSONL writer. It is constructed once per process with a metrics directory and
-exposes four operations:
+`MetricsCollector` is the object that owns the per-task stream and the
+append-only JSONL writer. It is constructed once per process with a data
+directory and exposes four operations:
 
 * `record(record: TaskTelemetryRecord)` -- appends the record to the in-memory
   per-task buffer, pushes `duration_ms` into the rolling latency histogram, and
   accumulates `token_cost` / `cost_usd`, `tool_calls_made` and `retry_count`
   into the per-`task_type` counters.
-* `flush()` -- serialises the buffered records to
-  `metrics/daily/YYYY-MM-DD.jsonl` (UTC calendar day, one JSON object per line,
-  appended) and updates the in-place daily rollup, then clears the buffer.
-* `window(days: int)` -- reads back the last `days` daily files and returns the
-  aggregated view used by the CLI: success rate, `p95_ms`, mean tokens per task
-  and cost per task, grouped by `task_type`.
-* `percentiles(q)` -- p50/p95/p99 lookup over the rolling histogram.
-
-The collector writes `metrics/daily/YYYY-MM-DD.jsonl` rather than the hourly
-path so that the daily file is the single artefact the CLI reads back; the
-hourly buckets remain a separate, finer-grained series. Records are buffered and
-flushed on task completion, on `atexit` and on SIGTERM, so a crashed run still
-leaves the tasks it finished behind it.
-
-CLI
-
-    agent system metrics --window 7d
-
-prints one row per `task_type` (plus an `ALL` row) over the trailing window:
-
-    task_type        tasks   success_rate   p95_ms   tokens/task   cost/task
-    edit             412     97.6%          4180     9,314        
+* `flush()` -- serialises the buffered records to `data/metrics.jsonl` (one
+  JSON object per line, appended, never rewritten) and updates the in-place
+  daily rollup, then clears the buffer.
+* `window(days: int)` -- reads back the trailing `days` of `data/metrics.jsonl`
+  and returns the aggregated view used by the CLI: success rate, `p50_ms`,
+  `
