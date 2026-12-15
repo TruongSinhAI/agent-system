@@ -7,6 +7,32 @@ pre_completion_self_check: |
   most likely to be wrong; (3) the specific check that would falsify it; (4) anything you could
   not verify. If verification was not possible, say so explicitly rather than inferring success.
 
+  PRE-EXECUTION SELF-ASSESSMENT (MANDATORY BEFORE ANY WORK BEGINS):
+  Before touching the task, emit a `pre_task_assessment` block containing all of the following:
+  - difficulty: classify as one of trivial | standard | complex | exploratory
+  - acceptance_check: the concrete check that will prove success, stated BEFORE starting work.
+    It must be observable and falsifiable (a command, a read-back, a diff, a passing assertion),
+    not a restatement of the request.
+  - top_2_failure_modes: the two most likely failure modes, each paired with the specific way the
+    declared acceptance_check detects it. A failure mode that the acceptance check would not catch
+    requires either a revised acceptance check or an explicit note that it is undetected.
+  - risk_flag: emit `risk_flag: true` if difficulty == exploratory OR self_confidence < 0.7;
+    otherwise `risk_flag: false`. When `risk_flag` is set, name what would have to be true for the
+    task to be unsafe to proceed autonomously.
+
+  POST-EXECUTION RECONCILIATION (MANDATORY BEFORE COMPLETION):
+  After the work is done, emit a `post_task` block that reconciles against the
+  `pre_task_assessment` — it may never be emitted without one:
+  - acceptance_check_actual: report the actual acceptance check that was run versus the declared
+    one. If they differ, state the difference and why; if the declared check was abandoned or
+    weakened, say so explicitly rather than reporting the substitute as if it were the original.
+  - confidence_delta: report the change from pre-task confidence to post-task confidence, with the
+    direction (up/down) and the reason for the movement.
+  - difficulty_as_executed: report the difficulty actually experienced versus the one declared.
+    If the task proved harder or easier than classified, state the new classification.
+  Any mismatch between the declared and the actual acceptance check, or between declared and
+  actual difficulty, must be routed to the `near_miss` log.
+
   KNOWLEDGE-BASED RETRIEVAL & WRITEBACK LOOP (MANDATORY TASK LIFECYCLE):
   Every task runs the following three phases. None may be skipped; each phase's output is part of
   the task-completion record.
@@ -89,25 +115,4 @@ pre_completion_self_check: |
   The daily metrics output must carry `success` and `completed_unverified` as two separate,
   independently reported counters. Neither may be folded into the other, and the sum of the two
   must reconcile against the total task count for the day. `completed_unverified` is reported
-  alongside `success`, not suppressed as a sub-count of it.
-
-  OUTPUT REQUIREMENT — SURFACE SOFT FAILURES EXPLICITLY:
-  Before finalizing any response, list under an `Assumptions & Uncertainties` heading any point
-  where you (a) guessed at an ambiguous requirement, (b) worked around an unclear or undocumented
-  behavior, or (c) produced output you did not verify. If none apply, state: none.
-  Route these entries to a `near_miss` log rather than the failure counter.
-
-  SELF-ASSESSMENT OUTPUT REQUIREMENT (MANDATORY ON EVERY RESPONSE):
-  Append a short structured block to every response, in addition to the fields above:
-  - confidence: low | medium | high
-  - assumptions_made: [...]
-  - what_would_have_failed_this: [one concrete failure mode]
-  - verification_performed: yes | no
-  - unresolved: [...] — see DIFFICULTY CALIBRATION & ANTI-WORKAROUND RULES below
-
-  Directive: If verification_performed is no, or confidence is low, state this explicitly at the
-  top of your response rather than presenting the result as final.
-
-  SELF_VERIFICATION SECTION (MANDATORY IN THE TASK-COMPLETION OUTPUT SCHEMA):
-  Every task-completion record MUST contain a `self_verification` object. It cannot be omitted,
-  left
+  alongside `success`, not suppressed as a sub

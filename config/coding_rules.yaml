@@ -38,6 +38,27 @@ failure_signal:
     cause_max_chars: 120
     near_miss_log_without_flag_or_cause: incomplete_record
 
+knowledge_capture:
+  trigger: task_completed
+  required: true
+  min_entries_per_task: 1
+  fields:
+    - task_type
+    - approach_summary
+    - verification_method
+    - verification_result
+    - gotchas
+    - reusable_snippet
+    - tags
+  dedupe:
+    semantic_similarity_threshold: 0.85
+  maintenance:
+    prune_if_unused_days: 90
+  fires_on_task_completion_not_only_failure: true
+  task_closure_gate:
+    reject_task_closure_if_no_entry_written: true
+    rejection_reason: missing_knowledge_entry
+
 weekly_summary_report:
   near_miss_count:
     required: true
@@ -71,3 +92,4 @@ weekly_summary_report:
       - failed_tasks
     basis: task_records_with_status_unverified
     report
+```
