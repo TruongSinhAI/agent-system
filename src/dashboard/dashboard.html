@@ -34,12 +34,12 @@
 </head>
 <body>
     <div class="container">
-        <h1>🤖 Agent System Dashboard</h1>
+        <h1>Agent System Dashboard</h1>
         
         <div class="stats-grid" id="stats"></div>
         
         <div class="section">
-            <h2>📋 Tasks</h2>
+            <h2>Tasks</h2>
             <table id="tasks-table">
                 <thead>
                     <tr>
@@ -57,7 +57,7 @@
         </div>
         
         <div class="section">
-            <h2>⚡ Recent Actions</h2>
+            <h2>Recent Actions</h2>
             <table id="actions-table">
                 <thead>
                     <tr>
@@ -79,23 +79,62 @@
 
     <script>
         async function fetchStats() {
-            const res = await fetch('/api/stats');
-            const stats = await res.json();
-            document.getElementById('stats').innerHTML = ;
+            try {
+                const res = await fetch('/api/stats');
+                const stats = await res.json();
+                document.getElementById('stats').innerHTML = 
+                    '<div class="stat-card"><h3>Total Tasks</h3><div class="value">' + stats.total_tasks + '</div></div>' +
+                    '<div class="stat-card"><h3>Pending</h3><div class="value">' + stats.pending_tasks + '</div></div>' +
+                    '<div class="stat-card"><h3>Approved</h3><div class="value">' + stats.approved_tasks + '</div></div>' +
+                    '<div class="stat-card"><h3>Completed</h3><div class="value">' + stats.completed_tasks + '</div></div>' +
+                    '<div class="stat-card"><h3>Failed</h3><div class="value">' + stats.failed_tasks + '</div></div>' +
+                    '<div class="stat-card"><h3>Total Actions</h3><div class="value">' + stats.total_actions + '</div></div>' +
+                    '<div class="stat-card"><h3>Avg Score</h3><div class="value">' + (stats.avg_eval_score ? stats.avg_eval_score.toFixed(2) : 'N/A') + '</div></div>';
+            } catch (e) {
+                console.error('Error fetching stats:', e);
+            }
         }
 
         async function fetchTasks() {
-            const res = await fetch('/api/tasks');
-            const tasks = await res.json();
-            const tbody = document.querySelector('#tasks-table tbody');
-            tbody.innerHTML = tasks.map(t => ).join('');
+            try {
+                const res = await fetch('/api/tasks');
+                const tasks = await res.json();
+                const tbody = document.querySelector('#tasks-table tbody');
+                tbody.innerHTML = tasks.map(t => 
+                    '<tr>' +
+                    '<td>' + t.id + '</td>' +
+                    '<td>' + t.description + '</td>' +
+                    '<td>' + t.source + '</td>' +
+                    '<td>' + t.priority + '</td>' +
+                    '<td><span class="badge badge-' + t.status + '">' + t.status + '</span></td>' +
+                    '<td>' + new Date(t.created_at).toLocaleString() + '</td>' +
+                    '<td class="score ' + (t.eval_score >= 7 ? 'score-high' : t.eval_score >= 5 ? 'score-med' : 'score-low') + '">' + (t.eval_score ? t.eval_score.toFixed(1) : '-') + '</td>' +
+                    '</tr>'
+                ).join('');
+            } catch (e) {
+                console.error('Error fetching tasks:', e);
+            }
         }
 
         async function fetchActions() {
-            const res = await fetch('/api/actions');
-            const actions = await res.json();
-            const tbody = document.querySelector('#actions-table tbody');
-            tbody.innerHTML = actions.slice(0, 50).map(a => ).join('');
+            try {
+                const res = await fetch('/api/actions');
+                const actions = await res.json();
+                const tbody = document.querySelector('#actions-table tbody');
+                tbody.innerHTML = actions.slice(0, 50).map(a => 
+                    '<tr>' +
+                    '<td>' + new Date(a.timestamp).toLocaleTimeString() + '</td>' +
+                    '<td>' + (a.task_id || '-') + '</td>' +
+                    '<td>' + a.agent_type + '</td>' +
+                    '<td>' + a.action.substring(0, 60) + (a.action.length > 60 ? '...' : '') + '</td>' +
+                    '<td><span class="badge badge-' + a.outcome + '">' + a.outcome + '</span></td>' +
+                    '<td>' + (a.duration_ms ? a.duration_ms + 'ms' : '-') + '</td>' +
+                    '<td class="score ' + (a.eval_score >= 7 ? 'score-high' : a.eval_score >= 5 ? 'score-med' : 'score-low') + '">' + (a.eval_score ? a.eval_score.toFixed(1) : '-') + '</td>' +
+                    '</tr>'
+                ).join('');
+            } catch (e) {
+                console.error('Error fetching actions:', e);
+            }
         }
 
         async function refresh() {
