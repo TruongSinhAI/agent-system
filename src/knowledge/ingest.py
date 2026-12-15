@@ -145,4 +145,22 @@ Seven responsibilities live in this module:
 
    d. **Promotion gate** -- entries with ``seen_count < 3`` are staged in
       ``knowledge/patterns/_candidates.jsonl`` rather than promoted, so only
-      recurring,
+      recurring, proven trajectories reach the main store.
+
+7. **Success-signature KB writer** -- ``SignatureKBWriter.record(task_result)``
+   is the per-task hook that turns *repeatable success* into a durable,
+   searchable knowledge-base entry.  It runs after every successful task and
+   works entirely from the normalized task signature:
+
+   a. **Signature hashing** -- the writer builds a canonical signature from
+      ``task_type`` + the *input schema* (sorted parameter names and types,
+      not values) + the ordered **tool call sequence**, then hashes it to a
+      stable ``signature`` id::
+
+           signature = sha1(task_type | normalized_input_schema | tool_seq)
+
+      Volatile fields (timestamps, run ids, temp paths, absolute paths) are
+      stripped before hashing, so two runs of the same work collapse onto the
+      same signature regardless of when or where they happened.
+
+   b. **Occurrence gate

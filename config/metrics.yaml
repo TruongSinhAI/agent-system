@@ -6,6 +6,8 @@ This document replaces the previous **binary success metric** (`task_succeeded: 
 
 > **Deprecation notice:** `success_rate` is **deprecated as the headline metric**. It is retained only for backward compatibility in raw event streams and legacy dashboards. Raw `success_rate` is actively misleading: it counts **silent failures** (see §4) as successes, which is how the 100% figure was produced. Headline reporting MUST use the composite scorecard (§5), reported alongside `effective_success_rate` (§3) and `silent_failure_rate` (§4).
 
+> **Saturation notice:** Even the corrected rate is a single scalar drawn from a Bernoulli population, and it saturates near 1.0 — at which point it cannot distinguish a genuinely reliable pipeline from a noisy small sample. Reporting therefore expands to the **multi-metric set in §6**, sliced **per task type (§7)**, and every rate is published as a **Wilson 95% lower bound (§8)** rather than a raw point estimate (§9).
+
 ---
 
 ## 2. Tracked Fields
@@ -15,46 +17,13 @@ Every task execution record MUST emit the following fields:
 | Field | Type | Unit | Description |
 |---|---|---|---|
 | `task_id` | string | — | Unique task identifier |
+| `task_type` | string | — | Task classification label used for per-type breakdowns (§7); MUST be assigned at task creation, not inferred after the fact |
 | `success` | boolean | — | Raw task outcome. **Deprecated as a headline metric**; must be combined with `silent_failure` before any success accounting |
+| `task_duration_p50` | float | ms | 50th-percentile end-to-end task duration within the task's interaction window |
+| `task_duration_p95` | float | ms | 95th-percentile end-to-end task duration within the task's interaction window |
+| `task_duration_p99` | float | ms | 99th-percentile end-to-end task duration within the task's interaction window |
 | `task_latency_p50` | float | ms | 50th-percentile response latency within the task's interaction window |
 | `task_latency_p95` | float | ms | 95th-percentile response latency within the task's interaction window |
 | `tokens_per_task_p50` | float | tokens | 50th-percentile total input + output tokens per task |
 | `tokens_per_task_p95` | float | tokens | 95th-percentile total input + output tokens per task |
-| `tool_call_count_per_task` | integer | count | Number of tool calls issued to complete one task |
-| `retry_count_per_task` | integer | count | Number of retry attempts issued for the task |
-| `output_quality_score` | float | 0.0–1.0 | Quality score from **sampled human review** (see §5.1); `null` when the task was not sampled |
-| `human_escalation_flag` | boolean | — | `true` if a human issued a correction, re-prompt, re-ask, or escalation related to this task |
-| `silent_failure` | boolean | — | Derived detector flag (see §4); `true` when a nominally successful task produced structurally empty or under-spec output |
-| `effective_success` | boolean | — | Derived composite metric (see §3) |
-
-### Field derivation notes
-
-- `task_latency_p50` / `task_latency_p95` are computed over all turns belonging to the task's interaction window; the window closes at task completion or timeout.
-- `tokens_per_task_p50` / `tokens_per_task_p95` include system prompt, tool calls, retries, and failed attempts. Percentiles are computed across the reporting window, not per task.
-- `tool_call_count_per_task` counts every tool invocation, including failed and retried calls.
-- `retry_count_per_task` counts framework-level retries only (excludes user-initiated re-asks, which are captured by `human_escalation_flag`).
-- `human_escalation_flag` is set by scanning the subsequent conversation window defined in §3.
-- `output_quality_score` is produced by the sampled review harness (§5.1), not by automated self-scoring. Automated schema conformance is a separate, non-scorecard gate.
-- `silent_failure` is computed at task close, after output and plan artifacts are materialized.
-
----
-
-## 3. Effective Success
-
-**Definition:** A task counts as an *effective success* if and only if all of the following hold:
-
-```
-effective_success =
-      success
-  AND NOT silent_failure
-  AND retry_count_per_task == 0
-  AND NOT user_escalated_within_10_minutes
-```
-
-Where `user_escalated_within_10_minutes` is `true` when a human correction, re-prompt, re-ask, or escalation is detected within **10 minutes** of task completion. This is reflected in `human_escalation_flag` scoped to that window.
-
-**Effective success rate:**
-
-```
-effective_success_rate = count(effective_success == true)
-                        
+| `tool_call_count_per_task` | integer | count
