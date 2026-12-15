@@ -1,38 +1,47 @@
 # Task Outcome Rubric v4.1 — machine-checkable, graded contract per task type
 # File: rubric/verification_rubric.yaml
 #
-# Replaces four prior implicit/flat success definitions:
+# Replaces prior implicit/flat success definitions:
 #   1. "no exception raised"                        (deprecated in v2 — and again as the *reported* success rate in v4.1)
-#   2. "exit code == 0"                             (deprecated in v3 — the binary rule)
+#   2. "exit code == 0"                             (deprecated in v3 — the binary rule, now fully removed)
 #   3. "three-state verdict PASS | FAIL | UNVERIFIED" (deprecated in v4 — flat, not per task type)
 #   4. "silent binary pass/fail with no verification evidence" (deprecated in v4.1)
 #
-# Outcome is now a FOUR-STATE, GRADED verdict declared per task type:
-#   SUCCESS | SUCCESS_WITH_WARNINGS | DEGRADED | FAIL
+# Outcome is now a FOUR-TIER enum declared per task type:
+#   SUCCESS_VALIDATED | SUCCESS_UNVERIFIED | DEGRADED | FAILED
+#
+# The binary pass/fail definition is removed: a task is SUCCESS_VALIDATED only when
+# every validator declared for its task type passes. Exit code 0 is no longer
+# evidence of success — a task that exits 0 but is not SUCCESS_VALIDATED is still
+# routed to the failure-review queue.
 #
 # Every task type must declare its own contract before it may be executed:
 #   assertions: []  (must be non-empty), acceptance_criteria: []  (must be non-empty),
-#   max_retries: N, p95_latency_ms: N, max_tokens: N, non_empty_output: true
+#   validators: []  (must be non-empty), max_retries: N, p95_latency_ms: N,
+#   max_tokens: N, max_tool_calls: N, non_empty_output: true
 #
-# Every executed task must emit all three of:
-#   outcome:             success | partial_success | failed
-#   verification_passed: bool   (automated check of the task's declared acceptance criteria)
+# Every executed task must emit all of:
+#   outcome:             SUCCESS_VALIDATED | SUCCESS_UNVERIFIED | DEGRADED | FAILED
+#   verification_passed: bool   (true iff outcome == SUCCESS_VALIDATED)
 #   confidence:          0.0 .. 1.0
+#   validators:          per-validator pass/fail evidence
 #
-# The reported success rate is `verification_passed == true`, NOT "no exception raised".
-# `--strict-metrics` surfaces partial successes as their own line in every report.
+# The reported success rate is `outcome == SUCCESS_VALIDATED`, NOT "no exception raised"
+# and NOT "exit code == 0".
 #
-# The executor FAILS CLOSED: a task type with no declared assertions or no declared
-# acceptance criteria is never executed and never scored. There is no silent pass,
-# no UNVERIFIED limbo, and no manual override of `verification_passed`.
+# The executor FAILS CLOSED: a task type with no declared assertions, no declared
+# acceptance criteria, or no declared validators is never executed and never scored.
+# There is no silent pass, no UNVERIFIED limbo that counts as success, and no manual
+# override of `verification_passed`.
 
 schema_version: "4.1"
 rubric_id: task_outcome_rubric
 replaces:
   - "implicit_success: no_exception_raised"       # deprecated, see metrics.aliases and reported_success_rate
-  - "binary_success: exit_code == 0"              # deprecated, see legacy_exit_code_rule
+  - "binary_success: exit_code == 0"              # deprecated, see legacy_exit_code_rule and failure_review_queue
   - "flat_verdict: PASS | FAIL | UNVERIFIED"      # deprecated, see outcome_states
   - "implicit_success: no_exception_thrown"       # deprecated, see verification_gate
+  - "binary_pass_fail: pass | fail"               # deprecated, see outcome_states
 
 # The implicit "no exception thrown = success" rule is removed. Success is now
 # established only by an explicit, per-task-type verification gate.
@@ -41,6 +50,7 @@ verification_gate:
   required_before_execution:
     min_assertions: 1
     min_acceptance_criteria: 1
+    min_validators: 1
   assertion_kinds:
     - output_schema_valid
     - expected_artifact_exists
@@ -50,9 +60,53 @@ verification_gate:
   unverified_counts_as: not_success
   unverified_is_reported_separately: true
 
+# Four-tier outcome enum — replaces the binary pass/fail definition.
+outcome_states:
+  enum:
+    - SUCCESS_VALIDATED     # all declared validators passed
+    - SUCCESS_UNVERIFIED    # task completed but one or more validators did not run or were not declared
+    - DEGRADED              # completed with validator failures inside soft_fail_threshold_pct
+    - FAILED                # completed with validator failures beyond soft_fail_threshold_pct
+  terminal_success: SUCCESS_VALIDATED
+  counts_as_success:
+    - SUCCESS_VALIDATED
+  routed_to_failure_review:
+    - SUCCESS_UNVERIFIED
+    - DEGRADED
+    - FAILED
+
+# Per-task-type validators. Every task type must declare at least one.
+validators:
+  enforced_per: task_type
+  kinds:
+    - output_schema_check        # output matches the task type's declared schema
+    - non_empty_result           # result payload is non-empty
+    - latency_under_p95_budget   # observed latency <= p95_latency_ms
+    - retry_count_zero           # retries used == 0
+    - tool_call_count_under_budget  # tool calls used <= max_tool_calls
+  evaluation: all_must_pass
+  on_any_failure: not_success_validated
+  evidence_required: true
+
+# Any task that is not SUCCESS_VALIDATED is routed to the failure-review queue,
+# even when the process exited 0.
+failure_review_queue:
+  routes:
+    - SUCCESS_UNVERIFIED
+    - DEGRADED
+    - FAILED
+  exit_code_0_is_not_an_escape: true
+  reason_required: true
+  validator_evidence_required: true
+
 reported_success_rate:
-  numerator: verified
+  numerator: SUCCESS_VALIDATED
   denominator: total
-  formula: verified / total
+  formula: SUCCESS_VALIDATED / total
   alongside: raw_rate
-  raw_rate_formula: outcome == success / total
+  raw_rate_formula: exit_code == 0 / total
+  raw_rate_is_reported_only: true
+
+# Config flags
+strict_mode: true
+soft_fail_threshold_pct: 5
