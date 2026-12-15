@@ -22,9 +22,18 @@ failure_taxonomy:
       - failure_taxonomy_category
       - task_type
       - complexity
+      - verification_method
     category_must_be_explicitly_assigned: true
     default_category_is_not_allowed: true
     unclassified_task_status: unclassified_and_excluded_from_success_rate
+    field_validation:
+      verification_method:
+        type: string
+        required: true
+        empty_value_rejected: true
+        reject_records_with_empty_verification_method: true
+        must_name_the_artifact_or_acceptance_used: true
+    records_missing_required_fields_are_invalid: true
   failure_log_scope:
     same_log_used_for_failed_partial_and_unverified: true
     logged_as_failures:
@@ -32,46 +41,59 @@ failure_taxonomy:
       - partial
       - unverified
     partial_and_unverified_must_not_be_collapsed_into_success: true
+    unverified_success_is_not_logged_as_a_failure: true
     see_also: verification.failure_log_routing
-  telemetry:
-    emit_daily_breakdown: true
-    single_aggregate_percentage_is_not_allowed: true
-    breakdown_dimensions:
-      - failure_taxonomy_category
-      - task_type
-      - complexity
-      - verification_outcome
-    reporting_cadence: daily
-    reported_metrics:
-      - hard_fail_count
-      - recovered_count
-      - user_corrected_count
-      - escalated_count
-      - abandoned_count
-      - partial_count
-      - unverified_count
-    reported_alongside: success_rate
 
 verification:
   required_checks:
     - unit_tests
     - lint
     - build
+  success_criteria:
+    definition: explicit_gate_that_replaces_the_implicit_success_definition
+    implicit_success_definition_is_not_allowed: true
+    requires_at_least_one_automated_verification_artifact: true
+    accepted_verification_artifacts:
+      - passing_test_exit_code
+      - clean_linter_run
+      - schema_valid_output
+      - explicit_human_acceptance
+    success_label_allowed_only_when_an_artifact_is_recorded: true
+    success_without_recorded_verification_artifact_is_not_allowed: true
+    artifact_must_be_named_in_verification_method: true
   outcome_taxonomy:
     - success
+    - unverified_success
     - partial
     - failed
     - unverified
+  outcome_distinctions:
+    success: task_completed_and_at_least_one_automated_verification_artifact_exists
+    unverified_success: task_completed_without_any_verification_artifact
+    unverified: task_outcome_could_not_be_determined_or_checks_could_not_be_run
+  status_reporting:
+    reported_separately:
+      - success
+      - unverified_success
+      - failure
+    unverified_success:
+      reported_separately_from_success: true
+      reported_separately_from_failure: true
+      excluded_from_success_count: true
+      excluded_from_failure_count: true
+      must_not_be_collapsed_into_success_or_failure: true
   mark_partial_when:
     - any_required_check_skipped
     - tests_not_run
     - completed_via_manual_workaround
   report_partial_successes: true
+  report_unverified_successes_separately: true
   success_label_gate:
     success_requires_all_required_checks_to_pass: true
     success_label_requires_automated_check_evidence: true
     success_label_without_automated_check_is_not_allowed: true
     unverified_outcome_is_not_success: true
+    success_criteria_gate_must_be_satisfied: true
   failure_log_routing:
     target_log: failure_taxonomy.task_record_logging_requirements
     routed_outcomes:
@@ -80,8 +102,10 @@ verification:
       - unverified
     partial_and_unverified_are_logged_as_failures: true
     partial_and_unverified_must_not_be_collapsed_into_success: true
+    unverified_success_routing: separate_status_report_not_failure_log
     required_fields:
       - verification_outcome
+      - verification_method
       - checks_run
       - checks_skipped
       - mark_partial_reason
@@ -93,31 +117,5 @@ knowledge:
   logging_priority:
     primary: successes_with_verification_evidence
     secondary: failures_and_recovery_paths
-    rationale: failure_log_is_empty_so_success_patterns_must_be_captured_first
-    failure_only_logging_is_not_allowed: true
-  write_back:
-    trigger: on_task_completion
-    applies_to: all_task_outcomes
-    required_fields:
-      - task_type
-      - approach_taken
-      - files_touched
-      - verification_result
-      - retries_used
-    verification_evidence_required_for_successes: true
-    skip_write_back_is_not_allowed: true
-  retrieval:
-    trigger: before_starting_a_task
-    query_by: task_type
-    top_n_prior_outcomes: 3
-    also_surface:
-      - recorded_failure_modes
-    include_successes_with_verification_evidence: true
-    empty_kb_action: proceed_with_task_and_flag_kb_miss_in_write_back
-  review:
-    trigger: after_7_days_of_accumulated_entries
-    accumulation_window_days: 7
-    action: promote_recurring_patterns_into_codified_rules_in_this_file
-    target: this_file
-    recurring_pattern_definition: pattern_observed_across_multiple_knowledge_entries
-    review_must_not_be_skipped_while_entries_exist: true
+    tertiary: unverified_successes_reported_separately
+    rationale:

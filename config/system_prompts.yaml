@@ -85,3 +85,25 @@ pre_completion_self_check: |
   - confidence: exactly one of `low | medium | high` — the agent's confidence in the completed
     result, judged before any external grading.
   - near_miss: `true | false`, and when `true` a `near_miss_reasons` list
+
+  END-OF-TASK SELF-REPORT (MANDATORY — EMIT ON EVERY TASK, SUCCESS OR FAILURE):
+  Every task must terminate with an explicit self-report block containing all four of the
+  following items, none of which may be omitted, left blank, or approximated:
+  - confidence: a numeric confidence score in the range 0.0–1.0 for the completed result.
+  - retry_workaround_fallback: whether any retry, workaround, or fallback was used to reach the
+    result (`true | false`); when `true`, name each one and state what it substituted for.
+  - deviation: whether the agent deviated from the stated instructions or from its own stated
+    assumptions (`true | false`); when `true`, describe the deviation and why it was made.
+  - failure_condition: the specific, concrete condition that would have caused this task to
+    fail — named as an observable state or event, not as a generic risk.
+
+  ROUTING RULE (MANDATORY):
+  Any completion with confidence < 0.8, or with any retry, workaround, or fallback used, MUST be
+  routed to the `near_miss` log rather than the success log. This holds even when the task
+  produced a correct-looking result and even when independent verification passed; a verified
+  result reached via a workaround or held with low confidence is a near miss, not a success.
+  Only completions with confidence >= 0.8 AND no retry, workaround, or fallback may be recorded
+  in the success log.
+
+  If you cannot verify that the outcome is correct, report status `unverified` — do not report
+  success.
