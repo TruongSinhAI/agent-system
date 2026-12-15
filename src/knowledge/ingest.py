@@ -151,13 +151,4 @@ Eight responsibilities live in this module:
    structured record to the knowledge base::
 
        {
-         task_id, timestamp, normalized_intent, tool_calls_with_args[],
-         final_output_hash, duration_ms, tokens_used, retry_count,
-         verification_result
-       }
-
-   ``normalized_intent`` is the lowercased, punctuation-stri
-
-9. **Auto-capture pipeline (successful tasks only)** -- ``kb_capture.record(task)``
-   is registered on the executor's *success* path and runs after every task
-  
+         task_id, timestamp, normalized_intent, tool_calls

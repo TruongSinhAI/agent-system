@@ -1,0 +1,49 @@
+```yaml
+# silent_failure rules
+# Runs after any task marked success. Violations are flagged and routed to the
+# review queue instead of being counted as clean successes.
+
+silent_failure:
+  trigger: task.status == "success"
+  order: post_success
+  queue:
+    path: data/review/pending.jsonl
+    format: jsonl
+    append: true
+  on_violation:
+    status: success_unverified
+    count_as: unverified          # not a clean success
+    route_to: data/review/pending.jsonl
+
+  rules:
+    - id: output_non_empty_and_schema_valid
+      description: >
+        Assert the task output is non-empty and parses against the output_schema
+        declared by the task.
+      checks:
+        - assert: len(output) > 0
+          on_fail: empty_output
+        - assert: parse(output, schema=task.output_schema) is not None
+          on_fail: schema_parse_failure
+      violation_status: success_unverified
+
+    - id: no_swallowed_tool_errors
+      description: >
+        Assert that no tool call executed during the task returned an error code
+        that was swallowed (i.e. not surfaced in the task result or logs).
+      checks:
+        - assert: >
+            all(tc.status != "error" for tc in task.tool_calls)
+            or all(tc.error in task.result.errors for tc in task.tool_calls if tc.status == "error")
+          on_fail: swallowed_tool_error
+      violation_status: success_unverified
+
+    - id: duration_within_moving_average
+      description: >
+        Assert the task duration is within 3x the moving average duration for that
+        task type.
+      checks:
+        - assert: duration <= 3 * moving_average(task.type, window=50)
+          on_fail: duration_outlier
+      violation_status: success_unverified
+```

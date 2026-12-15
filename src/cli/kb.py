@@ -55,17 +55,22 @@ kb promote <entry_id> --to-playbook
 
     kb promote kb-0142 --to-playbook migration-safety
 
-kb seed --from-log <path>
-    Bulk-import historical successful runs from a run log at `<path>`, turning
-    the store from hand-curated entries into one bootstrapped from real work.
-    Each successful run in the log contributes its statement, the steps that
-    worked, and the tags inferred from them, and is appended with a fresh entry
-    id and the run's own timestamp rather than the import time, so growth-rate
-    and staleness accounting stay honest. Entries already present -- matched on
-    the run id recorded in the log -- are skipped, which makes seeding
-    re-runnable over the same log without duplicating the corpus.
+kb seed --from-logs <path> --min-frequency 2
+    Bulk-promote recurring work into the store. `--from-logs PATH` points at a
+    tree of task logs; the logs are scanned, every task statement is reduced to
+    a TF-IDF vector, and the tasks are clustered by prompt similarity with a
+    cosine threshold of 0.75, so paraphrases of the same task land in one
+    cluster. Any cluster that appears >=2 times -- `--min-frequency 2` sets that
+    floor -- is promoted into a first-class knowledge entry rendered from the
+    canonical template (task type, the steps that worked, the tags, and the
+    representative prompts), with a fresh entry id and the timestamp of the
+    earliest contributing run so growth-rate and staleness accounting stay
+    honest. Clusters below the floor are reported as one-offs and left out.
+    Entries already present -- matched on the cluster's canonical signature --
+    are skipped, which makes seeding re-runnable over the same logs without
+    duplicating the corpus.
 
-    kb seed --from-log runs/successes-2024.jsonl
+    kb seed --from-logs runs/ --min-frequency 2
 
 kb prune --older-than 90d --unused
     Drop entries that have stopped earning their place. `--older-than 90d`
@@ -82,16 +87,18 @@ kb stats
     Print a compact summary of the store:
 
       * entry count,
-      * hit rate, i.e. the share of retrievals that returned at least one entry
-        above the score floor, so a store that is large but never cited is
-        visible as such,
+      * coverage %, i.e. the share of logged tasks that matched at least one
+        store entry at retrieval time, so a store that is large but never cited
+        is visible as such,
       * growth rate, i.e. entries added per day over the observed window,
+      * the top 10 task types, ranked by how many entries and retrievals fall
+        under each,
       * the top 10 most reused entries, ranked by how many retrievals cited
         each one,
       * the top 10 recurring tags, ranked by how often each tag appears across
         the store,
-      * the stale-entry count, i.e. entries whose last access is more than 30
-        days ago.
+      * the stalest entries by `last_accessed`, i.e. the entries whose last
+        access is oldest, with the 30-day stale-entry count alongside.
 
     The counts come from the same access records that retrieval scores against,
     so the table describes what the planner actually cited rather than what
@@ -99,11 +106,12 @@ kb stats
 
     kb stats
 
-kb export --format md > KNOWLEDGE.md
-    Render the whole store as one document. `--format md` (the only format
-    today) emits a Markdown file with one section per entry, headed by the
-    entry id and its tags, so the file can be checked in and read without the
-    CLI. Redirect the stdout to write it.
+kb export --format json|md > KNOWLEDGE.md
+    Render the whole store as one document. `--format md` emits a Markdown file
+    with one section per entry, headed by the entry id and its tags, so the file
+    can be checked in and read without the CLI; `--format json` emits the raw
+    entries as a JSON array for machine consumption. Redirect the stdout to
+    write it.
 
     kb export --format md > KNOWLEDGE.md
 
@@ -116,8 +124,8 @@ body, followed by the always-on playbooks promoted with `kb promote
 --to-playbook`. The entry IDs that were actually injected are logged to the
 task's outcome record, so access recency is measured rather than guessed: those
 records are what `kb stats` counts as stale past the 30-day window, what its
-hit rate and most-reused ranking are computed over, and what `kb prune
---older-than 90d --unused` sweeps.
+coverage %, most-reused ranking and stalest-by-`last_accessed` list are computed
+over, and what `kb prune --older-than 90d --unused` sweeps.
 
 Registration
 ------------

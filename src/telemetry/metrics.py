@@ -41,3 +41,31 @@ the prompt and completion token totals across all attempts, and
 table at write time -- it is an estimate, never recomputed on read.
 
 ``retry_count`` counts retries *
+
+## Metrics collector
+
+A second collector records per-task execution metrics for every run and
+persists them to ``data/metrics/timeseries.jsonl`` (one JSON object per
+line, append-only).  Each line carries:
+
+- ``latency_ms`` -- wall-clock duration of the execution,
+- ``tokens_in`` / ``tokens_out`` -- prompt and completion token totals,
+- ``tool_calls_count`` -- number of tool invocations made,
+- ``retry_count`` -- number of retries attempted,
+- ``cache_hit`` -- whether the run was served from cache.
+
+The file is kept under a 1-day rolling window: on write, lines older than
+24 hours are trimmed, so the collector never grows unbounded and always
+reflects recent behaviour.
+
+### Reporting
+
+``metrics summary`` reads the rolling window and reports:
+
+- p50 / p95 / p99 latency,
+- mean tokens per execution,
+- the top-5 slowest task types.
+
+``metrics regress --baseline 7d`` compares the current window against the
+prior 7-day baseline and alerts when p95 latency or mean token cost rises
+by more than 25%.
