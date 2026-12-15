@@ -156,16 +156,4 @@ Nine responsibilities live in this module:
 
         {
           task_type, normalized_input_signature, tool_call_sequence,
-          final_output_hash, duration_ms, token_count, retry_count
-        }
-
-    together with an **embedding of the task description**, and writes it into
-    the knowledge base.  Deduplication is performed on a **fuzzy hash of the
-    input signature** at a similarity **threshold of 0.92**: when the incoming
-    signature matches an existing entry above that threshold the record is
-    *not* appended -- instead the existing entry's ``seen_count`` is
-    incremented and its ``avg_duration_ms`` / ``avg_tokens`` aggregates are
-    updated in place, so near-duplicate
-
-11. **Automatic post-task auto-ingest pipeline (JSONL + TF-IDF retrieval)** --
-    after every *successful
+          final

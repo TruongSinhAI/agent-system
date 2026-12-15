@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import operator
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import IntEnum
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 __all__ = [
@@ -61,6 +63,11 @@ __all__ = [
     "canary_coverage",
     "task_type_entropy",
     "SILENT_REGRESSION",
+    "ALERTS_DIR",
+    "LATENCY_P95_REGRESSION",
+    "THROUGHPUT_DROP",
+    "SILENT_STALL",
+    "KB_STARVATION",
 ]
 
 
@@ -88,37 +95,3 @@ class Severity(IntEnum):
     def lamp(self) -> str:
         return {
             Severity.INFO: "[..]  ",
-            Severity.GREEN: "[OK]  ",
-            Severity.AMBER: "[!!]  ",
-            Severity.RED: "[XX]  ",
-            Severity.UNKNOWN: "[??]  ",
-        }[self]
-
-
-class Direction(IntEnum):
-    HIGHER_IS_BETTER = 0
-    LOWER_IS_BETTER = 1
-
-
-# --------------------------------------------------------------------------- #
-# Input snapshot
-# --------------------------------------------------------------------------- #
-@dataclass
-class Snapshot:
-    """Raw metrics for one evaluation window. `None` == not collected."""
-
-    window_hours: float = 24.0
-    success_rate: Optional[float] = None
-    avg_quality_score: Optional[float] = None
-    noop_duplicate_rate: Optional[float] = None
-    p95_latency_ms: Optional[float] = None
-    p95_latency_baseline_7d_ms: Optional[float] = None
-    task_volume_today: Optional[float] = None
-    task_volume_yesterday: Optional[float] = None
-    extra: Dict[str, Any] = field
-
-
-# --------------------------------------------------------------------------- #
-# Stale-signal rule group
-# --------------------------------------------------------------------------- #
-# These two rules are *not* part of the red / amber / green board:

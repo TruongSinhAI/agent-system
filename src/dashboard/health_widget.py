@@ -18,6 +18,7 @@ exposes them through five surfaces:
     per-panel thresholds and exit code 1 on breach.
   * CLI  -- ``dashboard --panel health``, the ops-dashboard health panel
     described below, also embedded in the daily digest email.
+  * CLI  -- ``system-health``, the top-level sparkline widget described below.
   * UI   -- :func:`render_health_widget`, the dashboard panel body.
 
 Integrity signals implemented:
@@ -107,5 +108,22 @@ above.  Panels:
   4. Unlearned patterns -- high-frequency task signatures that still have no
      KB entry, ranked by occurrence count with the number of tasks affected.
 
-Each panel has its own threshold (``--volume-floor``, ``--p95-limit``,
-``--
+Each panel has its own threshold (``--volume-floor``, ``--p95-limit``, ``--
+
+system-health
+-------------
+
+``system-health`` is a top-level CLI command, registered in
+``src/cli/main.py`` alongside the other entry points rather than as a
+subcommand of an existing group, so it can be invoked from cron and CI
+without naming a parent command.  It renders a single widget:
+
+  * A 7-day sparkline strip of four series -- tasks/day, p95 latency,
+    verified-success %, and KB entries added -- each drawn with eight-level
+    braille blocks and labelled with its current value and 7-day mean, so a
+    saturated or decaying run is visible without reading the raw numbers.
+  * A 'Top 5 recurring patterns' table sourced from
+    ``.system/knowledge/candidates.jsonl``, ranked by occurrence count and
+    showing the pattern signature, occurrence count, last-seen timestamp, and
+    whether the candidate has been promoted to a KB entry.
+  * A 'Suspected false successes' count
