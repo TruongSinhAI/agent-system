@@ -2,73 +2,46 @@
 
 This module implements the *self-improvement* half of the agent stack:
 
-1. **Capture** -- every successful task emits a structured :class:`LessonRecord`
-   that is appended, append-only, to ``data/knowledge/lessons.jsonl``.
-   Capture is designed to be wired up as a *post-task hook*::
+1. **Capture** -- a ``TaskCompleted`` hook runs after every task.  The task's
+   execution trace is embedded and normalised; if the resulting vector is
+   *novel* (cosine similarity ``< 0.85`` against every entry already present in
+   the knowledge base) a distilled entry is written, append-only, to
+   ``data/kb/entries.jsonl``::
 
        # src/hooks/post_task.py
-       from src.knowledge.compactor import capture_from_hook
-       capture_from_hook(hook_payload)
+       from src.knowledge.compactor import TaskCompleted
+       TaskCompleted().on_task_completed(task_payload)
 
-2. **Compact** -- a nightly job (:func:`compact`) clusters lessons by embedding
-   cosine similarity (``> 0.85`` by default) and promotes any cluster that has
-   ``>= 3`` occurrences into a curated knowledge-base entry carrying a canonical
-   ``when_to_apply`` trigger string.
+2. **Distil** -- novelty is only half the job.  The entry body is produced by a
+   *cheap* model using a fixed prompt::
 
-3. **CLI** -- exposed through the ``kb`` command group::
+       Extract the reusable pattern from this task execution in <=120 words,
+       as: WHEN <trigger> / DO <steps> / AVOID <pitfalls>
 
-       kb capture --since 24h
-       kb compact --min-occurrences 3
-       kb nightly            # alias used by cron / scheduler
+   The model call is pluggable (``KB_DISTILLER=my.module.my_distill_fn``) and a
+   deterministic, stdlib-only heuristic distiller is used when no model is
+   configured, so the pipeline is runnable in tests and offline.
 
-Only the standard library is required.  A pluggable embedder hook is provided so
-a real embedding model can be dropped in without touching the pipeline::
+3. **Index** -- every append is mirrored into a SQLite **FTS5** index
+   (``data/kb/entries.sqlite3``) so retrieval is a single
+   ``SELECT ... FROM entries_fts WHERE entries_fts MATCH ?`` away.  The index is
+   rebuilt lazily whenever the JSONL file is newer than the database.
 
-    KB_EMBEDDER=my.module.my_embed_fn   # fn(text: str) -> Sequence[float]
-"""
+4. **CLI** -- exposed through the ``kb`` command group::
 
-from __future__ import annotations
+       kb capture --task <id>        # manual capture for one recorded task
+       kb capture --dry-run          # preview the prompt + distilled entry
+       kb search "reset the staging db"
+       kb nightly                    # alias used by cron / scheduler
 
-import argparse
-import dataclasses
-import hashlib
-import importlib
-import json
-import logging
-import math
-import os
-import re
-import sys
-import time
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Sequence
+Entry schema (one JSON object per line in ``entries.jsonl``)::
 
-__all__ = [
-    "LessonRecord",
-    "CuratedEntry",
-    "capture",
-    "capture_from_hook",
-    "compact",
-    "nightly_compaction",
-    "load_lessons",
-    "main",
-    "build_parser",
-]
-
-log = logging.getLogger("kb.compactor")
-
-# --------------------------------------------------------------------------- #
-# Paths / tunables
-# --------------------------------------------------------------------------- #
-
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_KB_DIR = Path(os.environ.get("KB_DIR", _REPO_ROOT / "data" / "knowledge"))
-
-LESSONS_PATH = Path(os.environ.get("KB_LESSONS_PATH", _KB_DIR / "lessons.jsonl"))
-CURATED_PATH = Path(os.environ.get("KB_CURATED_PATH", _KB_DIR / "curated.jsonl"))
-TASK_RUNS_PATH = Path(os.environ.get("KB_TASK_RUNS_PATH", _KB_DIR / "task_runs.jsonl"))
-
-SCHEMA_VERSION = 1
-EMBEDDING_DIM =
+    {
+      "id": "kb_1f0a...",
+      "task_type": "db_migration",
+      "trigger_signature": "user asked to migrate postgres schema",
+      "approach": "...",
+      "steps": ["...", "..."],
+      "tools_used": ["bash", "edit_file"],
+      "outcome": "success",
+     
