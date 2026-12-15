@@ -85,3 +85,9 @@ The empty base is now bootstrapped by an auto-capture pipeline: after every comp
 appended to `knowledge/base.jsonl`, a `kb capture --task <id>` hook is invoked from the task-completion handler to write
 that record, and a dedup step hashes (`task_type` + normalized prompt) so repeat occurrences are merged into a single
 entry
+
+The store is empty (0 entries) while the system executes ~1287 tasks/day, and it is now seeded by an auto-extraction
+pipeline: after each successful task a JSONL record
+`{"id", "task_signature" (normalized task type + key params hash), "inputs", "tool_calls" (ordered), "output_hash", "latency_ms", "created_at"}`
+is appended to `knowledge/base.jsonl`, starting with a backfill over the last 7 days of traces and then appending on
+every task completion, with the store capped at 50k entries and evicted LRU by reuse count.
