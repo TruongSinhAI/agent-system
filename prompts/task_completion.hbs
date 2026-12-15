@@ -1,0 +1,46 @@
+## Structured Reflection Block (append to task-completion prompt)
+
+### Self-Reflection (required before finishing)
+
+Before emitting your final response, reflect on the task you just completed and produce a machine-readable trailer.
+
+Answer these internally:
+- **If this task taught you anything that would shorten a future similar task, state it in one sentence.**
+- Identify any precondition that had to be discovered (an undocumented requirement, a hidden dependency, a non-obvious constraint, an environment fact) that a future run would need to know up front.
+- Identify any step that turned out to be wasteful (dead ends, reverted edits, redundant reads, retried commands, wrong-first-approach) so it can be skipped next time.
+- Rate your confidence that the above reflections are accurate and generalizable.
+
+**Rules:**
+- If nothing is reusable, return `reusable_insight: null` — **do not invent one.** A null is a valid and expected answer; fabrication is a failure.
+- Apply the same standard to `precondition_discovered` and `wasteful_step`: null when genuinely absent.
+- `reusable_insight` must be a single sentence, phrased as an actionable directive (what to do, not what happened).
+- `confidence` is a float from 0 to 1 (e.g. `0.9`), reflecting how sure you are that the insight transfers to future tasks.
+- Do not omit the trailer. Do not add extra keys. Do not wrap values in quotes unless they contain a colon.
+
+### Required trailer format
+
+Append exactly one block at the end of your final response:
+
+```
+<reflection>
+reusable_insight: <string|null>
+precondition_discovered: <string|null>
+wasteful_step: <string|null>
+confidence: <0-1>
+</reflection>
+```
+
+### Example
+
+```
+<reflection>
+reusable_insight: Run the test suite with `--no-coverage` first; coverage instrumentation doubles runtime and is only needed on final verification.
+precondition_discovered: The build requires NODE_OPTIONS=--max-old-space-size=4096 on this repo.
+wasteful_step: Attempted to patch the generated file instead of the template, then reverted and redid the edit.
+confidence: 0.85
+</reflection>
+```
+
+### Routing
+
+Any trailer with a non-null `reusable_insight`, `precondition_discovered`, or `wasteful_step` is harvested by the insights digest command and routed into the `knowledge/pending/` review queue for human triage. Entries where all three fields are null are discarded silently. Do not write to `knowledge/pending/` yourself — emit the trailer only; the digest command owns the queue.

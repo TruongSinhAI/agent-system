@@ -2,7 +2,7 @@
 #!/usr/bin/env python3
 """Knowledge-base writer + backfill for the agent runtime.
 
-Four responsibilities live in this module:
+Five responsibilities live in this module:
 
 1. **Runtime writer** -- ``KnowledgeBase.ingest(outcome)`` is called from the
    task runner's ``finally`` block after every task.  It serializes a single
@@ -65,5 +65,48 @@ Four responsibilities live in this module:
    ``python scripts/backfill_knowledge_base.py --days 30`` replays the existing
    task log for the last 30 days through the same writer so the currently-empty
    knowledge base is not empty tomorrow.
+
+5. **Automatic post-task distillation** -- after every *successful* task the
+   orchestrator's completion hook makes a single call::
+
+       KB.ingest(task_result)
+
+   The pipeline distills that result into a reusable pattern in three stages:
+
+   a. **Signature extraction** -- ``task_result`` is reduced to a canonical
+      signature consisting of the normalized intent (stemmed, lowercased,
+      stop-word-stripped restatement), the ordered tool-call sequence, and the
+      salient parameters (argument keys/values that actually influenced the
+      run).  Volatile fields -- timestamps, ids, temp paths -- are stripped
+      before hashing so two runs of the same work collapse together.
+
+   b. **Clustering** -- the signature's embedding is compared against every
+      existing entry with cosine similarity.  The nearest entry wins when
+      similarity is at or above the **0.85 threshold**; otherwise the signature
+      is treated as novel and starts a new cluster.
+
+   c. **Upsert** -- the winning entry (or a fresh one) is written with::
+
+           {
+             intent_pattern, winning_tool_sequence, params,
+             duration_ms, token_cost, occurrence_count, last_seen,
+             confidence
+           }
+
+      ``occurrence_count`` and ``last_seen`` are maintained across repeats,
+      ``duration_ms``/``token_cost`` track the latest observed cost, and
+      ``confidence`` is derived from the occurrence count and the failure rate
+      of the cluster.
+
+   Entries live in ``knowledge/entries.jsonl``; every upsert also appends a
+   record to an append-only changelog alongside it, so the history of how a
+   pattern evolved (and who last touched it) is never lost.
+
+   Writes are gated behind a **quality filter**: a pattern is only promoted to
+   ``status: "trusted"`` once it has occurred ``>= 3`` times with **zero
+   failures**.  Below that bar the entry stays ``status: "candidate"`` and is
+   excluded from trusted lookup, keeping noisy one-off traces from polluting
+   the playbook.  Distillation failures are non-fatal -- the task result is
+   preserved and the next completion hook retries.
 """
 ```
