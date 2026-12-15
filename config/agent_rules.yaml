@@ -75,6 +75,33 @@ on_task_end:
   - `ambiguous_intent`
 - Lessons are structured records, not free-text notes, so they remain retrievable by the pre-flight rule above.
 
+## Pre-execution injection and post-execution ingest
+
+```
+pre_exec:
+  if task_signature.hit_count > 0:
+      results = kb.query(task_signature, k=3)
+      prepend results to plan
+      log retrieval_id in trace
+
+post_exec:
+  if outcome == success:
+      enqueue ingest_job(task_record)
+  if outcome in {degraded, failed}:
+      enqueue ingest_job(task_record, tag=failure_mode)
+      emit kb entry recording the dead-end approach
+
+guard:
+  if max(results.similarity) < 0.70:
+      skip injection
+```
+
+- `pre_exec` fires only for a `task_signature` that has been seen before (`hit_count > 0`); a first-time signature has nothing to inject and skips the query entirely.
+- The top-3 entries returned by the KB query are **prepended** to the plan, so prior work is read before any new reasoning is written.
+- Every `pre_exec` query writes its `retrieval_id` into the task trace, making the injection reproducible and attributable after the fact.
+- `post_exec` enqueues an ingest job on **every** terminal outcome: plain `success` enqueues the task record as-is, while `degraded` and `failed` enqueue it tagged with `failure_mode` **and** emit a KB entry recording the dead-end approach that was tried.
+- The guard suppresses injection when the best returned similarity is below `0.70`: weak matches are dropped rather than injected as noise, so a low-confidence retrieval cannot distort the plan.
+
 ## Verification
 
 ```
@@ -140,25 +167,4 @@ on_task_start:
 
 ### `escalation_threshold`
 
-- Condition: a task type sustains **>99.5% success over 50+ consecutive executions** while holding **no verification record**.
-- Effect: the task type's `confidence_class` is downgraded to `unvalidated`, and a **5% sample** of its subsequent executions is routed to the strict verification path.
-- Rationale: uniformly high success with zero verification is a signal of an unmonitored or trivially-satisfied check, not of genuine reliability.
-
-### `weekly_flawless_metrics_warning`
-
-- Condition: `success_rate == 100.0%` for **7 consecutive days**.
-- Effect: emit a WARNING reading `metrics may be under-specified — verify outcome taxonomy is capturing degraded and retried outcomes`.
-- Rationale: a flawless weekly dashboard is more often a taxonomy gap than genuine perfection; the warning forces a check that `degraded` and `retried` outcomes are actually being classified, so the dashboard never again reports flawless performance without corroboration.
-
-### `exploration_budget`
-
-- **5% of daily task slots** are reserved for a deliberately different strategy — an alternate model, an alternate tool chain, or both.
-- Reserved slots must not be filled by default-path work; unused budget does not roll over.
-- Results from exploration slots are compared against the default-path baseline to detect silent regressions that aggregate success rates hide.
-
-### `kb_cold_start`
-
-- Active while `kb_entries.count < 100`.
-- Strategy-retrieval shortcuts are disabled, so the planner must reason from scratch rather than short-circuiting onto a retrieved pattern.
-- Full reasoning traces are logged for every task to accelerate knowledge capture during the cold-start window.
-- The rule retires automatically once `kb
+- Condition: a task type sustains **>9

@@ -9,7 +9,9 @@ Provides the ``kb`` command group for inspecting and curating the knowledge base
     kb pin <id>
     kb unpin <id>
     kb promote <id>
+    kb promote <task_id>                                # write a trace into the KB
     kb retire <id>
+    kb decay --older-than 90d
     kb review [--limit N]
     kb prune --older-than 90d --unused [--min-similarity 0.95] [--dry-run]
     kb backfill --days 7 [--dry-run]
@@ -69,3 +71,24 @@ rule file.  ``kb stats`` prints the entry count, the top-10 intents by frequency
 and a coverage figure defined as (tasks matched to a playbook) / (total tasks).
 Every verb accepts ``--json`` and emits a machine-readable object for dashboard
 consumption.
+
+The ``kb`` subcommand group additionally exposes the following verbs::
+
+    kb query "<text>" [--top-k 5]
+    kb promote <task_id>
+    kb decay --older-than 90d
+    kb stats
+
+``kb query "<text>" --top-k 5`` returns the matching entries, each annotated with
+its ``hit_count`` and ``confidence``, ranked by retrieval score.  ``kb promote
+<task_id>`` manually writes a finished trace into the KB, seeding an entry from a
+task that the automatic ingest path missed.  ``kb decay --older-than 90d``
+down-ranks stale entries (reducing their ranking weight rather than deleting
+them) so that aged guidance recedes behind recently validated entries.
+``kb stats`` reports the entry count, coverage broken down by task type, and the
+top-hit versus never-hit entries.
+
+``kb query`` is wired into the agent's planner: before emitting a plan, the
+planner runs a ``kb query`` against the task description and injects the
+returned entries as a "prior successful approaches" block, so the model sees the
+highest-confidence, most-hit precedents for the task at hand.
