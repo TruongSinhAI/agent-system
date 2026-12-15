@@ -35,6 +35,19 @@ failure_signal:
       - timeout
     happy_path_only: false
 
+success_definition:
+  operational: verification_passed_and_recorded
+  rule: task_may_only_be_marked_successful_if_verification_step_passed_and_is_recorded
+  accepted_verification_evidence:
+    - tests_executed_and_green
+    - build_completed
+    - output_inspected_against_expected_result
+  evidence_must_be_recorded: true
+  task_without_verification_step: unverified
+  unverified_is_not_success: true
+  unverified_excluded_from_success_counts: true
+  never_reclassify_unverified_as_success: true
+
 verification:
   required_for_completed_tasks: true
   record_fields:
@@ -154,4 +167,5 @@ reporting:
     - unverified_count
   guardrail:
     suppress_health_claim_below_min_sample: true
-    emit_notice_when
+    emit_notice_when_below_min_sample: true
+```
