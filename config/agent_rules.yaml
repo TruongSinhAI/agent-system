@@ -26,6 +26,29 @@ on_task_start:
 - Matches are injected into the task context under the key `prior_art`.
 - The plan must contain an explicit `prior_art_disposition` decision: `reuse` or `diverge`, with a one-line justification. A plan that ignores `prior_art` is invalid.
 
+## Nearest-neighbor precedent retrieval
+
+```
+before_task:
+  neighbors = query_index(
+      by=['task_type', 'prompt_signature'],
+      k=3,
+      metric='nearest'
+  )
+  for entry in neighbors:
+      if entry.verification_score >= 0.9:
+          prepend entry.extracted_pattern to task context as 'precedent' block
+      if entry.soft_failed:
+          append 'known_pitfall' block to task context
+  record neighbors[].entry_id as matched_entry_ids
+```
+
+- This query runs before **any** task execution, and targets the 3 nearest prior entries by `task_type` **and** `prompt_signature` so that similarity is judged on both the task family and the actual instruction shape.
+- Any match with `verification_score >= 0.9` has its `extracted_pattern` **prepended** to the task context as a `precedent` block, so the planner sees validated patterns ahead of free-form reasoning.
+- Any match that previously soft-failed contributes a `known_pitfall` block, **appended** to the context so cautions sit adjacent to the task rather than displacing the precedent.
+- Both blocks are independent: a single entry may satisfy neither, one, or both conditions, and multiple neighbors may contribute to the same context.
+- Every retrieved entry ID is logged on the task record, so retrieval quality is measurable — precision can be computed against whether `precedent` or `known_pitfall` content was actually used.
+
 ## Post-task reflection (after execution)
 
 ```
@@ -112,3 +135,4 @@ on_task_start:
 - Every activation of `escalation_threshold`, `exploration_budget`, or `kb_cold_start` is appended to the `rule_events` table with a timestamp, task type, triggering metric values, and the action taken.
 - Deactivations and reversions (e.g. a confidence class returning to `validated`) are logged the same way, so rule state transitions are fully auditable.
 - `before_task` retrieval checks (including `matched_entry_ids`), `after_task` `error_recovery` emissions, and `weekly_flawless_metrics_warning` activations are logged in the same table.
+- Nearest-neighbor precedent retrieval is logged as well: the 3 retrieved entry IDs, the `verification_score` and `soft_failed` state observed for each, and whether a `precedent` or `known_pitfall` block was actually injected.
