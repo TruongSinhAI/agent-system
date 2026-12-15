@@ -1,0 +1,110 @@
+[
+  {
+    "name": "superpowers",
+    "full_name": "obra/superpowers",
+    "description": "An agentic skills framework & software development methodology that works.",
+    "url": "https://github.com/obra/superpowers",
+    "stars": 337956,
+    "forks": 30182,
+    "language": "Shell",
+    "topics": [
+      "ai",
+      "brainstorming",
+      "coding",
+      "obra",
+      "sdlc",
+      "skills",
+      "subagent-driven-development",
+      "superpowers"
+    ],
+    "updated_at": "2026-12-15T04:59:26Z"
+  },
+  {
+    "name": "langchain",
+    "full_name": "langchain-ai/langchain",
+    "description": "The agent engineering platform.",
+    "url": "https://github.com/langchain-ai/langchain",
+    "stars": 150812,
+    "forks": 25299,
+    "language": "Python",
+    "topics": [
+      "agents",
+      "ai",
+      "ai-agents",
+      "anthropic",
+      "chatgpt",
+      "deepagents",
+      "enterprise",
+      "framework",
+      "gemini",
+      "generative-ai",
+      "langchain",
+      "langgraph",
+      "llm",
+      "multiagent",
+      "open-source",
+      "openai",
+      "pydantic",
+      "python",
+      "rag",
+      "typescript"
+    ],
+    "updated_at": "2026-12-15T03:36:57Z"
+  },
+  {
+    "name": "MetaGPT",
+    "full_name": "FoundationAgents/MetaGPT",
+    "description": "🌟 The Multi-Agent Framework: First AI Software Company, Towards Natural Language Programming",
+    "url": "https://github.com/FoundationAgents/MetaGPT",
+    "stars": 71745,
+    "forks": 9157,
+    "language": "Python",
+    "topics": [
+      "agent",
+      "gpt",
+      "llm",
+      "metagpt",
+      "multi-agent"
+    ],
+    "updated_at": "2026-12-15T04:54:03Z"
+  },
+  {
+    "name": "autogen",
+    "full_name": "microsoft/autogen",
+    "description": "A programming framework for agentic AI",
+    "url": "https://github.com/microsoft/autogen",
+    "stars": 62001,
+    "forks": 9471,
+    "language": "Python",
+    "topics": [
+      "agentic",
+      "agentic-agi",
+      "agents",
+      "ai",
+      "autogen",
+      "autogen-ecosystem",
+      "chatgpt",
+      "framework",
+      "llm-agent",
+      "llm-framework"
+    ],
+    "updated_at": "2026-12-15T02:44:54Z"
+  },
+  {
+    "name": "crewAI",
+    "full_name": "crewAIInc/crewAI",
+    "description": "Framework for orchestrating role-playing, autonomous AI agents. By fostering collaborative intelligence, CrewAI empowers agents to work together seamlessly, tackling complex tasks.",
+    "url": "https://github.com/crewAIInc/crewAI",
+    "stars": 61886,
+    "forks": 9524,
+    "language": "Python",
+    "topics": [
+      "agents",
+      "ai",
+      "ai-agents",
+      "aiagentframework",
+      "llms"
+    ],
+    "updated_at": "2026-12-15T04:56:34Z"
+  }
+]

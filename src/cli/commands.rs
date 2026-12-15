@@ -72,6 +72,9 @@ pub enum Commands {
     /// Test web search functionality
     TestSearch,
 
+    /// Test GitHub search functionality  
+    TestGithubSearch,
+
     /// Approve a pending task
     Approve {
         /// Task ID to approve
@@ -213,6 +216,9 @@ pub fn run_cli() -> Result<()> {
         Some(Commands::TestSearch) => {
             test_web_search()
         }
+        Some(Commands::TestGithubSearch) => {
+            test_github_search()
+        }
         Some(Commands::Approve { task_id }) => {
             let mut store = core::task_store::TaskStore::new("logs/tasks.db")?;
             store.approve_task(task_id, "cli")?;
@@ -313,6 +319,9 @@ pub fn run_cli_with_command(command: Commands) -> Result<()> {
         Commands::TestSearch => {
             test_web_search()
         }
+        Commands::TestGithubSearch => {
+            test_github_search()
+        }
     }
 }
 
@@ -350,6 +359,38 @@ pub fn test_web_search() -> anyhow::Result<()> {
         println!("Abstract: {}...", &paper.abstract_text.chars().take(100).collect::<String>());
         println!("URL: {}", paper.url);
         println!("---");
+    }
+    
+    Ok(())
+}
+pub fn test_github_search() -> anyhow::Result<()> {
+    use crate::utils::web_searcher::WebSearcher;
+    
+    println!("Testing GitHub repo search...");
+    let searcher = WebSearcher::new("logs/search_cache")?;
+    
+    let repos = searcher.search_github_repos("ai agent framework", 5)?;
+    
+    for repo in &repos {
+        println!("Name: {}", repo.full_name);
+        println!("Description: {}", repo.description);
+        println!("Stars: {} | Forks: {}", repo.stars, repo.forks);
+        println!("Language: {:?}", repo.language);
+        println!("Topics: {:?}", repo.topics);
+        println!("URL: {}", repo.url);
+        println!("---");
+    }
+    
+    if let Some(first_repo) = repos.first() {
+        println!("\nFetching README for {}...", first_repo.full_name);
+        match searcher.fetch_github_readme(&first_repo.full_name) {
+            Ok(readme) => {
+                println!("README preview (first 500 chars):");
+                let preview: String = readme.chars().take(500).collect();
+                println!("{}", preview);
+            }
+            Err(e) => println!("Failed to fetch README: {}", e),
+        }
     }
     
     Ok(())

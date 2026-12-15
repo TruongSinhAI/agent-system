@@ -289,3 +289,152 @@ impl WebSearcher {
         format!("{:x}", hasher.finish())
     }
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitHubRepo {
+    pub name: String,
+    pub full_name: String,
+    pub description: String,
+    pub url: String,
+    pub stars: i64,
+    pub forks: i64,
+    pub language: Option<String>,
+    pub topics: Vec<String>,
+    pub updated_at: String,
+}
+
+impl WebSearcher {
+    pub fn search_github_repos(&self, query: &str, max_results: usize) -> Result<Vec<GitHubRepo>> {
+        let cache_key = format!("github_search_{}", Self::hash_string(query));
+        let cache_path = Path::new(&self.cache_dir).join(format!("{}.json", cache_key));
+
+        if cache_path.exists() {
+            let content = fs::read_to_string(&cache_path)?;
+            return serde_json::from_str(&content).context("Failed to parse cached github results");
+        }
+
+        let encoded_query = Self::url_encode(query);
+        let url = format!(
+            "https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page={}",
+            encoded_query, max_results
+        );
+
+        let response = self.client.get(&url)
+            .header("Accept", "application/vnd.github.v3+json")
+            .send()?;
+
+        if !response.status().is_success() {
+            return Err(anyhow::anyhow!("GitHub API returned status: {}", response.status()));
+        }
+
+        let json: serde_json::Value = response.json()?;
+
+        let mut repos = Vec::new();
+
+        if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+            for item in items.iter().take(max_results) {
+                let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let full_name = item.get("full_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let description = item.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let url = item.get("html_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let stars = item.get("stargazers_count").and_then(|v| v.as_i64()).unwrap_or(0);
+                let forks = item.get("forks_count").and_then(|v| v.as_i64()).unwrap_or(0);
+                let language = item.get("language").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let updated_at = item.get("updated_at").and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+                let topics: Vec<String> = item.get("topics")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|t| t.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+
+                repos.push(GitHubRepo {
+                    name,
+                    full_name,
+                    description,
+                    url,
+                    stars,
+                    forks,
+                    language,
+                    topics,
+                    updated_at,
+                });
+            }
+        }
+
+        fs::write(&cache_path, serde_json::to_string_pretty(&repos)?)?;
+
+        Ok(repos)
+    }
+
+    pub fn fetch_github_readme(&self, full_name: &str) -> Result<String> {
+        let cache_key = format!("github_readme_{}", Self::hash_string(full_name));
+        let cache_path = Path::new(&self.cache_dir).join(format!("{}.md", cache_key));
+
+        if cache_path.exists() {
+            return fs::read_to_string(&cache_path).context("Failed to read cached readme");
+        }
+
+        let url = format!(
+            "https://api.github.com/repos/{}/readme",
+            full_name
+        );
+
+        let response = self.client.get(&url)
+            .header("Accept", "application/vnd.github.v3+json")
+            .send()?;
+
+        if !response.status().is_success() {
+            return Err(anyhow::anyhow!("GitHub API returned status: {}", response.status()));
+        }
+
+        let json: serde_json::Value = response.json()?;
+
+        let encoding = json.get("encoding").and_then(|v| v.as_str()).unwrap_or("");
+        let content_b64 = json.get("content").and_then(|v| v.as_str()).unwrap_or("");
+
+        let decoded = if encoding == "base64" {
+            use std::io::Read;
+            let mut decoder = base64_decode(content_b64)?;
+            let mut result = String::new();
+            decoder.read_to_string(&mut result)?;
+            result
+        } else {
+            content_b64.to_string()
+        };
+
+        fs::write(&cache_path, &decoded)?;
+
+        Ok(decoded)
+    }
+}
+
+fn base64_decode(input: &str) -> Result<std::io::Cursor<Vec<u8>>> {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    let mut lookup = [255u8; 256];
+    for (i, &c) in CHARS.iter().enumerate() {
+        lookup[c as usize] = i as u8;
+    }
+
+    let bytes: Vec<u8> = input.bytes()
+        .filter(|&b| b != 61 && b != 10 && b != 13)
+        .collect();
+
+    let mut output = Vec::new();
+    let mut buf: u32 = 0;
+    let mut buf_len = 0;
+
+    for &b in &bytes {
+        let val = lookup[b as usize];
+        if val == 255 {
+            continue;
+        }
+        buf = (buf << 6) | val as u32;
+        buf_len += 6;
+        if buf_len >= 8 {
+            buf_len -= 8;
+            output.push((buf >> buf_len) as u8);
+        }
+    }
+
+    Ok(std::io::Cursor::new(output))
+}
