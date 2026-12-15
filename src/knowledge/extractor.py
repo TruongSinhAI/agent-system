@@ -21,6 +21,39 @@ The append is fire-and-forget and non-blocking: a failed write never fails the
 task, and the hook performs no clustering, no embedding, and no dedup work
 inline.
 
+Automatic post-task extraction
+------------------------------
+
+Immediately after that append, the same hook runs an extraction pass::
+
+    extract_knowledge(task_record)
+
+It parses three things out of the finished task: the **inputs** (prompt plus
+resolved parameters), the **final output**, and the **tool-call trace** in
+order.  From those it emits **up to 3 candidate entries**, each shaped::
+
+    {
+      "key": "db.migrate.dry_run_false",
+      "value": "fs.read -> sql.exec -> fs.write (dry_run=false)",
+      "provenance_task_id": "task_20240601_0031",
+      "confidence": 0.81,
+      "tags": ["db", "migrate", "dry_run"]
+    }
+
+Candidates are deduplicated against the existing store with a
+**normalized-key hash**: the key is lowercased, stripped of punctuation, and
+tokenized before hashing, so ``DB.Migrate``, ``db-migrate`` and
+``db migrate`` all collide onto the same bucket.  A candidate is inserted only
+when ``confidence >= 0.7``, or when the same normalized key has already been
+observed in **3 or more distinct tasks** regardless of score.
+
+Candidates are written to ``data/knowledge/pending.jsonl`` rather than
+straight into the store, and a nightly job in ``src/knowledge/promote.py``
+promotes the accepted ones into the main store.
+
+The store is capped at **5000 entries**; when the cap is hit, promotion evicts
+LRU by ``last_accessed`` so cold patterns drop out before hot ones.
+
 Consolidation runs nightly::
 
     python -m src.knowledge.extractor --consolidate
@@ -56,6 +89,7 @@ CLI::
     kb add <key> <pattern>        # write an entry by hand
     kb list --min-hits 3          # entries with hit_count >= 3
     kb prune --stale-days 90      # drop entries with no hits for 90 days
+    kb promote                    # promote pending.jsonl into the store
 
 ``kb prune`` is the manual counterpart to the sweeper described above: it
 removes stale lines from ``entries.json`` while leaving the raw

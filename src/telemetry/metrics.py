@@ -20,6 +20,7 @@ persisted to the per-day shard ``metrics/daily/<date>.jsonl``, where
       "tokens_in": 3120,
       "tokens_out": 842,
       "estimated_cost_usd": 0.0418,
+      "cost_usd": 0.0418,
       "outcome": "unverified_success",
       "outcome_detail": "degraded_retry",
       "status": "success",
@@ -51,11 +52,11 @@ and the ``degraded`` flag, so that "did it work", "how long did it take",
 from one row.  ``prompt_tokens`` and ``completion_tokens`` are the canonical
 names; ``tokens_in`` / ``tokens_out`` are retained as aliases for existing
 readers, and ``tool_call_count`` aliases ``tool_calls`` /
-``tool_calls_count``.  ``degraded`` is true when the task completed but only
-via a fallback path — a retry, a partial verification, or a judge override —
-and is set at the same point as ``outcome_detail``.  All seven new fields are
-copied from values already computed during the task; none is re-derived at
-write time.
+``tool_calls_count``.  ``cost_usd`` aliases ``estimated_cost_usd``.
+``degraded`` is true when the task completed but only via a fallback path —
+a retry, a partial verification, or a judge override — and is set at the
+same point as ``outcome_detail``.  All seven new fields are copied from
+values already computed during the task; none is re-derived at write time.
 
 Timing is captured as two timestamps, ``started_at`` and ``finished_at``
 (both UTC, ISO-8601), with ``latency_ms`` derived as
@@ -99,30 +100,35 @@ have not migrated to date-partitioned access; both files carry identical
 lines.  Retention is 90 days of shards, after which a day is compacted into
 the per-type aggregates and the shard is removed.
 
-Reporting
----------
+Hourly rollups
+--------------
 
-``src/telemetry/report.py`` reads the daily shards for a window and prints a
-per-task-type table::
+On every append the collector also folds the record into the hourly rollup
+store ``data/rollups/hourly.parquet`` (override with
+``$TASK_METRICS_ROLLUPS``), keyed by ``(hour, task_type)`` where ``hour`` is
+the UTC hour truncated from ``finished_at``.  The file is a Parquet dataset
+with one row group per hour and columns::
 
-    report --window 7d
+    hour              timestamp[UTC]
+    task_type         string
+    count             uint32
+    success_count     uint32
+    p50_latency_ms    float
+    p95_latency_ms    float
+    p99_latency_ms    float
+    mean_duration_ms  float
+    mean_tokens_in    float
+    mean_tokens_out   float
+    sum_cost_usd      float
+    mean_tool_calls   float
+    p95_tool_calls    float
+    mean_retry_count  float
+    retry_share       float
+    degraded_share    float
 
-``--window`` accepts ``Nd`` / ``Nw`` (default ``7d``) and resolves to the
-last N whole UTC days ending at the most recent shard.  The current window is
-compared against the immediately preceding window of equal length; if the
-prior window has no shards, the delta columns print ``n/a``.  Output columns:
-
-* ``task_type``
-* ``count`` — tasks in the current window
-* ``success_rate`` — share with ``status == "success"``
-* ``p95_latency_ms`` — p95 of ``latency_ms``
-* ``mean_cost_usd`` — mean ``estimated_cost_usd``
-* ``Δ p95`` and ``Δ cost`` — week-over-week change in the two preceding
-  columns, as a signed percentage
-
-Example::
-
-    task_type   count  success_rate  p95_latency_ms  mean_cost_usd  Δ p95    Δ cost
-    refactor      214          0.94            4180        0.0612    +31.4%   +2.1%   *
-    search       1180          0.99             640        0.0031    -4.8%   -0.9%
-    summarize     356          0.91            2210        0.0184   
+Rollups are recomputed for the touched hour from that hour's shard lines
+rather than incrementally, so a rewrite is idempotent and a crash mid-hour
+leaves the previous hour's rollup intact.  Percentiles in the rollup use the
+same nearest-rank method as the daily path and are ``null`` below 20
+samples.  The rollup is a derived cache: it is rebuilt from the daily shards
+by ``telemetry rebuild-rollups``, and never becomes the

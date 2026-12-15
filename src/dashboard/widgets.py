@@ -7,6 +7,7 @@
       "order": 4,
       "widgets": [
         "knowledge.growth",
+        "knowledge.growth.capture",
         "cost.latency",
         "unverified.successes",
         "task.patterns",
@@ -98,28 +99,5 @@
       ],
       "empty_state": "No KB entries recorded in the last 30 days."
     },
-    "cost.latency": {
-      "id": "cost.latency",
-      "title": "Cost & Latency by Task Type",
-      "type": "dual-axis-line",
-      "row": "reliability",
-      "size": { "w": 6, "h": 3 },
-      "axes": {
-        "left": { "id": "latency", "label": "p95 latency (ms)", "unit": "ms" },
-        "right": { "id": "cost", "label": "Mean token cost / task", "unit": "tokens" }
-      },
-      "series": [
-        {
-          "id": "p95_latency",
-          "axis": "latency",
-          "metric": "task.latency_ms",
-          "aggregate": "p95",
-          "group_by": "task_type",
-          "color": "#E4685D"
-        },
-        {
-          "id": "cost_per_task",
-          "axis": "cost",
-          "metric": "task.token_cost",
-          "aggregate": "mean",
-         
+    "knowledge.growth.capture": {
+      "id": "knowledge.growth.capture
