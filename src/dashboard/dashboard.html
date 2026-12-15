@@ -255,7 +255,8 @@ async function fetchStats() {
         '<div class="stat" style="--stat-color:var(--green)"><div class="label">Completed</div><div class="num">' + s.completed_tasks + '</div></div>' +
         '<div class="stat" style="--stat-color:var(--red)"><div class="label">Failed</div><div class="num">' + s.failed_tasks + '</div></div>' +
         '<div class="stat" style="--stat-color:var(--purple)"><div class="label">Actions</div><div class="num">' + s.total_actions + '</div></div>' +
-        '<div class="stat" style="--stat-color:var(--green)"><div class="label">Avg Score</div><div class="num">' + (s.avg_eval_score != null ? s.avg_eval_score.toFixed(1) : '—') + '</div></div>';
+        '<div class="stat" style="--stat-color:var(--green)"><div class="label">Avg Score</div><div class="num">' + (s.avg_eval_score != null ? s.avg_eval_score.toFixed(1) : '—') + '</div></div>' +
+        '<div class="stat" style="--stat-color:var(--purple)"><div class="label">Harness Lessons</div><div class="num">' + (s.harness_lessons || 0) + '</div></div>';
 }
 
 async function fetchTasks() {

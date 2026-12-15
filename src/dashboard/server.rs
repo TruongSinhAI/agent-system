@@ -39,6 +39,7 @@ pub struct SystemStats {
     pub failed_tasks: i64,
     pub total_actions: i64,
     pub avg_eval_score: Option<f64>,
+    pub harness_lessons: i64,
 }
 
 pub struct DashboardServer {
@@ -156,6 +157,13 @@ impl DashboardServer {
         let total_actions: i64 = actions_conn.query_row("SELECT COUNT(*) FROM actions", [], |row| row.get(0)).unwrap_or(0);
         let avg_eval_score: Option<f64> = actions_conn.query_row("SELECT AVG(eval_score) FROM actions WHERE eval_score IS NOT NULL", [], |row| row.get(0)).unwrap_or(None);
 
+        // Harness lessons stats (from Hermes harness_lessons.json)
+        let harness_lessons: i64 = std::fs::read_to_string("/home/sinhhpt/.hermes/harness_lessons.json")
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
+            .map(|v| v.len() as i64)
+            .unwrap_or(0);
+
         let stats = SystemStats {
             total_tasks,
             pending_tasks,
@@ -165,6 +173,7 @@ impl DashboardServer {
             failed_tasks,
             total_actions,
             avg_eval_score,
+            harness_lessons,
         };
 
         let json = serde_json::to_string(&stats).unwrap_or_else(|_| "{}".to_string());
