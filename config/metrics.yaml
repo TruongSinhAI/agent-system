@@ -74,3 +74,25 @@ retry_rate    = retry_count_avg / (1 + retry_count_avg)
 `p95_target` and `cost_target` are per-task-type constants in the task-type registry; a task type without them scores 1.0 on that term and is flagged `target: unset`. Weights MUST sum to 1.0 and are versioned with the schema so that scores from different windows are comparable.
 
 `S` is published with its **Wilson 95% lower bound** (§8) on the underlying success term, and is reported **per task type** — never as a single global number. A global figure may be shown only as a task-count-weighted mean of the per-type scores, and must be labelled as such.
+
+### 1.4 Quality gates
+
+100% success is no longer the sole health metric. A window in which every task "succeeded" can still be slow, wasteful, or dependent on repeated attempts; the following four gates exist so that such a window is reported as unhealthy rather than green.
+
+```yaml
+quality_gates:
+  p95_latency_ms:
+    task_type: default        # applies to every task type lacking an override
+    value: 2000               # milliseconds; per-type overrides in the registry
+  near_miss:
+    threshold_pct: 5          # alert when > 5% of successful tasks are near misses
+  redundant_call_ratio:
+    threshold: 0.15           # alert when > 15% of tool calls are duplicates
+  kb_hit_rate:
+    floor_pct: 60             # alert when < 60% of tasks retrieved a procedure
+```
+
+Gate definitions:
+
+- **`p95_latency_ms`** — the 95th-percentile wall-clock duration for the window, compared against the gate value. `task_type: default` supplies the value for any task type without a registered override; an override replaces the default for that type only and MUST NOT be read as the global figure.
+- **`near_miss`** — a run that **required a retry, a fallback tool, or a prompt re-issue but still returned success**. Near misses count toward `success_rate`; the gate exists to expose how much of that success was bought. `threshold_pct: 

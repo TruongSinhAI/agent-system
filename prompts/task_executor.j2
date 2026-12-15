@@ -51,6 +51,43 @@ when the knowledge store is missing or raises, the ``retrieved_context``
 block renders as an **empty string** so that a retrieval failure never
 blocks task execution.
 
+Self-assessment footer
+----------------------
+A mandatory self-assessment footer is appended to the execution prompt,
+after the task instructions, so every run reports its own reliability
+signals rather than relying on an external judge::
+
+    ## Self-assessment (required)
+    After completing the task, emit exactly one JSON block:
+
+    {"near_miss": bool, "near_miss_reason": str|null, "retries": int,
+     "steps_used": int, "kb_entries_retrieved": [id], "confidence": 0-1,
+     "uncovered_gap": str|null}
+
+    If you retried any tool, used a fallback path, or were uncertain about a
+    parameter, set near_miss=true and state why. If no knowledge entry
+    covered this task, set uncovered_gap to a one-line description of the
+    missing procedure.
+
+Field semantics
+---------------
+* ``near_miss`` / ``near_miss_reason`` — whether the run needed a retry, a
+  fallback path, or carried parameter uncertainty, plus a one-line reason.
+* ``retries`` / ``steps_used`` — tool-call retry count and total step count.
+* ``kb_entries_retrieved`` — the ``entry.id`` values actually injected via
+  ``retrieved_context`` (empty list on the cold path).
+* ``confidence`` — self-reported confidence in ``0``–``1``.
+* ``uncovered_gap`` — one-line description of the missing procedure, or
+  ``null`` when a KB entry covered the task.
+
+Routing
+-------
+The emitted block is appended verbatim as one JSON object per line to
+``logs/self_assess.jsonl``. ``SuccessMiner`` reads that file and treats every
+non-null ``uncovered_gap`` value as a **new pending procedure candidate**,
+which is then distilled into ``KnowledgeStore`` once it is confirmed by a
+subsequent successful run.
+
 Example
 -------
 >>> store = ListCaseStore([

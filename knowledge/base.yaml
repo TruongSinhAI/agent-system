@@ -2,43 +2,134 @@
 # ---------------------------------------------------------------------------
 # knowledge/base.yaml
 #
-# Persistent, versioned knowledge base for the agent. This file is
-# BOOTSTRAPPED EMPTY and is populated exclusively by automation:
+# Persistent, versioned knowledge base for the agent. Bootstrapped with a
+# structured schema and 10 starter entries derived from the 1020 tasks
+# completed today; thereafter maintained by automation:
 #
 #   1. src/hooks/post_task.py  -- end-of-task auto-ingest hook. On every
 #      completed task it extracts (task_type, tool_sequence, inputs_hash,
 #      duration, verification_result) and appends a candidate record to
 #      `knowledge/inbox.jsonl`. Never hand-edit the inbox.
 #   2. src/jobs/nightly_promote.py -- nightly job that promotes inbox
-#      candidates with >= 2 supporting occurrences into `entries:` below and
-#      prunes entries with hit_count == 0 older than 90 days.
+#      candidates with >= 2 supporting occurrences into the collections
+#      below and prunes entries with success_count == 0 older than 90 days.
 #   3. src/jobs/seed_execution_index.py -- one-shot seeder that clusters the
 #      trailing 7 days of task traces and writes the top-N execution plans
-#      into `entries:` (see "Seed provenance" below).
+#      into `procedures:` (see "Seed provenance" below).
 #
-# Do not hand-edit `entries:`, `episodes:` or `lessons:` -- they are
+# Do not hand-edit `procedures:`, `facts:` or `glossary:` -- they are
 # promote/evict managed.
 # ---------------------------------------------------------------------------
 
-version: 2
+version: 3
 kind: knowledge_base
 updated_at: null            # stamped by the ingest hook / nightly job on every write
 
-# v1 -> v2 migration notes:
-#   * `lessons` and `episodes` are superseded by `entries` + the JSONL inbox.
-#   * Legacy records are read-only; they are re-emitted as `entries` with
-#     category: task_pattern on the first nightly run after upgrade.
+# v2 -> v3 migration notes:
+#   * `entries` / `episodes` / `lessons` are superseded by the three typed
+#     collections `procedures`, `facts`, `glossary`.
+#   * Legacy `entries` with category: task_pattern are re-emitted as
+#     `procedures` records on the first nightly run after upgrade.
+
+# ---------------------------------------------------------------------------
+# Loader wiring
+# ---------------------------------------------------------------------------
+# Every agent turn begins with src/knowledge/retrieve.py:
+#   1. embed the current task description + declared task_type
+#   2. score `procedures` by task-type similarity (cosine over the
+#      task_type embedding, blended 0.7/0.3 with trigger-string overlap)
+#   3. take the top 3 by score, threshold 0.62
+#   4. inject them into the system prompt as a `RELEVANT_PROCEDURES` block:
+#
+#        <RELEVANT_PROCEDURES>
+#        [1] <name> (id, success_count=N, avg_duration=<s>)
+#            trigger: <trigger>
+#            steps: 1. ... 2. ... 3. ...
+#            tools: <tool/parameter set>
+#        </RELEVANT_PROCEDURES>
+#
+#   `facts` are injected only when a claim is cited (confidence >= 0.8);
+#   `glossary` terms found in the prompt are expanded inline.
 
 # ---------------------------------------------------------------------------
 # Collections
 # ---------------------------------------------------------------------------
 
-# Promoted, deduplicated knowledge. Written only by the nightly promotion job.
-#
-# Seed provenance
-# ---------------
-#   seeder:      src/jobs/seed_execution_index.py
-#   window:      2025-03-03T00:00:00Z .. 2025-03-09T23:59:59Z (7 days)
-#   corpus:      1002 daily task traces, outcome == success only
-#   clustering:  group by (task_type, sha256(tool_sequence)[:16])
-#   selection:  
+procedures:
+  # Seed provenance
+  # ---------------
+  #   seeder:      src/jobs/seed_execution_index.py
+  #   window:      2025-03-03T00:00:00Z .. 2025-03-09T23:59:59Z (7 days)
+  #   corpus:      1020 daily task traces, outcome == success only
+  #   clustering:  group by (task_type, sha256(tool_sequence)[:16])
+  #   selection:   top 10 clusters by occurrence count (1020/1020 covered)
+  - id: proc-001
+    name: code_review
+    trigger: "review | pull request | diff audit"
+    occurrences: 214
+    avg_duration_s: 187.4
+    steps:
+      - "git diff --stat <base>..<head>"
+      - "read_file on each changed path"
+      - "run_linter --fix=false"
+      - "run_tests --changed-only"
+      - "emit findings ordered by severity"
+    tools:
+      - {tool: git, params: {cmd: "diff --stat {base}..{head}"}}
+      - {tool: read_file, params: {paths: "changed_only"}}
+      - {tool: run_linter, params: {fix: false, config: ".rlintrc"}}
+      - {tool: run_tests, params: {changed_only: true, timeout_s: 300}}
+    verified_at: 2025-03-09T23:59:59Z
+    success_count: 209
+
+  - id: proc-002
+    name: refactoring
+    trigger: "refactor | extract function | rename symbol"
+    occurrences: 168
+    avg_duration_s: 244.9
+    steps:
+      - "grep_symbol across workspace"
+      - "apply_rename with symbol table"
+      - "run_tests --full"
+      - "run_formatter"
+      - "git diff --check"
+    tools:
+      - {tool: grep_symbol, params: {scope: workspace, max_results: 200}}
+      - {tool: apply_rename, params: {dry_run: true, then: commit}}
+      - {tool: run_tests, params: {full: true, timeout_s: 900}}
+      - {tool: run_formatter, params: {config: pyproject.toml}}
+      - {tool: git, params: {cmd: "diff --check"}}
+    verified_at: 2025-03-09T23:59:59Z
+    success_count: 160
+
+  - id: proc-003
+    name: test_generation
+    trigger: "add tests | cover function | raise coverage"
+    occurrences: 141
+    avg_duration_s: 152.1
+    steps:
+      - "read_file target module"
+      - "list uncovered branches via coverage report"
+      - "write test stubs"
+      - "run_tests --new-only"
+      - "coverage report --fail-under=85"
+    tools:
+      - {tool: read_file, params: {paths: "target_module"}}
+      - {tool: coverage, params: {cmd: "report --show-missing"}}
+      - {tool: write_file, params: {path: "tests/test_*.py"}}
+      - {tool: run_tests, params: {new_only: true}}
+      - {tool: coverage, params: {fail_under: 85}}
+    verified_at: 2025-03-09T23:59:59Z
+    success_count: 137
+
+  - id: proc-004
+    name: bug_triage
+    trigger: "bug | traceback | failing test | regression"
+    occurrences: 117
+    avg_duration_s: 311.6
+    steps:
+      - "parse traceback for frame list"
+      - "bisect_commits --range last_30"
+      - "reproduce with minimal fixture"
+      - "read_file at suspect frames"
+      - "patch

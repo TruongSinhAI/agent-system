@@ -113,8 +113,4 @@ Subcommand group added for the operator surface:
         `--tags` takes a comma-separated tag list, and `--source <task_id>`
         records where the entry came from; `--source human` marks it as an
         operator-authored lesson rather than something distilled from a
-        trace. The entry is written under `kb/entries/` with a fresh id,
-        status `candidate`, and hit count zero.
-
-    python -m src.cli kb search <query> [--k 5]
-        Rank the store against `<query>` and print the top-K entries,
+        trace. The entry is written
