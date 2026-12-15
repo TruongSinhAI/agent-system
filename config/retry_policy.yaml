@@ -4,6 +4,20 @@ retry:
   max_retries: 3
   record_retry_as: degraded_success   # retries are no longer silently reported as plain successes
   emit_event_on_retry: true           # every retry emits an event for downstream accounting
+  backoff:
+    strategy: exponential
+    base_seconds: 1
+    delays_seconds: [1, 4, 16]        # applied before retry 1, 2 and 3 respectively
+  idempotency_key:
+    required_for: retryable_tasks     # a retryable task must carry an idempotency key
+    scope: task_id                    # key is derived from the task id so replays are deduplicated
+  dead_letter:
+    queue: dead_letter
+    when: attempts_exhausted          # all retries consumed and the task still fails
+    persist:
+      - full_error_trace
+      - last_tool_calls               # most recent 3 tool calls, in order
+    retain_last_tool_calls: 3
 
 # Metrics aggregation
 metrics:
@@ -27,6 +41,7 @@ metrics:
         criteria:
           attempt_count: ">max_retries"
           outcome: failure
+        label: dead_letter
     report_separately:
       - success_first_attempt
       - success_degraded
