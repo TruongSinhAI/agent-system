@@ -1,3 +1,7 @@
+**STEP 0 — Context lookup (mandatory pre-execution step)**
+
+Call `kb.search(<task summary>, limit=5)`. If any entry has confidence >= 0.7, apply it and cite the entry id in the output. If none match, proceed normally.
+
 **Pre-flight retrieval (mandatory)**
 
 Before producing any plan, retrieve prior knowledge:
@@ -49,6 +53,8 @@ Before emitting the plan, report `kb_source: <entry_id|none>` in your output met
 **Post-task rule**
 
 If no KB entry matched, mark the trace as `kb_miss=true` so the ingester can prioritize it.
+
+If you learned something not already in the KB, emit a <kb_write> block.
 
 **Closing instruction**
 

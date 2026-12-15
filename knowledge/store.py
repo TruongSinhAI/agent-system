@@ -7,7 +7,7 @@ in a single SQLite database plus a nearest-neighbour vector index.
 Storage layout
 --------------
 
-``knowledge/knowledge.db``
+``knowledge/kb.db``
     SQLite database holding one row per entry (the authoritative record) and,
     when neither ``sqlite-vec`` nor ``FAISS`` is importable, a BLOB column
     used by the pure-python linear-scan fallback index.
@@ -43,20 +43,18 @@ Entry schema::
 
     {
       "id":             str,   # uuid4 hex, unique
-      "kind":           str,   # "procedure" | "fact" | "pitfall" | "tool_usage"
-      "task_type":      str,   # coarse task bucket, e.g. "file_edit"
-      "text":           str,   # the reusable knowledge, embedded verbatim
+      "key":            str,   # natural lookup key, unique
+      "value":          str,   # the reusable knowledge, embedded verbatim
+      "category":       str,   # "procedure" | "fact" | "pitfall" | "tool_usage"
       "source_task_id": str,   # task that produced this entry ("" if unknown)
       "embedding":      [float],  # L2-normalised, length EMBEDDING_DIM
+      "confidence":     float, # Beta(1,1) posterior mean in (0, 1)
+      "hit_count":      int,
       "created_at":     str,   # ISO-8601 UTC
       "last_used_at":   str,   # ISO-8601 UTC
-      "use_count":      int,
-      "success_count":  int,
-      "fail_count":     int,
-      "confidence":     float, # Beta(1,1) posterior mean in (0, 1)
     }
 
-``embedding`` is optional on input: when omitted it is derived from ``text``
+``embedding`` is optional on input: when omitted it is derived from ``value``
 with a deterministic hashing embedder, so the store never needs a network or a
 model download to work.  Supply your own vector to override that default.
 """
@@ -71,13 +69,16 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 EMBEDDING_DIM = 256
 TRACE_FILE = "knowledge/store.jsonl"
 TRACE_MAX_ENTRIES = 10_000
+DEFAULT_DB = "knowledge/kb.db"
+
+CATEGORIES = ("procedure", "fact", "pitfall", "tool_usage")
 
 
 def _utcnow() -> str:
@@ -160,13 +161,9 @@ class TraceWriter:
         return len(self._order)
 
 
-class KnowledgeStore:
-    def __init__(self, db_path: str = "knowledge/knowledge.db",
-                 trace_path: str = TRACE_FILE) -> None:
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path))
-        self.traces = TraceWriter(trace_path)
-        self.backend = "python"
-
-    def record_trace(self, task_type: str, description:
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS knowledge (
+    id             TEXT PRIMARY KEY,
+    key            TEXT NOT NULL UNIQUE,
+    value          TEXT NOT NULL,
+    category       TEXT NOT NULL DEFAULT 'fact
