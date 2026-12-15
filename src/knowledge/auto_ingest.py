@@ -167,37 +167,4 @@ Trajectory distillation CLI
 A sixth ingestion path turns *trajectories* -- the recorded traces written by
 the success trace distiller -- into curated knowledge entries. Unlike the
 hooks above, which fire one entry per task, this path is deliberately batch
-oriented and is driven by an explicit CLI so a human stays in the loop before
-anything becomes retrievable:
-
-    kb ingest --last 7d --dry-run     # preview, writes nothing
-    kb ingest --last 7d --apply       # commits the entries to the store
-
-`--last` accepts a relative window (`7d`, `24h`, `30d`) or an explicit
-`--since <iso8601>`; `--dry-run` is the default when neither mode flag is
-passed.
-
-Base-record hook
-----------------
-A seventh ingestion path is the cheapest one: it writes exactly one JSONL
-record per completed task to `knowledge/base.jsonl`, the raw substrate the
-other paths summarize from. It is called from the task runner's `finally`
-block, so it runs even when the task raised, and it is written to swallow its
-own errors so ingestion can never block or fail a task:
-
-    finally:
-        try:
-            ingest(task_record)
-        except Exception:
-            log.debug("base-record ingest failed", exc_info=True)
-
-Public surface
---------------
-    ingest(task_record)                     -> None
-    prune(older_than_days=90)               -> int   # lines removed
-
-`ingest` appends one line shaped exactly like this:
-
-    {
-      "task_id":        "<uuid4>",
-      "timestamp":      "<iso8
+oriented and is driven by an explicit CLI so a human stays

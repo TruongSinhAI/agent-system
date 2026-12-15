@@ -61,3 +61,61 @@ success_thresholds:
 |---|---|---|
 | success | `score >= 0.75` | `soft_failure` or `clean_success` (see §5) |
 |
+
+---
+
+## 4. `success_definition`
+
+Exit code alone is **not** success. A task counts as `success` only if it passes all three gates
+below; otherwise it is recorded as `degraded` (and, where the rubric score lands below `0.75`,
+as `near_miss` or `hard_failure` per §3).
+
+```yaml
+success_definition:
+  gate_1_exit_code:
+    rule: exit_code == 0
+    on_fail: hard_failure
+
+  gate_2_post_conditions:
+    description: declared post-condition assertions must all pass
+    assertions:
+      - output_file_exists: true
+      - output_file_non_empty: true          # size_bytes > 0
+      - schema_matches_expected: true        # columns/types per task-type contract
+      - row_count_matches_expectation: true  # within task-type tolerance
+      - no_error_string_in_stderr: true      # stderr must not match error_patterns
+    on_fail: degraded
+
+  gate_3_latency_budget:
+    rule: elapsed_ms <= task_type.budget_ms
+    on_fail: degraded
+```
+
+| Gate | Failing gate ⇒ recorded as |
+|---|---|
+| 1 — exit code | `hard_failure` |
+| 2 — post-condition assertions | `degraded` (never `success`) |
+| 3 — latency budget | `degraded` (never `success`) |
+
+Any task failing gate 2 or gate 3 is recorded as `degraded`, not `success`, and counts toward the
+degrading-signal count used by `soft_failure` in §1.
+
+### 4.1 Weekly alert rule — success-metric blindness
+
+```yaml
+alerts:
+  - name: possible_success_metric_blindness
+    cadence: weekly
+    condition:
+      success_rate == 100.0%
+      AND degraded_count == 0
+      AND mean_duration_ms is flat week-over-week   # |Δ| < 1% vs prior week
+    action: >
+      Flag 'possible success-metric blindness' and schedule a manual spot-check of
+      10 random task traces from the week.
+```
+
+A perfect success rate with zero degraded tasks and a flat mean duration is treated as
+suspicious rather than exemplary: it most often means the gates are not actually being evaluated.
+The flag is raised for manual spot-check of 10 random task traces before the week's success rate
+is reported as trustworthy.
