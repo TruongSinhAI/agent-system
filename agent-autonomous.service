@@ -1,0 +1,16 @@
+[Unit]
+Description=Agent System Autonomous Daemon
+After=network.target
+
+[Service]
+Type=simple
+User=%i
+WorkingDirectory=/home/%i/agent-system
+Environment="QNSC_API_KEY="
+Environment="AUTONOMOUS_CYCLE_INTERVAL=3600"
+ExecStart=/home/%i/.cargo/bin/cargo run --release -- autonomous
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
