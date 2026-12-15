@@ -117,3 +117,31 @@ weekly_summary_report:
       - failed_tasks
     basis: task_records_with_status_unverified
     report
+
+knowledge_base_policy:
+  kb_read_before_start: true
+  kb_read_miss_handling:
+    log_event: kb_miss
+    log_when_lookup_returns_zero_results: true
+    proceed_silently_on_zero_results: false
+  kb_write_on_completion: true
+  kb_write_gate:
+    write_entry_only_for_tasks_that_passed_verification_gate: true
+    verification_gate_source: success_criteria.require_objective_check
+  kb_promote_threshold: 3
+  kb_promotion:
+    auto_promote: true
+    promote_when_signature_observed_in_rolling_window_gte_threshold: true
+    rolling_window_days: 14
+    promoted_entry_fields:
+      - task_signature
+      - inputs
+      - resolution
+      - verification_command
+      - last_verified
+  seed_corpus:
+    bootstrap_empty_kb: true
+    source: today_completed_tasks
+    task_count: 109
+    method: replay_through_signature_extractor
+    expected_yield: starting_set_of_high_frequency_patterns
