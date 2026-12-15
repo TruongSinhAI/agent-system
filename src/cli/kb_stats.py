@@ -1,4 +1,4 @@
-"""`kb-stats` CLI command.
+`kb-stats` / `kb stats` and `kb export` CLI commands.
 
 Prints knowledge-base health statistics:
 
@@ -8,6 +8,13 @@ Prints knowledge-base health statistics:
 * stale entries (never retrieved in the last 30 days)
 * duplicate / near-duplicate clusters
 
+``kb stats`` additionally prints a table of entry count, the top 10 recurring
+task types, average duration and average token cost per task type, plus a
+``reuse candidates`` column listing task types seen at least 20 times that have
+no cached template.
+
+``kb export --format jsonl`` writes one normalised JSON object per entry.
+
 Register with::
 
     from src.cli.commands.kb_stats import register
@@ -16,6 +23,8 @@ Register with::
 and invoke as::
 
     kb-stats [--window 7d] [--json] [--stale-window 30d] [--top 10]
+    kb stats [--window 7d] [--group-by task_type] [--top 10] [--json]
+    kb export [--format jsonl] [--window 7d] [--out PATH]
 """
 
 from __future__ import annotations
@@ -34,6 +43,10 @@ DEFAULT_WINDOW = "7d"
 DEFAULT_STALE_WINDOW = "30d"
 DEFAULT_TOP_N = 10
 NEAR_DUP_THRESHOLD = 0.85
+REUSE_CANDIDATE_THRESHOLD = 20
+DEFAULT_GROUP_BY = "task_type"
+DEFAULT_EXPORT_FORMAT = "jsonl"
+EXPORT_FORMATS: Tuple[str, ...] = ("jsonl", "json")
 
 _UNIT_SECONDS = {
     "s": 1,
@@ -122,76 +135,4 @@ def _retrieved_events(entry: Any) -> List[datetime]:
     if isinstance(raw, (datetime, int, float, str)):
         single = _to_datetime(raw)
         return [single] if single else []
-    out: List[datetime] = []
-    for item in raw or []:
-        parsed = _to_datetime(item)
-        if parsed:
-            out.append(parsed)
-    return out
-
-
-def _hit_count(entry: Any) -> int:
-    explicit = _get(entry, "hit_count") or _get(entry, "retrieval_count")
-    if isinstance(explicit, int):
-        return explicit
-    return len(_retrieved_events(entry))
-
-
-def _cited(entry: Any) -> bool:
-    value = _get(entry, "cited")
-    if value is not None:
-        return bool(value)
-    citations = _get(entry, "citations")
-    if citations is not None:
-        try:
-            return len(citations) > 0
-        except TypeError:
-            return bool(citations)
-    return bool(_get(entry, "cited_in_answer", False))
-
-
-# --------------------------------------------------------------------------- #
-# statistics
-# --------------------------------------------------------------------------- #
-@dataclass
-class Stats:
-    window: str
-    generated_at: str
-    total_entries: int
-    by_type: Dict[str, int] = field(default_factory=dict)
-    top_retrieved: List[Dict[str, Any]] = field(default_factory=list)
-    retrievals_in_window: int = 0
-    citations_in_window: int = 0
-    precision_proxy: Optional[float] = None
-    stale_entries: List[Dict[str, Any]] = field(default_factory=list)
-    stale_count: int = 0
-    stale_window: str = DEFAULT_STALE_WINDOW
-    duplicate_clusters: List[Dict[str, Any]] = field(default_factory=list)
-    duplicate_entry_count: int = 0
-
-    def as_dict(self) -> Dict[str, Any]:
-        return {
-            "window": self.window,
-            "generated_at": self.generated_at,
-            "total_entries": self.total_entries,
-            "by_type": self.by_type,
-            "top_retrieved": self.top_retrieved,
-            "retrievals_in_window": self.retrievals_in_window,
-            "citations_in_window": self.citations_in_window,
-            "precision_proxy": self.precision_proxy,
-            "stale_window": self.stale_window,
-            "stale_count": self.stale_count,
-            "stale_entries": self.stale_entries,
-            "duplicate_clusters": self.duplicate_clusters,
-            "duplicate_entry_count": self.duplicate_entry_count,
-        }
-
-
-def _tokenize(text: str) -> set:
-    return {t for t in "".join(c if c.isalnum() else " " for c in text.lower()).split() if len(t) > 2}
-
-
-def _jaccard(a: set, b: set) -> float:
-    if not a or not b:
-        return 0.0
-    return len(a & b
+    out: List[datetime

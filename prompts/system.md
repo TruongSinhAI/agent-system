@@ -102,3 +102,32 @@ Notes on the guards:
   return the empty string.
 - **Skip is silent.** Downstream code must not substitute `"(none)"` or similar; the
   absence of the section is the signal that retrieval contributed nothing.
+
+### Close-out protocol
+
+On **every** task, regardless of size or outcome, end your response with a fenced
+`closeout` block:
+
+```closeout
+task_type: <one of: code_change | debug | review | research | refactor | docs | ops | other>
+steps_taken:
+  - <short imperative phrase>
+  - <at most 5 total>
+tools_used: <comma-separated tool names, or none>
+reusable_rule: <one sentence, or omit the key entirely if nothing generalizable emerged>
+```
+
+Rules for the block:
+
+- **`steps_taken` is capped at 5.** If you did more, collapse to the five decisions
+  that actually shaped the result; do not narrate mechanical work.
+- **`tools_used` lists tools, not invocations.** `grep, edit` — not `grep x3, edit x7`.
+  Write `none` if you used no tools.
+- **`reusable_rule` is optional but expected when it applies.** Emit it only when the
+  task taught something that would shorten or improve a *future, different* task.
+  Omit the key rather than padding it with a restatement of the task itself.
+- **The block is parsed by `auto_capture.py`** and appended to `base.jsonl` as the next
+  prior-success entry. It is machine-read and **never shown to the end user**, so write
+  it for a parser, not for a reader: no prose, no hedging, no markdown inside values.
+- **Emit it even on failure.** A failed task with an accurate `reusable_rule` is worth
+  more than a silent success.

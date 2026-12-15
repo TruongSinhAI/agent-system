@@ -12,6 +12,8 @@ This document replaces the previous **binary success metric** (`task_succeeded: 
 
 > **Rollup notice (this revision):** Schema now carries **`duration_p50/p95/p99_ms` per `task_type`**, **`token_cost_per_task`**, **`retry_count`**, **`tool_error_rate`**, and **`queue_wait_ms`** (§2). These are materialised by a **daily rollup job** writing `metrics/daily.jsonl` (§13), surfaced by **`metrics report --days 7`** (§14), and gated by two **alert rules** that fire independently of `success_rate` (§15).
 
+> **Alert notice (this revision):** The schema is extended **beyond binary success/failure** to record, **per task**, `latency_ms`, `token_cost`, `retry_count`, and `tool_call_count` (§2). Three alert rules are added on top of those fields (§15): `p95_latency_ms > 30000`, `avg_token_cost > 2 ×` the 7-day rolling mean, and `retry_count > 0` on a task that reported success (silent-retry detection).
+
 ---
 
 ## 2. Tracked Fields
@@ -28,23 +30,5 @@ Every task execution record MUST emit the following fields:
 | `task_duration_p99` | float | ms | 99th-percentile end-to-end task duration within the task's interaction window |
 | `task_latency_p50` | float | ms | 50th-percentile response latency within the task's interaction window |
 | `task_latency_p95` | float | ms | 95th-percentile response latency within the task's interaction window |
-| `tokens_per_task_p50` | float | tokens | 50th-percentile total input + output tokens per task |
-| `tokens_per_task_p95` | float | tokens | 95th-percentile total input + output tokens per task |
-| `tool_call_count_per_task` | integer | count | Total tool invocations issued by the task, including failed and retried calls |
-| `duration_p50_by_task_type` | float | ms | 50th-percentile end-to-end duration computed **over the `task_type` partition**, not over the global population (§7) |
-| `duration_p95_by_task_type` | float | ms | 95th-percentile end-to-end duration computed over the `task_type` partition |
-| `duration_p99_by_task_type` | float | ms | 99th-percentile end-to-end duration computed over the `task_type` partition; the tail figure used by the §15 duration alert |
-| `duration_ms_p50` | float | ms | Per-`task_type` 50th percentile of end-to-end `duration_ms`, emitted by the daily rollup (§13) |
-| `duration_ms_p95` | float | ms | Per-`task_type` 95th percentile of end-to-end `duration_ms`, emitted by the daily rollup (§13) |
-| `duration_ms_p99` | float | ms | Per-`task_type` 99th percentile of end-to-end `duration_ms`, emitted by the daily rollup (§13) |
-| `token_cost` | float | tokens | Total input + output tokens consumed by this task, summed across all attempts and all tool-mediated model calls |
-| `token_cost_per_task` | float | tokens | Mean `token_cost` per task within the `task_type` partition for the reporting window; the cost-normalising denominator for cross-type comparison |
-| `token_cost_usd` | float | USD | `token_cost` priced at the blended rate of the model(s) actually used; MUST be emitted alongside `token_cost` so cost rankings are not distorted by model mix |
-| `tool_call_count` | integer | count | Tool invocations for this task, mirroring `tool_call_count_per_task` at record granularity |
-| `tool_error_rate` | float | ratio | Failed tool invocations ÷ total tool invocations for the task (`tool_error_rate = tool_errors / tool_call_count`); `0.0` when `tool_call_count = 0` |
-| `queue_wait_ms` | float | ms | Wall-clock time between task admission and first worker pickup. MUST be recorded separately from `duration_ms` so scheduling backlog is not mistaken for execution slowness |
-| `retry_count` | integer | count | Number of retry attempts for this task, excluding the initial attempt. `retry_count = 0` means first-pass success |
-| `near_miss` | boolean | — | Set when the task succeeded **and** (`retry_count > 0` **or** `task_duration > 2 × rolling_median_duration(task_type)`). See §10 |
-| `near_miss_reason` | string[] | — | Zero or more of `retried`, `slow`. MUST be populated whenever `near_miss = true` |
-| `rolling_median_duration` | float | ms | The rolling median end-to-end duration for the task's `task_type` at evaluation time; the baseline used by the `near_miss` rule |
-| `rolling_window_days` | integer | days | Length of the rolling median window. MUST default to **28 days** and be recorded
+| `latency_ms` | float | ms | **Per-task** end-to-end wall-clock latency for this execution, recorded independently of `success`. MUST be emitted on every record, including failed and retried ones; the per-task basis for `p95_latency_ms` |
+| `p95_latency_ms` | float | ms | 95th-percentile `latency_ms` over the reporting window for the `

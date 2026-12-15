@@ -65,4 +65,48 @@ Every completed task produces exactly one record, whether or not it produced a u
       "token_count":         1840,
       "output_schema":       "python-module",
       "retry_count":         0,
-      "successful_approach": "locate the module by symbol, apply one scoped edit
+      "successful_approach": "locate the module by symbol, apply one scoped edit, re-run tests"
+    }
+
+Automatic knowledge-write hook
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Immediately after that entry is built, a second hook writes it out. It fires at the end of every
+successful task -- the same finish path described above, one step later -- and serializes the run into
+a single JSON Lines object appended to ``knowledge/entries/*.jsonl``. The written payload is the
+six-field projection of the record above::
+
+    {
+      "task_type":      "file-edit",
+      "inputs_hash":    "sha256:9f2c...",
+      "tool_chain":     ["edit", "pytest"],
+      "duration_ms":    4120,
+      "token_cost":     1840,
+      "output_summary": "scoped edit to python-module, tests green on first re-run"
+    }
+
+``task_type`` is the leading token of ``task_signature``; ``inputs_hash`` is the same digest as
+``prompt_hash``; ``tool_chain`` is the ordered tool names stripped of their parameters;
+``duration_ms`` and ``token_cost`` are lifted straight from ``durations_ms.total`` and
+``token_count``; and ``output_summary`` is the one-line condensation of ``output_schema`` plus
+``successful_approach``. Each line is appended with a trailing newline and flushed before the runner
+returns, so a crash after the write still leaves the record on disk.
+
+The same hook then indexes the line in ``knowledge/index.sqlite``, an FTS5 table over
+``task_type`` and ``output_summary``::
+
+    CREATE VIRTUAL TABLE entries_fts USING fts5(task_type, output_summary, content='');
+
+The insert runs in the same transaction as the append, keyed by the record id, so the index and the
+JSONL file cannot drift apart. Retrieval is a plain FTS5 match on those two columns; the similarity
+embedding described above remains the fallback when the keyword match returns nothing.
+
+Backfill
+^^^^^^^^
+
+The store starts empty, so the hook is paired with a one-time backfill over existing run logs. It walks
+the last 7 days of run logs, applies the same ``status=success`` and duration filters, and appends one
+JSONL line per qualifying run to ``knowledge/entries/*.jsonl`` while inserting it into
+``entries_fts``. At the observed rate that seeds roughly 4,800 records before the next task runs, so
+the first live capture finds a populated store to merge against instead of appending to an empty one.
+The backfill is idempotent on record id and is skipped once ``knowledge/entries/`` is non-empty.
