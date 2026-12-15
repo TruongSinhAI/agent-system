@@ -59,3 +59,18 @@ If you learned something not already in the KB, emit a <kb_write> block.
 **Closing instruction**
 
 If you discovered a new reusable pattern not covered by retrieved entries, emit a `KNOWLEDGE_CANDIDATE` block.
+
+**Knowledge-writing rule (mandatory)**
+
+After completing any task that required more than one tool call, or that used an approach not already present in the knowledge base, emit a structured `KB_CANDIDATE` block:
+
+```
+## KB_CANDIDATE
+- pattern: <name of the reusable pattern>
+- trigger: <conditions under which this pattern should be applied>
+- tool_sequence: <ordered list of tool calls with exact parameters>
+- outcome: <result achieved, including success/failure and any caveats>
+- latency_ms: <total elapsed time for the task>
+```
+
+Before starting a task, query the knowledge base for matching patterns and cite the entry ID used, or write NO_MATCH if none apply.

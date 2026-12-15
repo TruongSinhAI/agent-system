@@ -1,4 +1,3 @@
-```python
 """canary.py — deterministic golden-task regression harness for the model/prompt stack.
 
 Adds a `canary run` CLI command that executes a small (10-15) set of deterministic,
@@ -10,12 +9,23 @@ Every run is tagged with the current model version and prompt version so that an
 regression is attributable to a specific change. On regression the command exits
 non-zero (fails loudly) and posts to the configured alert channel.
 
+Daily suite: `DAILY_SUITE` holds 10 fixed synthetic tasks -- one per supported
+capability -- each with a deterministic expected-output assertion. It is executed
+at 00:00 (cron) and on every deploy hook; results land in
+`logs/canary/YYYY-MM-DD.json` and any non-pass raises an alert.
+
 Usage:
     canary run                       # full golden suite
     canary run --task-type summarize # single task type
     canary run --dry-run             # resolve + plan only, no model calls
     canary run --json                # machine-readable summary on stdout
+    canary daily                     # run the daily suite + write daily log
+    canary report --last 30d         # pass-rate trend line, last 30 days
     canary trend                     # render trend line only (no execution)
+
+Cron / deploy wiring:
+    0 0 * * *  cd /srv/app && canary daily >> logs/canary/cron.log 2>&1
+    # deploy hook: canary daily || canary alert --reason deploy-regression
 """
 
 from __future__ import annotations
@@ -42,12 +52,16 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 REPO_ROOT = pathlib.Path(__file__).resolve().parent
 DATA_DIR = REPO_ROOT / "data"
 FIXTURE_DIR = REPO_ROOT / "fixtures" / "canary"
+LOG_DIR = REPO_ROOT / "logs" / "canary"
 HISTORY_PATH = DATA_DIR / "canary_history.jsonl"
 VERSIONS_PATH = REPO_ROOT / "VERSIONS.json"
 
 HISTORY_MAX_BYTES = 8 * 1024 * 1024  # rotate once past this
 TREND_WINDOW = int(os.environ.get("CANARY_TREND_WINDOW", "20"))
 SPARKLINE = " .:-=+*#%@"
+
+ALERT_WEBHOOK = _env_default = os.environ.get("CANARY_ALERT_WEBHOOK", "")
+ALERT_ON_FAILURE = os.environ.get("CANARY_ALERT_ON_FAILURE", "1") != "0"
 
 
 def _env(name: str, default: str = "") -> str:
@@ -75,7 +89,7 @@ class VersionTag:
         return f"{self.model}@{self.prompt_version}"
 
 
-HARNESS_VERSION = "1.0.0"
+HARNESS_VERSION = "1.1.0"
 
 
 def fixture_digest() -> str:
@@ -175,37 +189,4 @@ def score_contains(expected: str, actual: str) -> float:
     return sum(1 for p in parts if p in hay) / len(parts)
 
 
-def score_token_f1(expected: str, actual: str) -> float:
-    exp, act = set(_norm(expected).split()), set(_norm(actual).split())
-    if not exp and not act:
-        return 1.0
-    if not exp or not act:
-        return 0.0
-    tp = len(exp & act)
-    precision = tp / len(act)
-    recall = tp / len(exp)
-    if precision + recall == 0:
-        return 0.0
-    return 2 * precision * recall / (precision + recall)
-
-
-def score_json_schema(expected: str, actual: str) -> float:
-    """Expected is a JSON-ish schema: {"required": [...], "types": {"k": "str"}}."""
-    try:
-        schema = json.loads(expected)
-        payload = json.loads(actual)
-    except (json.JSONDecodeError, TypeError):
-        return 0.0
-    checks: List[bool] = []
-    for key in schema.get("required", []):
-        checks.append(key in payload)
-    for key, typ in (schema.get("types") or {}).items():
-        if key not in payload:
-            checks.append(False)
-            continue
-        checks.append(isinstance(payload[key], {"str": str, "int": int, "float": (int, float),
-                                                "list": list, "dict": dict, "bool": bool}[typ]))
-    return sum(1 for c in checks if c) / len(checks) if checks else 1.0
-
-
-SCOR
+def score_token_f1(expected: str, actual: str) -> float
