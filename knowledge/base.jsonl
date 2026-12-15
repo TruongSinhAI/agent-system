@@ -97,3 +97,6 @@ The base is now bootstrapped as an auto-populating store: a post-task hook write
 `knowledge/base.jsonl`, the first 200 entries are seeded from today's 1293 tasks by replaying execution logs, and a
 dedup step merges records with identical `(task_type, tools_used, tags)` signatures into a single aggregate row
 carrying a `count` field.
+
+The empty base is now bootstrapped as an append-only JSONL store with a strict entry schema
+`

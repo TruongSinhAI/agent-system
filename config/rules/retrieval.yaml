@@ -22,6 +22,21 @@ Before executing any task, query the knowledge base for the top-3 entries matchi
 - If a match has `success_count >= 3`, inject its `tool_chain` and `params` into the planner prompt as a `preferred_plan` hint.
 - Log `kb_hit: true|false` on the task record, reflecting whether such a qualifying match was found.
 
+## Knowledge-Retrieval Policy (Prior Block)
+
+Before executing a task, query `knowledge/base.jsonl` for entries whose `task_type` matches the incoming task.
+
+- **Injection:** take the top-1 matching entry and inject it into the prompt as a `prior` block containing exactly `pattern`, `action_taken`, and `confidence`.
+- **Confidence gate:** inject the `prior` block only when the entry's `confidence >= 0.5`; otherwise skip injection and emit no `prior` block.
+- **Provenance logging:** log the `entry_id` of the injected entry on the task record (e.g. `prior_entry_id`); if no entry qualified, log it as `null`.
+
+## Deviation Rule
+
+For any executed task, compare the action signature actually taken against the action signature of the injected prior.
+
+- If they differ, record a `deviation` field on the task record containing a one-line justification for the divergence.
+- If they match, or if no `prior` block was injected, omit the `deviation` field.
+
 ## Fallback Rule
 
 On any failure, or whenever the relevance score is `<= 2`, queue the trace for extraction into a new or updated knowledge base entry.

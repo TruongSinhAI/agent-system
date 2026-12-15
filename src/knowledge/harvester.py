@@ -16,6 +16,22 @@ normalized signature (task_type + tool sequence + input schema), and emits
 candidate knowledge entries for every signature seen at least ``--min-count``
 times. Entries are deduplicated against existing entries by signature hash; on
 collision the counters are merged instead of appending a duplicate row.
+
+Nightly job
+-----------
+
+In addition to the ad-hoc CLI harvest, a nightly job runs::
+
+    kb harvest --window 24h --min-support 3
+
+It groups the previous 24 hours of task traces by
+``(task_type, normalized action signature)``, emits a new knowledge entry when a
+signature appears at least ``--min-support`` (3) times, and, for signatures that
+already exist in the knowledge base, increments ``hits`` and raises confidence
+via a Beta posterior ``(hits + 1) / (hits + support + 2)``. Entries whose
+confidence falls below 0.4 and which have seen no hits for 30 days are moved to
+``knowledge/archive.jsonl`` rather than deleted. The job is registered in the
+scheduler as a cron entry at 02:00 and supports ``--dry-run``.
 """
 
 from __future__ import annotations
@@ -25,6 +41,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 from collections import Counter, defaultdict
@@ -36,10 +53,36 @@ log = logging.getLogger(__name__)
 
 HARVEST_INTERVAL_TASKS = 100
 HARVEST_CRON = "0 3 * * *"  # daily at 03:00
+HARVEST_NIGHTLY_CRON = "0 2 * * *"  # nightly harvest at 02:00
 
 ENTRIES_PATH = "knowledge/entries.jsonl"
+ARCHIVE_PATH = "knowledge/archive.jsonl"
 SIGNATURE_MIN_OCCURRENCES = 3
 DEFAULT_WINDOW_DAYS = 7
+DEFAULT_WINDOW = "24h"
+DEFAULT_MIN_SUPPORT = 3
+
+ARCHIVE_CONFIDENCE_FLOOR = 0.4
+ARCHIVE_IDLE_DAYS = 30
+
+BETA_PRIOR_HITS = 1
+BETA_PRIOR_SUPPORT = 2
+
+_WINDOW_RE = re.compile(r"^\s*(\d+)\s*([smhd])\s*$", re.IGNORECASE)
+_WINDOW_UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
+
+
+def parse_window(spec: str) -> timedelta:
+    """Parse a window spec such as ``24h``, ``30m`` or ``7d`` into a timedelta."""
+    match = _WINDOW_RE.match(str(spec))
+    if not match:
+        raise ValueError(f"invalid harvest window: {spec!r}")
+    return timedelta(**{_WINDOW_UNITS[match.group(2).lower()]: int(match.group(1))})
+
+
+def beta_confidence(hits: int, support: int) -> float:
+    """Beta posterior mean for a signature: (hits + 1) / (hits + support + 2)."""
+    return (hits + BETA_PRIOR_HITS) / (hits + support + BETA_PRIOR_SUPPORT)
 
 
 @dataclass(frozen=True)
@@ -63,6 +106,28 @@ class TraceRecord:
             "token_cost": self.token_cost,
             "output_checksum": self.output_checksum,
         }
+
+
+@dataclass
+class SignatureGroup:
+    """All traces in a window sharing one (task_type, action signature)."""
+
+    task_type: str
+    signature: str
+    traces: list[dict] = field(default_factory=list)
+
+    @property
+    def support(self) -> int:
+        return len(self.traces)
+
+    @property
+    def hash(self) -> str:
+        return signature_hash(self.signature)
+
+    def last_seen(self) -> datetime | None:
+        stamps = [t.get("completed_at") or t.get("started_at") for t in self.traces]
+        stamps = [s for s in stamps if isinstance(s, datetime)]
+        return max(stamps) if stamps else None
 
 
 def _tool_sequence_of(trace: dict) -> tuple[str, ...]:
@@ -94,34 +159,14 @@ def normalize_signature(trace: dict) -> str:
     )
 
 
+def action_key(trace: dict) -> tuple[str, str]:
+    """Grouping key for the nightly harvest: (task_type, action signature)."""
+    return (str(trace.get("task_type", "unknown")), normalize_signature(trace))
+
+
 def signature_hash(signature: str) -> str:
     return hashlib.sha256(signature.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
 class Harvester:
-    """Harvests recurring success patterns from completed task traces."""
-
-    def __init__(self, execution_log, knowledge_base, embedder=None, top_n: int = 10):
-        self.execution_log = execution_log
-        self.knowledge_base = knowledge_base
-        self.embedder = embedder
-        self.top_n = top_n
-        self._completed_since_last_run = 0
-
-    # ------------------------------------------------------------------
-    # Trace iteration / normalization
-    # ------------------------------------------------------------------
-    def _in_window(self, trace: dict, cutoff: datetime) -> bool:
-        ts = trace.get("completed_at") or trace.get("started_at")
-        return ts is None or ts >= cutoff
-
-    def _iter_traces(self, days: int) -> Iterator[dict]:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-        for trace in self.execution_log.iterate():
-            if not self._in_window(trace, cutoff):
-                continue
-            yield trace
-
-    def _iter_completed_traces(self, days: int) -> Iterator[dict]:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-       
+    """Harvests recurring success
