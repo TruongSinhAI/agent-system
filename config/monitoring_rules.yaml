@@ -118,4 +118,56 @@ monitors:
       good and a bad run. Re-injecting the least-used playbooks plus
       deliberately adversarial inputs restores the gradient that improvement
       depends on.
+
+  # (f) Failure-detector canary
+  # Every other rule depends on failures being recorded at all. A synthetic
+  # task that is guaranteed to fail is injected on a fixed cadence and must
+  # appear in the log as a failure; a canary that reports success, or that
+  # never appears, means the detector itself is blind rather than the system
+  # being healthy.
+  - metric: silent_failure_canary
+    description: >
+      Synthetic task guaranteed to fail, executed every 15 minutes, asserted
+      to be recorded as a failure in the task log.
+    window: 15m
+    cadence: 15m
+    synthetic:
+      guaranteed_outcome: failure
+      tag: canary
+    threshold:
+      any_of:
+        - consecutive_canary_successes: ">=" 3
+        - missing_canary_records: ">=" 3
+    consecutive_reports: 3
+    severity: critical
+    message: "failure detector may be blind"
+    notify: [on-call, #slack]
+    rationale: >
+      Three consecutive canaries reporting success — or absent from the log
+      entirely — cannot be a healthy system; the failure path, the logger, or
+      the outcome classifier has stopped working, and every other metric is
+      now silently lying.
+
+  # (g) No learning signal
+  # A week with no recorded failures is only meaningful if the knowledge base
+  # is also not growing. Zero failures plus zero entries plus real traffic
+  # means the extractors and the failure paths are inactive, so the system is
+  # processing work without learning from any of it.
+  - metric: stagnant_signal
+    description: >
+      Seven days with no recorded failures, no knowledge base growth, and
+      more than 200 tasks executed.
+    window: 7d
+    threshold:
+      all_of:
+        - failed_tasks_7d: "== 0"
+        - knowledge_base_entries: "== 0"
+        - total_tasks: "> 200"
+    severity: warning
+    message: "no learning signal: extractors or failure paths inactive"
+    notify: [kb-owners, #slack]
+    rationale: >
+      Over 200 tasks should not produce zero failures and zero extracted
+      entries; the extractors or the failure paths are not running, so the
+      knowledge base is frozen while volume continues.
 ```
