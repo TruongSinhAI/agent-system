@@ -10,22 +10,49 @@
 # be `success` and still be `degraded` (far outside its own latency/tool-call
 # envelope). Quality metrics are therefore tracked alongside the binary flag,
 # and the daily report leads with success rate, p95 latency, and degraded-count.
+#
+# NOTE (v5): every task execution MUST emit a structured outcome record (see
+# `outcome_record`). Traces missing `task_type` or `tool_sequence` are rejected
+# at ingest so the promotion job never sees unclusterable data.
 
-schema_version: 4
+schema_version: 5
 
 task_record:
   required_fields:
     - task_id
+    - task_type
+    - tool_sequence
     - status
     - verification
     - metrics
 
   enums:
     status: [pending, running, success, suspicious, failed, aborted, degraded]
+    error_class:
+      - none
+      - tool_error
+      - timeout
+      - rate_limit
+      - auth
+      - schema_violation
+      - assertion_failure
+      - unknown
 
   fields:
     task_id:
       type: string
+    task_type:
+      type: string
+      description: >
+        Cluster key for baselines and for the promotion job. Required on every
+        record; a trace without it is rejected at ingest.
+    tool_sequence:
+      type: list
+      item_type: string
+      description: >
+        Ordered list of tool invocations made by the task, including retries
+        and fallbacks. Required on every record; a trace without it is
+        rejected at ingest because near-miss clustering depends on it.
     status:
       type: enum
       note: >
@@ -93,6 +120,90 @@ task_record:
         schema_valid: "payload validates without errors"
         state_query: "observed state equals expected state"
 
+  # ---- structured outcome record (emitted by EVERY task execution) ----
+  outcome_record:
+    description: >
+      Every task execution MUST emit exactly one structured outcome record.
+      The record is the single source of truth for the daily report, the
+      near-miss queue, and the promotion job. It is written before the task
+      record is finalised, so a missing or malformed record is a hard error.
+    emitted_by: verifier
+    required_fields:
+      - task_id
+      - task_type
+      - tool_sequence
+      - success
+      - near_miss
+      - retries
+      - latency_ms
+      - tokens
+      - error_class
+    fields:
+      task_id:
+        type: string
+      task_type:
+        type: string
+        description: cluster key; must match task_record.task_type
+      tool_sequence:
+        type: list
+        item_type: string
+        description: >
+          Ordered tool invocations, including repeated calls from retries and
+          any fallback tool substituted after a failure.
+      success:
+        type: boolean
+        note: >
+          True only when verification passed and no silent_failure_pattern
+          matched. Mirrors status == success or status == degraded.
+      near_miss:
+        type: boolean
+        default: false
+        description: true when the near_miss rule fired for this task.
+      retries:
+        type: integer
+        unit: retries
+        default: 0
+        description: retries attempted before the terminal outcome
+      latency_ms:
+        type: integer
+        unit: milliseconds
+        description: end-to-end wall-clock duration of this execution
+      tokens:
+        type: integer
+        unit: tokens
+        description: prompt + completion tokens consumed by this execution
+      error_class:
+        type: enum
+        values: [none, tool_error, timeout, rate_limit, auth,
+                 schema_violation, assertion_failure, unknown]
+        description: >
+          Coarse failure class. `none` when success is true; otherwise the
+          dominant class observed in the tool_sequence.
+
+  # ---- near-miss rule ----
+  near_miss:
+    description: >
+      Flags tasks that succeeded but only after something went wrong and was
+      recovered. Near misses are the leading indicator of fragility: they are
+      clean successes today and silent failures tomorrow.
+    applies_when: success == true
+    conditions:
+      - id: retry_after_failure
+        when: retries > 0
+        note: succeeded only after at least one retry
+      - id: fallback_tool
+        when: tool_sequence contains a tool substituted after a prior tool error
+        note: succeeded via a fallback tool rather than the intended one
+      - id: manual_override
+        when: verification.method == manual or an operator override was recorded
+        note: succeeded on human confirmation rather than an automated check
+    action: >
+      When any condition fires, set outcome_record.near_miss = true, append the
+      condition ids to metrics.near_miss_flags, and append the outcome record to
+      the `knowledge/candidates.jsonl` queue for clustering and promotion.
+    queue: knowledge/candidates.jsonl
+    queue_append_when: near_miss == true
+
   metrics:
     description: >
       Quality and cost dimensions tracked per task. All values are recorded
@@ -114,96 +225,4 @@ task_record:
       description: >
         p50/p95 duration is computed per task_type, never globally, because a
         `deployment` and a `chat` task are not comparable. Baselines are rolled
-        on a trailing 7-day window and are the reference used by the
-        degraded_state thresholds below.
-      keys: [task_type]
-      fields:
-        p50_duration_ms:
-          type: integer
-          unit: milliseconds
-          description: median wall-clock duration for this task_type
-        p95_duration_ms:
-          type: integer
-          unit: milliseconds
-          description: 95th-percentile wall-clock duration for this task_type
-        sample_count:
-          type: integer
-          description: number of tasks in the trailing window backing the percentiles
-        window_days:
-          type: integer
-          default: 7
-        baseline_updated_at:
-          type: timestamp
-
-    per_task_counts:
-      description: >
-        Counters recorded on EVERY task record so that retry pressure and
-        token/tool-call volume can be compared against their own medians.
-      fields:
-        retry_count:
-          type: integer
-          unit: retries
-          default: 0
-          description: number of retries attempted before the terminal status
-        token_count:
-          type: integer
-          unit: tokens
-          description: prompt + completion tokens consumed by this task
-        tool_call_count:
-          type: integer
-          unit: calls
-          description: total tool invocations made by this task (not deduplicated)
-
-    usage:
-      tokens_used:
-        type: integer
-        description: total tokens consumed by the task (prompt + completion)
-      cost_usd:
-        type: number
-        format: currency
-        description: >
-          Estimated spend for the task in USD, derived from tokens_used and the
-          active model pricing table. Recorded for every task, including
-          failures, retries, and aborted runs.
-
-    quality_score:
-      type: number
-      range: [0.0, 1.0]
-      description: >
-        Composite score blending verification outcome, retry pressure, and
-        silent-failure signals. A task with no verification evidence scores 0.0.
-
-    # ---- near-miss tracking (succeeded tasks that still look fragile) ----
-    near_miss_flags:
-      type: list
-      item_type: string
-      description: >
-        Names of the near-miss conditions that fired for this task. Empty for
-        a clean success. Populated by the `near_miss` anomaly rule and used by
-        the dashboard to separate clean successes from lucky ones.
-
-  # ---- degraded state (succeeded, but outside its own envelope) ----
-  degraded_state:
-    description: >
-      `degraded` is a success-with-caveat status. A task that passes every
-      verification check is still recorded as `degraded` when its duration or
-      its tool-call volume is far outside the baseline for its own task_type.
-      Degraded tasks count toward the success rate; they are reported
-      separately as degraded-count so that a flat success rate does not hide a
-      latency or thrash regression.
-    applies_when: status == success
-    conditions:
-      - id: duration_breach
-        when: wall_clock_duration_ms > 2 * duration_by_task_type[task_type].p95_duration_ms
-        note: succeeded, but took more than 2x the p95 baseline for its task_type
-      - id: tool_call_breach
-        when: tool_call_count > 3 * median_tool_call_count[task_type]
-        note: succeeded, but with more than 3x the median tool-call count (thrash)
-    promotion_rule: >
-      If any condition fires, status is set to `degraded` instead of `success`.
-      If both fire, both condition ids are recorded in `degraded_reasons`.
-      A degraded task is never re-counted as a hard failure.
-    required_fields:
-      - task_id
-      - task_type
-      - degraded_reasons     # subset
+        on a

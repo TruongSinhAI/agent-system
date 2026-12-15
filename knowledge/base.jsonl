@@ -20,4 +20,34 @@ successes, not only failures.
   in `knowledge/base.jsonl`
 - Cap: 5,000 entries
 - Eviction: LRU by `last_used_at` — the least-recently-used entries are dropped first when the cap is hit
-- Seed: backfill over the last 7 days of 867 task traces, taking the KB from 0 to 867 entries
+
+## Entry schema (append-only JSONL)
+
+One record per line, no updates in place — a re-run appends, never rewrites:
+
+- `id` — stable entry identifier
+- `kind` — one of `pattern | fix | constraint | glossary`
+- `trigger` — task-type + precondition regex, e.g. `{"task_type": "etl_backfill", "precondition": "partition_count > 500"}`
+- `action` — concrete instruction to carry out when the trigger matches
+- `evidence` — list of `task_ids` that produced this entry
+- `confidence` — float in `0..1`
+- `hits` — integer counter of times the entry has been applied
+- `last_used` — timestamp of the most recent application
+
+## Seeding
+
+Seed from the first 50 successful tasks of today's 894:
+
+1. Group those tasks on `(task_type, tool_sequence)`.
+2. Emit one entry per cluster with `>= 3` occurrences.
+3. Set `confidence = min(0.9, occurrences / 20)`.
+4. Populate `evidence` with the task_ids in the cluster; `hits = 0`, `last_used = null`.
+
+Clusters below 3 occurrences are dropped rather than seeded, so the initial store carries only
+repeatedly-observed behaviour.
+
+## Dedupe
+
+Dedupe key is `normalized(trigger)` (lowercased, whitespace-collapsed, regex source canonicalized).
+On a re-run that produces the same key, the existing entry's `hits` is incremented and `last_used`
+updated instead of appending a duplicate line; a new key appends a new line.

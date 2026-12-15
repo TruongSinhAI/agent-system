@@ -8,7 +8,9 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote --min-hits 3 --sort frequency|score --limit 25
     agent kb promote [--min-count 5] [--min-confidence 0.8] [--dry-run]
     agent kb promote [--min-hits 5] [--top 20] [--apply]
+    agent kb promote [--window 7d] [--min-occurrences 3] [--dry-run]
     agent kb demote --stale-days 90
+    agent kb prune --stale 90d
     agent kb retire <entry_id> --reason <text>
     agent kb stats
 
@@ -93,6 +95,39 @@ Supporting flags for the proposal form:
     --apply         append the entries marked `<!-- promote: yes -->` in
                     proposals/promoted_rules.md to rules/promoted.md and
                     record their source entry IDs
+
+`kb promote` has a fourth, windowed trace form that works from recent task
+traces instead of curated entries.  It reads the traces from the last
+`--window` (default `7d`), clusters them by `task_type` plus a normalized
+tool-call sequence (arguments and ids stripped, order preserved), and for
+every cluster with at least `--min-occurrences` (default 3) traces and a 100%
+success rate, drafts a knowledge entry through a distillation prompt.  The
+drafts are printed as a diff for review, and the accepted ones are appended to
+`knowledge/base.jsonl` carrying their confidence score and the evidence
+`task_ids` that produced them.
+
+    agent kb promote --window 7d --min-occurrences 3
+    agent kb promote --window 30d --min-occurrences 5 --dry-run
+
+Supporting flags for the windowed form:
+
+    --window <d>            trace window to read from (default 7d)
+    --min-occurrences <n>   minimum traces in a cluster to draft an entry
+                            (default 3)
+    --dry-run               print the proposed-entry diff; write nothing
+
+Malformed trace input — a line that does not parse as a trace record — aborts
+the run with exit code 1 and reports the offending line number.
+
+`kb prune` is the maintenance counterpart to the windowed form: it walks
+`knowledge/base.jsonl` and decays the confidence of every entry that has not
+been hit for `--stale` (default `90d`) or more, by 0.1 per 30 days of inactivity,
+then archives any entry whose confidence falls below 0.2.
+
+    agent kb prune --stale 90d
+    agent kb prune --stale 30d --dry-run
+
+    --stale <d>  inactivity threshold before decay begins (default 90d)
 
 `kb demote` is the inverse operation: it archives rules from
 `knowledge/rules.yaml` that have stopped firing, moving them to the archive
