@@ -34,6 +34,22 @@ failure_signal:
       - timeout
     happy_path_only: false
 
+verification:
+  required_for_completed_tasks: true
+  record_fields:
+    - verification_method
+    - verification_result
+  allowed_verification_methods:
+    - test_suite
+    - build_exit_code
+    - schema_validation
+    - lint_pass
+    - manual_review
+    - none
+  none_method_outcome: unverified
+  never_classify_none_as_success: true
+  success_requires_non_none_method: true
+
 reporting:
   min_sample_for_health_claim: 20
   below_min_notice: "Insufficient data (n<{n}): success rate is not statistically meaningful"
@@ -45,12 +61,17 @@ reporting:
     - escalated
     - abandoned
     - unverified
+  headline_metrics:
+    - verified_success_rate
+    - unverified_count
   metrics_output:
     - succeeded
     - failed
     - retried
     - escalated
     - abandoned
+    - verified_success_rate
+    - unverified_count
   guardrail:
     suppress_health_claim_below_min_sample: true
     emit_notice_when_below_min_sample: true
@@ -59,8 +80,17 @@ reporting:
       - aggregate_reports
       - periodic_windows
       - per_component_summaries
+  alerts:
+    unverified_ratio:
+      expression: unverified_count / total
+      threshold: 0.20
+      window: daily
+      comparison: greater_than
+      action: alert
 
 validation:
   check_for_comments: true
   strip_comments_ast: true
   reject_on_violation: true
+  require_verification_artifact_on_success: true
+  reject_success_with_verification_method_none: true
