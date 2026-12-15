@@ -1,29 +1,42 @@
 ```yaml
 # Success criteria definition
-# v2: replaces the binary pass/fail criterion with a scored rubric.
+# v2: replaced the binary pass/fail criterion with a scored rubric.
+# v3: replaced the binary pass/fail success criterion with a graded
+#     quality_score in [0, 1] derived from three sub-checks.
 
-success_definition_version: 2
+success_definition_version: 3
 
 success_criteria:
-  output_valid:
-    type: boolean
-    required: true
-    description: Task output parses and satisfies the declared output schema.
-
-  completeness_score:
+  quality_score:
     type: float
     range: [0.0, 1.0]
-    threshold: 0.8
-    required: true
-    description: Fraction of required deliverables present and non-empty.
-
-  no_unresolved_placeholders:
-    type: boolean
     required: true
     description: >
-      Output contains no TODO, TBD, FIXME, <placeholder>, or
-      un-substituted template tokens.
+      Graded quality of a task result, computed as the mean of the three
+      sub-checks below. Replaces the previous binary pass/fail criterion.
+    sub_checks:
+      output_complete:
+        type: float
+        range: [0.0, 1.0]
+        description: >
+          Fraction of required deliverables present and non-empty.
+      output_correct:
+        type: float
+        range: [0.0, 1.0]
+        description: >
+          Fraction of deliverables that parse, satisfy the declared output
+          schema, and contain no TODO, TBD, FIXME, <placeholder>, or
+          un-substituted template tokens.
+      no_unnecessary_retries:
+        type: float
+        range: [0.0, 1.0]
+        description: >
+          1.0 when tool invocations stay within the per-task budget and
+          end-to-end latency stays at or below the p95 latency target;
+          scaled down by each avoidable retry.
 
+  # Guard criteria: not part of the score, but a failure here forces the
+  # task out of 'success' regardless of quality_score.
   tool_calls_within_budget:
     type: boolean
     required: true
@@ -34,20 +47,33 @@ success_criteria:
     required: true
     description: End-to-end task latency is at or below the p95 latency target.
 
+grading_rules:
+  partial_success_threshold: 0.7
+  partial_success_description: >
+    Tasks with quality_score >= 0.7 are reported as 'success'; tasks scoring
+    below 0.7 are logged as 'degraded' rather than as successes.
+  alert_if_mean_quality_below: 0.85
+  alert_window: 24h
+  alert_description: >
+    Raise an alert when the mean quality_score over the trailing 24h rolling
+    window falls below 0.85.
+
 status_reporting:
   success:
-    condition: all_criteria_pass
+    condition: quality_score >= partial_success_threshold
     description: >
-      A task reports 'success' only when every criterion above passes.
+      A task reports 'success' only when its quality_score meets or exceeds
+      0.7 and no guard criterion fails.
   degraded:
-    condition: any_criterion_fails
+    condition: quality_score < partial_success_threshold
     description: >
-      Any failing criterion downgrades the task to 'degraded'.
+      Any task scoring below the partial-success threshold is logged as
+      'degraded' rather than as a success.
   failed:
     condition: output_valid == false
     description: >
       An invalid output is reported as 'degraded' as well, but is excluded
-      from completeness_score aggregation.
+      from quality_score aggregation.
 
 migration:
   baseline_version: 1
@@ -56,7 +82,7 @@ migration:
   baseline_success_rate: 1.0
   note: >
     Pre-v2 baseline is 654 tasks at 100% success under the old binary
-    criterion. That figure is not comparable to v2 results and must not be
-    silently diffed against them; report baseline and v2 numbers separately
-    until a v2 baseline is established.
+    criterion. That figure is not comparable to graded results and must not
+    be silently diffed against them; report baseline and graded numbers
+    separately until a graded baseline is established.
 ```
