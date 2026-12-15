@@ -15,6 +15,30 @@ on_match: knowledge_hit
     actions:
       - set: strategy=explore
 
+on_task_start: kb_retrieval_first
+  condition: always
+  actions:
+    - query: KnowledgeStore.query
+      key: normalized_signature
+    - if: confidence > 0.7 and seen_count > 2
+      then:
+        - inject: entry.tool_sequence
+          as: preferred_plan
+          into: planner.prompt
+        - set: task.kb_guided=true
+      else:
+        - set: task.kb_guided=false
+    - set: order=before_execution
+
+counters: kb_routing
+  cadence: daily
+  metrics:
+    - kb_hit_rate
+    - kb_guided_success_delta
+  definition:
+    kb_hit_rate: kb_guided tasks / total tasks
+    kb_guided_success_delta: success/quality of kb_guided tasks vs. cold tasks
+
 on_degraded: telemetry_flag
   condition: slo.check
   actions:

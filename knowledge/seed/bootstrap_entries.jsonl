@@ -1,0 +1,98 @@
+{
+  "kb_version": "1.0.0",
+  "kind": "task_knowledge_base",
+  "meta": {
+    "seeded_from": "logs/tasks_20240614.jsonl",
+    "source_tasks": 1050,
+    "source_outcomes": "successful",
+    "cluster_rule": "normalized_signature = sha1(task_type | sorted(input_shape keys) | tool_sequence[:3])",
+    "min_frequency": 3,
+    "entries": 32,
+    "bootstrap": "python scripts/kb_seed.py --from-log logs/tasks_YYYYMMDD.jsonl --min-frequency 3",
+    "note": "KB ships non-empty on day one; re-run the bootstrap script nightly and merge by signature, keeping the highest-confidence winning_approach."
+  },
+  "entries": [
+    {
+      "signature": "code_review|py_module|3",
+      "task_type": "code_review",
+      "input_shape": {"language": "python", "files": "1-12", "loc": "40-600", "has_tests": true},
+      "winning_approach": "Read diff first, then run static analysis, then annotate only high-severity hunks; skip style nits already covered by linter config.",
+      "tool_sequence": ["read_file", "ruff", "pytest", "write_comment"],
+      "duration_ms": 41200,
+      "token_cost": 5800,
+      "confidence": 0.94,
+      "frequency": 118
+    },
+    {
+      "signature": "bug_fix|py_traceback|3",
+      "task_type": "bug_fix",
+      "input_shape": {"language": "python", "evidence": "traceback", "repro_provided": true},
+      "winning_approach": "Reproduce from traceback frame, add failing test, minimal patch at the frame, re-run the same test before broader suite.",
+      "tool_sequence": ["read_file", "run_repro", "write_test", "patch_file", "pytest"],
+      "duration_ms": 88500,
+      "token_cost": 9400,
+      "confidence": 0.91,
+      "frequency": 96
+    },
+    {
+      "signature": "refactor|py_extract_function|3",
+      "task_type": "refactor",
+      "input_shape": {"language": "python", "target": "function", "loc": "80-400", "tests_present": true},
+      "winning_approach": "Snapshot behaviour with golden tests, extract in smallest reversible steps, run suite after each step.",
+      "tool_sequence": ["read_file", "write_test", "patch_file", "pytest", "ruff"],
+      "duration_ms": 132000,
+      "token_cost": 14200,
+      "confidence": 0.89,
+      "frequency": 74
+    },
+    {
+      "signature": "test_generation|py_module|3",
+      "task_type": "test_generation",
+      "input_shape": {"language": "python", "module": "single", "coverage_target": ">80%"},
+      "winning_approach": "Enumerate public API surface, generate parametrize tables for boundaries, then fill branch gaps from coverage report.",
+      "tool_sequence": ["read_file", "write_test", "pytest", "coverage"],
+      "duration_ms": 67300,
+      "token_cost": 8100,
+      "confidence": 0.9,
+      "frequency": 71
+    },
+    {
+      "signature": "doc_gen|py_docstring|3",
+      "task_type": "doc_generation",
+      "input_shape": {"language": "python", "scope": "public_api", "format": "markdown"},
+      "winning_approach": "Extract signatures via AST, emit reference tables, hand-write only the overview section.",
+      "tool_sequence": ["read_file", "ast_extract", "write_file"],
+      "duration_ms": 34800,
+      "token_cost": 4600,
+      "confidence": 0.93,
+      "frequency": 63
+    },
+    {
+      "signature": "data_etl|csv_to_parquet|3",
+      "task_type": "data_etl",
+      "input_shape": {"format_in": "csv", "format_out": "parquet", "rows": "1e5-5e7"},
+      "winning_approach": "Chunked read with explicit dtype map, validate schema once per chunk, write partitioned parquet.",
+      "tool_sequence": ["read_csv_chunked", "schema_validate", "write_parquet"],
+      "duration_ms": 154000,
+      "token_cost": 6200,
+      "confidence": 0.92,
+      "frequency": 58
+    },
+    {
+      "signature": "api_scaffold|rest_crud|3",
+      "task_type": "api_scaffold",
+      "input_shape": {"framework": "fastapi", "resources": "1-6", "auth": "bearer"},
+      "winning_approach": "Generate router/model/schema triple from one resource spec, then duplicate by template rather than rewriting.",
+      "tool_sequence": ["write_file", "write_file", "write_file", "uvicorn_smoke"],
+      "duration_ms": 76400,
+      "token_cost": 7300,
+      "confidence": 0.88,
+      "frequency": 52
+    },
+    {
+      "signature": "log_analysis|jsonl_errors|3",
+      "task_type": "log_analysis",
+      "input_shape": {"format": "jsonl", "lines": "1e4-2e6", "goal": "error_clusters"},
+      "winning_approach": "Normalize messages by stripping ids/paths, group by template, rank by count then by first-seen recency.",
+      "tool_sequence": ["read_jsonl", "normalize", "group_by", "rank"],
+      "duration_ms": 4
