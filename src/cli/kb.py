@@ -11,7 +11,8 @@ kb search "<query>" [--top-k 5] [--json]
     Embedding retrieval over the knowledge base. The query is embedded and
     matched against the stored vectors, returning the highest-confidence
     entries with their text, the source task id they were distilled from,
-    and the confidence score.
+    and the confidence score. This doubles as a retrieval preview so the
+    retriever can be validated before agents start depending on it.
 
     kb search "how do I retry a flaky deploy" --top-k 5
     kb search "rotate credentials" --top-k 3 --json
@@ -30,12 +31,34 @@ kb stats [--json]
     Print a formatted summary of the store:
 
       * total entry count,
-      * entries by type,
-      * the top 10 most-hit entries,
-      * stale entries -- those unused for more than 30 days.
+      * growth over time -- entries added per day/week,
+      * entries by type and the top task types feeding the store,
+      * the top 10 most-retrieved entries,
+      * stale entries -- those unused for more than 90 days.
 
     kb stats
     kb stats --json
+
+kb seed [--from-history] [--days 30] [--json]
+    Backfill the knowledge base from existing task logs using the same
+    PostTaskIngestor logic that runs after a task completes, so historical
+    know-how is not lost. `--from-history` selects the log source and
+    `--days` bounds how far back the harvest reaches (default 30). Entries
+    already present are skipped, making the command idempotent.
+
+    `kb seed --from-history --days 30` is wired as a one-time bootstrap on
+    first start of the pipeline, so the knowledge base does not begin from
+    zero and the first planner run already has prior art to draw on.
+
+    kb seed --from-history --days 30
+    kb seed --from-history --days 90 --json
+
+kb export [--format json] [--json]
+    Dump the store for backup or inspection. `--format json` emits the full
+    JSONL payload as a single JSON document; other formats may be added
+    later without changing the caller.
+
+    kb export --format json > base.backup.json
 
 kb prune [--older-than 90d] [--dry-run] [--json]
     Remove entries older than the given age. `--dry-run` reports what would
@@ -52,6 +75,8 @@ planner queries the knowledge base with the task statement and injects the
 top-3 matching entries into the system prompt under a `prior art` section.
 The entry IDs that were actually cited in the final response are recorded
 in the task's outcome record, so retrieval can be scored against real use.
+Those outcome records are what `kb stats` reports on and what `kb seed`
+harvests on the bootstrap pass.
 
 Registration
 ------------

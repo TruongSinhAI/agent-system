@@ -4,30 +4,36 @@
 report digest — daily one-page digest command + dashboard widget.
 
 Sections rendered:
-  1. Verified success rate + outcome-verifier confidence breakdown
-  2. Silent-failure count vs. reported failures
-  3. Task-type volume histogram with per-type success rate
-  4. New patterns learned today (KB entries crossing a seen_count threshold)
-  5. Recurring friction (top-N most-retried / slowest task types + suggested tweaks)
-  6. Delta vs. the prior 7-day rolling average
+  1. Task volume + 7-day rolling trend (delta vs. rolling average)
+  2. Verified vs. unverified success split (outcome-verifier confidence)
+  3. Task duration p50 / p95
+  4. Top-N task types by volume (default 5) with per-type success rate
+  5. Retry and self-correction counts
+  6. KB delta: entries added today + retrievals served
+  7. Anomalies: suspiciously perfect metrics, silent-failure spikes,
+     and a KB that grew 0 entries for N consecutive days
 
 Outputs Markdown to stdout, optional JSON (--json), and auto-appends to
 reports/digests/YYYY-MM-DD.md unless --no-write is passed.
 
+Exit status:
+    0  digest rendered, no anomalies
+    1  one or more anomalies fired (CI/cron should treat this as a warning)
+    2  fatal error (bad --date, unreadable source, ...)
+
 Usage:
-    report digest [--date YYYY-MM-DD] [--json] [--no-write] [--out PATH]
-                  [--threshold N] [--top N] [--rolling N] [--quiet]
+    report digest [--date today|YYYY-MM-DD] [--json] [--no-write] [--out PATH]
+                  [--top N] [--rolling N] [--quiet] [--allow-anomalies]
 
 Data sources (all optional; missing sources degrade to zeroes):
     data/tasks.jsonl        one JSON object per task execution
-    data/kb.jsonl           one JSON object per KB entry (seen_count, first_seen, ...)
+    data/kb.jsonl           one JSON object per KB entry (seen_count, ...)
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import statistics
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -39,23 +45,11 @@ SCHEMA_VERSION = "1.0"
 DIGEST_DIR = Path("reports") / "digests"
 APPEND_MARKER = "<!-- report-digest:auto-append -->"
 
-DEFAULT_SEEN_THRESHOLD = 5
-DEFAULT_FRICTION_TOP_N = 3
+TASKS_PATH = Path("data") / "tasks.jsonl"
+KB_PATH = Path("data") / "kb.jsonl"
+
+DEFAULT_TOP_N = 5
 DEFAULT_ROLLING_DAYS = 7
 
-# ---------------------------------------------------------------------------
-# Data model
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class TaskRecord:
-    task_id: str
-    task_type: str
-    ts: datetime
-    # outcome verifier verdict: success | failure | unverified | unknown
-    verified_status: str = "unknown"
-    # confidence reported by the outcome verifier: high | medium | low | none
-    confidence: str = "none"
-    # what the agent/user reported at completion time
-    reported_status: str = "unknown"  # success | failure |
+# --- anomaly thresholds -----------------------------------------------------
+PERFECT_SUCCESS_MIN_TASK
