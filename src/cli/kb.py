@@ -1,93 +1,69 @@
 #!/usr/bin/env python3
 """kb -- knowledge-base CLI.
 
-A small, dependency-free knowledge base built on a JSONL store
-(`knowledge/entries.jsonl`) plus a derived search index
-(`knowledge/index.json`).
+A small, dependency-free knowledge base over a JSONL store (`base.jsonl`)
+that accumulates reusable know-how from finished tasks and makes it
+available to the planner before it runs.
 
 Command groups
 --------------
-kb init
-    Create the index if absent. Builds `knowledge/index.json` (vocabulary,
-    posting lists, and embedding vectors) from `knowledge/entries.jsonl`
-    and is idempotent: an existing index is left untouched unless
-    `--rebuild` is passed. Safe to call from startup hooks.
-
-    kb init
-    kb init --rebuild
-
-kb search <query> [--top-k 5] [--intent X] [--min-score 0.0] [--json]
-    Hybrid retrieval: lexical BM25 over the entry corpus blended with a
-    vector similarity score over the stored embeddings, so short queries
-    still match entries that phrase things differently. Returns the top-k
-    entries, each with
-
-      * `score`       -- the blended relevance score,
-      * `provenance`  -- the source task/trace IDs the entry was distilled
-                         from, plus the first-seen and last-seen timestamps,
-      * `seen_count`  -- how many times the entry has been retrieved,
-      * `intent`      -- the normalized task intent bucket.
-
-    `--intent` restricts retrieval to a single intent; `--min-score` drops
-    weak matches below the given threshold.
-
-    kb search "how do I retry a flaky deploy" --top-k 5
-    kb search "rotate credentials" --intent auth --top-k 3 --json
-
 kb stats [--json]
     Print a formatted summary of the store:
 
-      * total entries and entries added today / this week,
-      * growth rate over the last 7 and 30 days,
-      * the top intents by `seen_count` (the intents that dominate traffic),
-      * a staleness histogram bucketing entries by days since last
-        retrieval (0-7, 7-30, 30-90, 90+).
+      * total entry count,
+      * growth per day (entries added per day over the trailing window),
+      * the most frequent tags,
+      * stale entries -- those not retrieved for more than 30 days.
 
     kb stats
     kb stats --json
 
-kb promote <entry_id> --to playbook|prompt|rule [--json]
-    Convert a high-frequency episodic entry into a durable, human-editable
-    artifact. Promotion copies the entry's steps and observations into a
-    target file under `knowledge/artifacts/`:
+kb search "<query>" [--top-k 5] [--json]
+    Hybrid retrieval: lexical BM25 over `base.jsonl` blended with an
+    embedding similarity score over the stored vectors, so short queries
+    still match entries that phrase things differently. Returns the top-k
+    entries with their score, tags, and entry IDs.
 
-      --to playbook   append a step-by-step playbook section
-      --to prompt     append a reusable prompt fragment
-      --to rule       append an always-on rule / guardrail
+    kb search "how do I retry a flaky deploy" --top-k 5
+    kb search "rotate credentials" --top-k 3 --json
 
-    The promoted artifact is plain text and can be edited by hand; the
-    original entry is marked `promoted: true` with its new artifact path so
-    retrieval can prefer the durable form. Promotion refuses entries whose
-    `seen_count` is below `--min-seen` (default 5) unless `--force` is used.
+kb add --text "..." --tags a,b [--json]
+    Append a new entry to `base.jsonl` with the given text and tag list.
+    Tags are split on commas, lowercased, and de-duplicated; the entry is
+    indexed immediately so it is retrievable on the next search.
 
-    kb promote e_0182 --to playbook
-    kb promote e_0044 --to rule --min-seen 10 --json
+    kb add --text "always drain connections before a blue/green swap" \\
+           --tags deploy,runbook
+    kb add --text "retry with jitter, max 3 attempts" --tags retry --json
 
-kb dedupe [--threshold 0.92] [--dry-run] [--apply] [--json]
-    Merge near-duplicate entries whose vector similarity exceeds
-    `--threshold` (default 0.92). The surviving entry keeps the higher
-    `seen_count`, sums the usage counters, and unions the provenance of
-    both inputs. `--dry-run` prints the proposed merge pairs and the score
-    of each pair without touching the store; `--apply` commits them and
-    rewrites the index.
+kb promote --task-id <id> [--json]
+    Manually promote a completed task into a durable rule. The task's
+    steps and observations are distilled into a rule entry and appended to
+    the store, marked as promoted with the originating task ID recorded as
+    provenance.
 
-    kb dedupe --threshold 0.92 --dry-run
-    kb dedupe --threshold 0.92 --apply
+    kb promote --task-id t_0182
+    kb promote --task-id t_0044 --json
 
-kb export [--format jsonl] [--out PATH] [--intent X] [--json]
-    Serialize the store for backup or hand-off to other agents. The default
-    `--format jsonl` writes one entry object per line to
-    `knowledge/entries.jsonl`-compatible output (or to `--out` when given);
-    `--intent` narrows the export to a single intent bucket.
+kb export [--format md] [--out PATH] [--json]
+    Serialize the store for hand-off. The default `--format md` renders the
+    entries as a human-readable Markdown document, suitable for redirecting
+    into `KNOWLEDGE.md`; `--out` writes to a file instead of stdout.
 
-    kb export --format jsonl
-    kb export --format jsonl --out /tmp/kb-backup.jsonl --intent deploy
+    kb export --format md > KNOWLEDGE.md
+    kb export --format md --out KNOWLEDGE.md
+
+Planner integration
+-------------------
+`kb search` is wired into the task planner: before a task executes, the
+planner queries the knowledge base with the task statement and injects the
+top-3 matching entries into the system prompt under a `prior art` section.
+The entry IDs that were actually cited in the final response are recorded
+in the task's outcome record, so retrieval can be scored against real use.
 
 Registration
 ------------
 The `kb` group is registered in `src/cli/main.py` alongside the existing
-command groups, and `kb init` is invoked lazily by the search path so the
-first query against a fresh checkout builds the index instead of failing.
-Every subcommand accepts `--json` for scripting; the default output is
-human-readable.
+command groups. Every subcommand accepts `--json` for scripting; the
+default output is human-readable.
 """

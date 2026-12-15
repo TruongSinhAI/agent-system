@@ -12,9 +12,11 @@ No task may be reported as `success` on the basis of an intention, an emitted to
 
 **Rationale (negative-control gap):** A period in which 252/252 tasks reported `success` with 0 failures over 7 days is not evidence of health — it is evidence that the success detector has never been exercised. With zero negative examples, the detector's sensitivity is unknown. This specification therefore mandates (a) a machine-checkable completion assertion for every task type, (b) an honest `unverified` state when no assertion exists, (c) **seeded canary tasks** that are known to fail, so the detector is provably capable of reporting failure, and (d) a **scored** rather than binary verification signal (Section 2.2), so that a bare `true` carries a measurable weight instead of being taken at face value.
 
+**Rationale (self-reporting gap):** A task that grades its own output is not verified — it is merely self-certified. This specification therefore mandates (e) an **independent verification gate** in which success is established by a check the executing agent does not author or evaluate (Section 2.3), (f) a mandatory `acceptance_check` declared *before* execution, so the assertion cannot be reverse-fitted to whatever the run happened to produce, and (g) a headline metric of `verified_success_rate` reported alongside the legacy self-reported rate, so that the two can never be confused (Section 2.3.4).
+
 **Rationale (perfect-score gap):** A 100% success rate is a **warning signal, not a clean bill of health**. This specification treats a sustained zero-failure record as evidence about the *detector*, not about the *system*. Accordingly, every task must emit an explicit **expected-output assertion** before it may be marked `success` (Section 3.7), every task record must declare the depth at which it was verified (`verify_depth`, Section 5.1), any 7-day window with 0 failures at >50 tasks/day is flagged `unverified_success_suspected` and audited via a shadow run (Section 7), and every window must report `effective_success_rate` alongside the raw rate (Section 2.2.3).
 
-**Deprecated rule:** The implicit rule *"task completed without exception = success"* is **removed**. The absence of an exception is not evidence of completion; it is only evidence that nothing raised. Success is now defined exclusively by the tiered gates in Section 2.1 and the scored gate in Section 2.2.
+**Deprecated rule:** The implicit rule *"task completed without exception = success"* is **removed**. The absence of an exception is not evidence of completion; it is only evidence that nothing raised. Success is now defined exclusively by the tiered gates in Section 2.1, the scored gate in Section 2.2, and the independent gate in Section 2.3.
 
 ---
 
@@ -22,17 +24,32 @@ No task may be reported as `success` on the basis of an intention, an emitted to
 
 Execution order for every task:
 
-1. Execute the task.
-2. Select the task category (Section 3).
-3. Emit or confirm the **expected-output assertion** for that category (Section 3.7). A task with no declared assertion may not proceed to step 4 as `success`.
-4. Evaluate **all** criteria in `success_criteria` for that category.
-5. Evaluate each tier listed in `success_requires` (Section 2.1) in ascending order, stopping at the first tier that fails.
-6. Record `verify_depth` (Section 5.1) — the highest assertion tier actually evaluated.
-7. Emit the **`verification` object** (Section 2.2) recording `method`, `passed`, and `confidence`. A task record without this object is malformed and must be rejected by the log writer.
-8. Apply the confidence threshold: `passed: true` with `confidence < 0.7` is recorded as `unverified_success`; `passed: true` with `confidence >= 0.7` is recorded as `verified_success`.
-9. If the task is selected for the second-pass sample (Section 2.2.2), route it to the second-pass LLM judge and apply the reclassification rules.
+1. Declare the **`acceptance_check`** for the task (Section 2.3.1). A task with no declared check may not be dispatched; if one cannot be authored, the task is dispatched only in `unverified` mode (Section 2.3.2).
+2. Execute the task.
+3. Select the task category (Section 3).
+4. Emit or confirm the **expected-output assertion** for that category (Section 3.7). A task with no declared assertion may not proceed to step 5 as `success`.
+5. Evaluate **all** criteria in `success_criteria` for that category.
+6. Evaluate each tier listed in `success_requires` (Section 2.1) in ascending order, stopping at the first tier that fails.
+7. Record `verify_depth` (Section 5.1) — the highest assertion tier actually evaluated.
+8. Run the **independent verifier** (Section 2.3) against the declared `acceptance_check` and emit the **`verification` object** (Section 2.2) recording `method`, `passed`, and `confidence`. A task record without this object is malformed and must be rejected by the log writer.
+9. Apply the confidence threshold: `confidence < 0.8` is routed to a **secondary verifier pass** (Section 2.3.3); the reconciled confidence from that pass is the value used for the decisions below.
 10. Assign `status`:
-   - `verified_success` — every tier in `success_requires` was evaluated and passed, and `confidence >= 0.7`.
-   - `unverified_success` — every tier in `success_requires` passed but `confidence < 0.7`, or a second-pass judge scored the output below threshold. Counted separately from `verified_success`; never merged into it.
-   - `failed` — a required tier was evaluated and returned an explicit negative result (missing/invalid artifact, non-zero exit, judge score < 7).
-   - `unverified` — no required tier could be evaluated, the assertion was absent, or the verifier itself was unavailable or returned an unparseable result. Per `on_unverified: mark_as_unverified`, such tasks are recorded as `unverified` and are **never** silently counted
+   - `verified_success` — every tier in `success_requires` was evaluated and passed, the independent gate returned `passed: true`, and reconciled `confidence >= 0.7`.
+   - `unverified_success` — every tier in `success_requires` passed but `confidence < 0.7`, or a second-pass judge scored the output below threshold, or the two verifier passes disagreed and no reconciliation was reached. Counted separately from `verified_success`; never merged into it.
+   - `failed` — a required tier was evaluated and returned an explicit negative result (missing/invalid artifact, non-zero exit, judge score < 7), or the independent `acceptance_check` returned an explicit negative result.
+   - `unverified` — no required tier could be evaluated, the assertion or `acceptance_check` was absent, or the verifier itself was unavailable or returned an unparseable result. Per `on_unverified: mark_as_unverified`, such tasks are recorded as `unverified` and are **never** silently counted as `success`, and are **excluded from the numerator of every success-rate metric** (Section 2.3.4).
+
+---
+
+## 2.3 Independent verification gate
+
+The purpose of this gate is to remove self-certification from the success path. The agent that executed a task must not be the authority that declares it successful.
+
+### 2.3.1 Mandatory `acceptance_check`
+
+Every task must declare an `acceptance_check` **before execution begins**. The check must be executable without human interpretation and must be authored independently of the task's expected result — that is, it must be able to fail.
+
+Accepted check forms:
+
+| Form | Requirement | Example |
+|---|---|---|

@@ -19,6 +19,23 @@ They are exposed through:
 
 Alerts fire when p95 duration or cost per successful task rises more than 25%
 over the prior, equally sized window.
+
+The same signals back a leading-indicator dashboard widget
+(``metrics dashboard``) which tracks the things that degrade *before* failures
+do:
+
+* p50 / p95 task duration vs. a 7-day rolling baseline
+* retry rate per ``task_class``
+* tool-level error rate
+* token / cost per successful task
+* verification pass rate
+* knowledge-citation rate
+* a "near-miss" list of tasks that succeeded but exceeded 2x the median
+  duration for their class, or required >= 1 retry
+
+Snapshots are persisted to ``metrics/history.parquet`` (with a JSONL fallback
+when pandas/pyarrow are unavailable) and a daily digest is emitted listing the
+top 3 anomalies ranked by deviation from the rolling baseline.
 """
 
 from __future__ import annotations
@@ -47,23 +64,4 @@ __all__ = [
     "TaskTypeMetrics",
     "MetricsReport",
     "Alert",
-    "parse_window",
-    "percentile",
-    "build_report",
-    "dashboard_panels",
-    "render_dashboard",
-    "main",
-]
-
-DEFAULT_ALERT_THRESHOLD = 0.25
-DEFAULT_WINDOW = "7d"
-STATUS_SUCCEEDED = "succeeded"
-STATUS_FAILED = "failed"
-STATUS_PARTIAL = "partial"
-
-_WINDOW_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([mhdw])\s*$", re.IGNORECASE)
-_UNIT_SECONDS = {
-    "m": 60.0,
-    "h": 3600.0,
-    "d": 86400.0,
-    "w": 6
+   

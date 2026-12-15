@@ -2,40 +2,39 @@
 
 Append-only JSONL store of reusable task insights. One record per line.
 
-The store starts empty. The pipeline below is what populates it: a post-task
-hook that auto-extracts one record per completed task, plus a one-time backfill
-that seeds the first batch from existing traces.
+The store starts empty (0 entries). The pipeline below is what populates it: a post-task
+hook that runs a *lesson extractor* step after every successful task and writes one
+record per task, plus a one-time backfill that seeds the first batch from existing traces.
 
 - File: `kb/insights.jsonl`
 - Cap: 500 entries
-- Eviction: LRU-by-`hits * recency`
+- Eviction: LRU-by-`seen_count * recency`
 - Provenance: `auto` (post-task hook, backfill) | `human` (manual curation)
+- Throughput: ~429 tasks/day, deduped into a growing, queryable pattern library
+
+## Post-task extraction pipeline
+
+1. A task finishes with `outcome: success`.
+2. The completion hook invokes the **lesson extractor**, which reads the trace
+   (intent, tool calls, steps, touched files, timings) and emits one JSONL record.
+3. The record is written to `kb/insights.jsonl` with `ts` stamped at extraction time.
+4. A dedupe pass collapses repeated task shapes into a single entry (see Dedupe below).
+5. The extractor never blocks the task: on failure it logs and drops the record, so the
+   task result is unaffected.
 
 ## Record schema
 
 ```json
 {
-  "task_id": "trace-20250114-093207",
-  "task_type": "refactor",
-  "inputs_hash": "sha256:9f2c4d1e5b8a03c7",
-  "approach": "rewrote the retry loop as a bounded backoff wrapper",
-  "tools_used": ["read", "edit", "bash"],
+  "id": "trace-20250114-093207",
+  "ts": "2025-01-14T09:32:07Z",
+  "task_class": "refactor",
+  "intent_summary": "rewrote the retry loop as a bounded backoff wrapper",
+  "tools_used": ["bash", "edit", "read"],
+  "steps": ["read call site", "extract wrapper", "rewrite retry loop", "run tests"],
+  "artifacts": ["src/retry.py", "tests/test_retry.py"],
   "duration_ms": 48210,
+  "tokens": 18240,
+  "retries": 1,
   "outcome": "success",
-  "reusable_insight": "wrap the whole call site, not each retry branch"
-}
-```
-
-| Field | Type | Constraint |
-|---|---|---|
-| `task_id` | string | trace identifier; unique per task |
-| `task_type` | string | closed taxonomy (see Open questions); first half of the dedup key |
-| `inputs_hash` | string | `sha256:<hex>` over the normalized task inputs |
-| `approach` | string | free text, normalized before matching; second half of the dedup key |
-| `tools_used` | string[] | tool names, sorted, de-duplicated |
-| `duration_ms` | int | `> 0`; running mean weighted by `hits` on merge |
-| `outcome` | enum | `success` \| `partial` \| `failure` |
-| `reusable_insight` | string | free text; empty string when nothing reusable was found |
-
-The store adds bookkeeping fields alongside the payload: `ts` (ISO8601, UTC,
-second precision, earliest seen
+  "reusable_pattern": "wrap the whole call site, not each
