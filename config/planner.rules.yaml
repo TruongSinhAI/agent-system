@@ -1,0 +1,19 @@
+```yaml
+rules:
+  reuse_first:
+    stage: before_planning
+    lookup: input_signature
+    source: knowledge_base
+    condition: match.hit_count >= 3
+    action: execute_stored_plan_steps
+    skip: free_form_planning
+    log:
+      plan_source: kb
+
+  escalate_on_miss:
+    stage: before_planning
+    condition: no_match AND task_type.seen_count >= 5
+    action: emit_event
+    event: kb_gap
+    skip: silent_planning_from_scratch
+```
