@@ -25,6 +25,14 @@ failure_taxonomy:
     category_must_be_explicitly_assigned: true
     default_category_is_not_allowed: true
     unclassified_task_status: unclassified_and_excluded_from_success_rate
+  failure_log_scope:
+    same_log_used_for_failed_partial_and_unverified: true
+    logged_as_failures:
+      - failed
+      - partial
+      - unverified
+    partial_and_unverified_must_not_be_collapsed_into_success: true
+    see_also: verification.failure_log_routing
   telemetry:
     emit_daily_breakdown: true
     single_aggregate_percentage_is_not_allowed: true
@@ -32,6 +40,7 @@ failure_taxonomy:
       - failure_taxonomy_category
       - task_type
       - complexity
+      - verification_outcome
     reporting_cadence: daily
     reported_metrics:
       - hard_fail_count
@@ -39,7 +48,43 @@ failure_taxonomy:
       - user_corrected_count
       - escalated_count
       - abandoned_count
+      - partial_count
+      - unverified_count
     reported_alongside: success_rate
+
+verification:
+  required_checks:
+    - unit_tests
+    - lint
+    - build
+  outcome_taxonomy:
+    - success
+    - partial
+    - failed
+    - unverified
+  mark_partial_when:
+    - any_required_check_skipped
+    - tests_not_run
+    - completed_via_manual_workaround
+  report_partial_successes: true
+  success_label_gate:
+    success_requires_all_required_checks_to_pass: true
+    success_label_requires_automated_check_evidence: true
+    success_label_without_automated_check_is_not_allowed: true
+    unverified_outcome_is_not_success: true
+  failure_log_routing:
+    target_log: failure_taxonomy.task_record_logging_requirements
+    routed_outcomes:
+      - failed
+      - partial
+      - unverified
+    partial_and_unverified_are_logged_as_failures: true
+    partial_and_unverified_must_not_be_collapsed_into_success: true
+    required_fields:
+      - verification_outcome
+      - checks_run
+      - checks_skipped
+      - mark_partial_reason
 
 knowledge:
   enabled: true

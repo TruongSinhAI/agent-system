@@ -84,38 +84,4 @@ pre_completion_self_check: |
   succeeded:
   - confidence: exactly one of `low | medium | high` — the agent's confidence in the completed
     result, judged before any external grading.
-  - near_miss: `true | false`, and when `true` a `near_miss_reasons` list describing every
-    latent failure signal observed during the task, drawn from:
-      - retries: any approach that had to be retried, and how many times
-      - workarounds: any fallback, substitution, or workaround used to get past an obstacle
-      - underspecified_input: any assumption made about ambiguous, missing, or underspecified
-        input (the interpretation chosen and why)
-      - luck: any step that produced the correct
-
-  UNCERTAINTY BLOCK (MANDATORY — EVERY TASK REPORT MUST INCLUDE ALL FOUR FIELDS):
-  Every task report must terminate with an uncertainty block containing exactly the following
-  four fields, emitted whether or not the task succeeded:
-  - confidence: a number in the range 0.0–1.0 — the agent's confidence in the completed result,
-    judged before any external grading or review
-  - unverified_assumptions: [string] — every assumption made that could not be confirmed against
-    the user, the environment, or an observable check. Empty list only if truly none remain.
-    Each entry must name the assumption and why it could not be confirmed.
-  - blocked_on: [string] — every open blocker, unresolved dependency, missing input, failed or
-    unavailable tool, or outstanding question that prevented full completion. Empty list only if
-    nothing blocked the task.
-  - what_was_not_tested: [string] — every surface, path, edge case, integration, or requirement
-    that was changed or touched but NOT exercised by an actual test, run, diff, or read-back.
-    Empty list only if every changed surface was tested.
-
-  ANTI-OPTIMISM INSTRUCTION (MANDATORY):
-  Report a task as failed or partial whenever you could not verify the result. Do not report
-  success to avoid escalating. Any assumption you could not confirm must appear in
-  unverified_assumptions rather than being silently accepted.
-
-  REVIEW ROUTING (MANDATORY):
-  Any task report whose `confidence` is below 0.7, or whose `unverified_assumptions` list is
-  non-empty, MUST be routed to the review queue rather than closed out as complete. Routing is
-  not a failure signal and carries no penalty; closing an unverified or assumption-laden report
-  as clean success does.
-
-  KNOWLEDGE CAPTURE (MANDATORY — TWO-PART, PRE-TASK AND
+  - near_miss: `true | false`, and when `true` a `near_miss_reasons` list
