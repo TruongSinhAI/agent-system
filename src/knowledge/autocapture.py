@@ -1,4 +1,3 @@
-"""
 knowledge/hook.py — post-task knowledge capture hook.
 
 Appends a structured record to ``knowledge/base.jsonl`` for every completed
@@ -8,15 +7,30 @@ that repeated identical tasks collapse into a single entry whose
 
 Wired into the task lifecycle as a ``finally``-block, so the record is written
 even when the task raises.
+
+On top of that raw capture, this module runs an automatic **knowledge
+distillation** pass: after every ``N=25`` completed tasks (and once more on
+shutdown) the buffered successful trajectories are clustered by
+``(task_type, tool_sequence, args_signature)``, clusters with at least
+``min_occurrences`` members are condensed into a compact pattern entry, and
+that entry is appended to the same knowledge base. Pattern entries are keyed by
+a hash of the normalized tool sequence, so re-running distillation over
+overlapping windows converges on a stable set of patterns instead of
+bloating the file.
+
+Entry point: ``autocapture.run(limit=25, min_occurrences=2)``, called from the
+task-completion hook in ``src/core/executor.py``.
 """
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import hashlib
 import json
 import os
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field, asdict
@@ -31,6 +45,9 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 DEFAULT_KNOWLEDGE_PATH = Path(os.environ.get("KNOWLEDGE_BASE", "knowledge/base.jsonl"))
 SCHEMA_VERSION = 1
 
+DEFAULT_DISTILL_LIMIT = 25
+DEFAULT_MIN_OCCURRENCES = 2
+
 # Fields that always exist on a record, in canonical order.
 RECORD_FIELDS: tuple[str, ...] = (
     "task_id",
@@ -44,6 +61,19 @@ RECORD_FIELDS: tuple[str, ...] = (
     "retries",
     "verification_result",
     "occurrence_count",
+)
+
+# Fields of a distilled pattern entry, in canonical order.
+PATTERN_FIELDS: tuple[str, ...] = (
+    "id",
+    "pattern",
+    "task_type",
+    "winning_tool_sequence",
+    "avg_latency_ms",
+    "avg_tokens",
+    "success_count",
+    "last_seen",
+    "example_payload",
 )
 
 # --------------------------------------------------------------------------
@@ -80,6 +110,42 @@ def dedupe_key(prompt_hash_value: str, task_type: str) -> str:
     ).hexdigest()[:32]
 
 
+def normalize_tool_sequence(tools: Sequence[str]) -> tuple[str, ...]:
+    """Canonical form of a tool call sequence.
+
+    Strips, lowercases and drops empty entries so that ``["Shell", "shell "]``
+    and ``["Shell"]`` hash identically.
+    """
+    out: list[str] = []
+    for tool in tools or ():
+        name = str(tool or "").strip().lower()
+        if name:
+            out.append(name)
+    return tuple(out)
+
+
+def tool_sequence_hash(tools: Sequence[str]) -> str:
+    """Stable digest of a normalized tool sequence — the pattern identity."""
+    joined = "\x1f".join(normalize_tool_sequence(tools))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def args_signature(payload: Any) -> str:
+    """Order-insensitive digest of a call's argument payload."""
+    try:
+        canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        canonical = repr(payload)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+
+
+def pattern_key(task_type: str, tool_hash: str, args_hash: str) -> str:
+    """Clustering identity: (task_type, tool_sequence, args_signature)."""
+    return hashlib.sha256(
+        f"{task_type}\x1f{tool_hash}\x1f{args_hash}".encode("utf-8")
+    ).hexdigest()[:24]
+
+
 # --------------------------------------------------------------------------
 # Record
 # --------------------------------------------------------------------------
@@ -108,124 +174,3 @@ class TaskRecord:
     @classmethod
     def from_json(cls, line: str) -> "TaskRecord":
         data = json.loads(line)
-        known = {f: data.get(f) for f in RECORD_FIELDS}
-        return cls(
-            task_id=known["task_id"] or "",
-            timestamp=known["timestamp"] or "",
-            task_type=known["task_type"] or "",
-            normalized_intent=known["normalized_intent"] or "",
-            tools_invoked=list(known["tools_invoked"] or []),
-            prompt_hash=known["prompt_hash"] or "",
-            duration_ms=int(known["duration_ms"] or 0),
-            token_cost=int(known["token_cost"] or 0),
-            retries=int(known["retries"] or 0),
-            verification_result=known["verification_result"] or "",
-            occurrence_count=int(known["occurrence_count"] or 1),
-            _dedupe_key=data.get("_dedupe_key")
-            or dedupe_key(known["prompt_hash"] or "", known["task_type"] or ""),
-        )
-
-
-# --------------------------------------------------------------------------
-# Store
-# --------------------------------------------------------------------------
-
-
-class KnowledgeBase:
-    """Append-only JSONL store with in-memory dedupe index."""
-
-    def __init__(self, path: Path | str = DEFAULT_KNOWLEDGE_PATH) -> None:
-        self.path = Path(path)
-        self._index: dict[str, int] = {}  # dedupe_key -> line offset (1-based)
-        self._loaded = False
-
-    # -- loading -----------------------------------------------------------
-
-    def _load(self) -> None:
-        if self._loaded:
-            return
-        self._index.clear()
-        if not self.path.exists():
-            self._loaded = True
-            return
-        with self.path.open("r", encoding="utf-8") as fh:
-            for offset, line in enumerate(fh, start=1):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = TaskRecord.from_json(line)
-                except (json.JSONDecodeError, ValueError):
-                    continue
-                self._index[rec._dedupe_key] = offset
-
-        self._loaded = True
-
-    # -- writes -------------------------------------------------------------
-
-    def record(self, record: TaskRecord) -> TaskRecord:
-        """Insert or collapse ``record`` into the store.
-
-        Returns the record as persisted (occurrence_count updated in place).
-        """
-        self._load()
-        key = record._dedupe_key or dedupe_key(record.prompt_hash, record.task_type)
-        record._dedupe_key = key
-
-        if key in self._index:
-            offset = self._index[key]
-            existing = self._read_line(offset)
-            if existing is not None:
-                record.occurrence_count = existing.occurrence_count + 1
-                record.task_id = existing.task_id or record.task_id
-                record.timestamp = record.timestamp  # keep newest observation
-                self._rewrite_line(offset, record)
-                return record
-
-        record.occurrence_count = 1
-        self._append(record)
-        self._index[key] = self._line_count()
-        return record
-
-    def _append(self, record: TaskRecord) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(record.to_json() + "\n")
-
-    def _line_count(self) -> int:
-        if not self.path.exists():
-            return 0
-        with self.path.open("r", encoding="utf-8") as fh:
-            return sum(1 for _ in fh)
-
-    def _read_line(self, offset: int) -> TaskRecord | None:
-        if not self.path.exists():
-            return None
-        with self.path.open("r", encoding="utf-8") as fh:
-            for i, line in enumerate(fh, start=1):
-                if i == offset:
-                    line = line.strip()
-                    if not line:
-                        return None
-                    try:
-                        return TaskRecord.from_json(line)
-                    except (json.JSONDecodeError, ValueError):
-                        return None
-        return None
-
-    def _rewrite_line(self, offset: int, record: TaskRecord) -> None:
-        """Replace line ``offset`` in place (atomic temp-file rewrite)."""
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        with self.path.open("r", encoding="utf-8") as src, tmp.open(
-            "w", encoding="utf-8"
-        ) as dst:
-            for i, line in enumerate(src, start=1):
-                if i == offset:
-                    dst.write(record.to_json() + "\n")
-                else:
-                    dst.write(line)
-        os.replace(tmp, self.path)
-
-    # -- reads --------------------------------------------------------------
-
-    def entries(self) ->
