@@ -11,6 +11,8 @@ Usage:
     kb mine [--window 7d] [--min-frequency 5] [--min-score 0.8]
     kb stats
     kb-mine mine [--days 30] [--min-count 3] [--format json|md] [--write]
+    kb-mine --since 7d --min-count 3 --out knowledge/entries/
+             [--dry-run] [--promote]
 
 `agent kb mine` scans the task log, clusters successful traces by normalized
 task signature (Levenshtein similarity or token-set Jaccard > 0.8), prints a
@@ -38,6 +40,21 @@ reported but not written. `--window` bounds the scan to the trailing window
 the coverage percentage of *today's* traffic that matched an existing
 playbook.
 
+`kb-mine --since ... --min-count ... --out ...` is the entry-materialising
+command. It groups task logs by normalized signature -- the hash of the
+canonical prompt template combined with the deduplicated tool sequence --
+drops every signature seen fewer than `--min-count` times, and for each
+survivor emits one knowledge entry containing:
+
+  * the canonical prompt template (modal prompt for the signature)
+  * the successful tool sequence (order-preserving, deduplicated)
+  * median latency across the successful members
+  * a `confidence` score = success_count / total_count
+
+`--dry-run` prints the candidate entries without touching the filesystem;
+`--promote` writes them to `--out` (default `knowledge/entries/`), one JSON
+file per signature, keyed by signature hash so re-runs are idempotent.
+
 The legacy `kb-mine mine` entry point is preserved: it reports
 
   (a) top recurring task patterns  -- count, median/p95 latency, success mix
@@ -57,11 +74,16 @@ visible on every interactive session start.
 
 Every run appends a one-line summary to `logs/kb_mine_report.log` so the
 trend stays trackable; `--install-cron` wires the run into a nightly cron.
+The daily scheduler additionally runs the entry-materialising command at
+03:00 (`--install-daily-cron`), so the KB grows automatically instead of
+staying at 0.
+
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -100,4 +122,47 @@ CRON_TAG = "# kb-mine nightly"
 DEFAULT_SINCE = "7d"              # window for `agent kb mine`
 DEFAULT_MIN_SUPPORT = 3           # support floor for candidate patterns
 CLUSTER_THRESHOLD = 0.8           # Levenshtein *and* Jaccard must exceed
-DEFAULT
+
+# --- entry-materialising command defaults --------------------------------
+DEFAULT_OUT_DIR = "knowledge/entries"
+DEFAULT_ENTRY_MIN_COUNT = 3
+ENTRY_ID_PREFIX = "kb-entry"
+
+# --- daily scheduler (03:00) ---------------------------------------------
+DAILY_CRON_HOUR = 3
+DAILY_CRON_MINUTE = 0
+DAILY_CRON_TAG = "# kb-mine daily entries"
+DAILY_CRON_ARGS = "--promote"
+
+
+# --------------------------------------------------------------------------
+# signature normalisation
+# --------------------------------------------------------------------------
+
+_TEMPLATE_VAR_RE = re.compile(r"\{\{?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}?\}")
+_WS_RE = re.compile(r"\s+")
+
+
+def normalize_prompt(prompt: str) -> str:
+    """Collapse a prompt to a canonical template: variables -> $1..$n, ws -> ' '."""
+    if not prompt:
+        return ""
+    text = _WS_RE.sub(" ", prompt.strip())
+    return _TEMPLATE_VAR_RE.sub(lambda m: "$" + m.group(1), text)
+
+
+def normalize_tool_sequence(tools: Sequence[str]) -> Tuple[str, ...]:
+    """Deduplicate a tool trace while preserving first-seen order."""
+    seen: List[str] = []
+    index: Dict[str, int] = {}
+    for tool in tools:
+        name = str(tool).strip()
+        if not name:
+            continue
+        if name not in index:
+            index[name] = len(seen)
+            seen.append(name)
+    return tuple(seen)
+
+
+def signature_hash(prompt_template: str, tool_sequence: Sequence[str]) -> str:
