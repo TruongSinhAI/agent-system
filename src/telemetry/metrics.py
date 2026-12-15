@@ -79,70 +79,65 @@ Field notes:
 The collector is best-effort: a write failure is logged and never propagates
 into the task result, so telemetry can never fail a task.
 
-## Non-binary success telemetry
+## MetricsCollector
 
-``success`` is a rollup convenience, not the unit of measurement.  The
-telemetry path records the non-binary signal for every task so that
-"did it work" can be answered without collapsing the answer to a bit:
+``MetricsCollector`` is the collector proper: it records four dimensions per
+task, not just pass/fail, so that "did it work" and "what did it cost" can be
+answered from the same row.  The four dimensions are:
 
-* ``duration_ms`` — wall-clock duration, the value the latency percentiles
-  are computed over.
-* ``latency_p50_ms`` / ``latency_p95_ms`` — nearest-rank percentiles of
-  ``duration_ms`` over the requested window, reported per task type and
-  overall.
-* ``token_in`` / ``token_out`` and ``estimated_cost_usd`` — token spend and
-  its priced equivalent, summed per window and divided by task count to give
-  cost-per-task.
-* ``retry_count`` — retries beyond the first attempt; the window-level retry
-  rate is the share of tasks with ``retry_count > 0``, reported next to the
-  success rate rather than instead of it.
-* ``tool_calls`` — total invocations, so a task that "succeeded" with forty
-  tool calls is distinguishable from one that succeeded with four.
+* ``duration_ms`` — wall-clock duration of the task, copied from the
+  authoritative value already computed for ``logs/metrics.jsonl``.
+* ``token_cost`` — priced cost of the task in USD, derived from
+  ``tokens_in`` / ``tokens_out`` and the per-model price table; this is the
+  same quantity as ``estimated_cost_usd`` above, renamed for the narrow row.
+* ``tool_call_count`` — total tool invocations, including failed ones, so a
+  task that "succeeded" with forty calls is distinguishable from one that
+  succeeded with four.
+* ``retry_count`` — retries beyond the first attempt; ``0`` means the task
+  succeeded on its first attempt.
 
-``GET /metrics/summary?window=1d|7d|30d`` exposes the rollup over HTTP and
-returns throughput, latency percentiles, cost-per-task, and retry rate::
+Rows are persisted to a per-day file, ``metrics/daily/YYYY-MM-DD.jsonl``
+(override the directory with ``$TASK_METRICS_DAILY_DIR``), where the date is
+the UTC day of the task's ``finished_at``.  One file per day keeps the write
+path append-only and makes a window read a bounded set of file opens::
 
-    {
-      "window": "7d",
-      "since": "2024-05-11T00:00:00Z",
-      "task_count": 2914,
-      "throughput_per_hour": 17.4,
-      "latency_p50_ms": 961,
-      "latency_p95_ms": 6488,
-      "cost_per_task_usd": 0.0412,
-      "total_cost_usd": 120.1,
-      "retry_rate": 0.118,
-      "success_rate": 0.961
-    }
+    metrics/daily/2024-05-17.jsonl
 
-``window`` is one of ``1d``, ``7d``, or ``30d`` and defaults to ``7d``; an
-unrecognised value is a 400.  The response is computed from the persistent
-store, not from the live JSONL tail, so it is safe to call at any time.
+    {"ts":"2024-05-17T09:12:44.512310Z","task_id":"task-0187","task_type":"refactor","duration_ms":1284,"token_cost":0.0418,"tool_call_count":6,"retry_count":1,"success":true}
 
-## Persistent store
+The collector owns no scheduling and no buffering policy beyond the per-row
+flush; it is a pure append path over the four dimensions above.
 
-Rows are persisted to a rolling store so 7-day and 30-day trends survive
-restarts.  The store is Parquet by default at
-``data/telemetry/telemetry.parquet``, with SQLite at
-``data/telemetry/telemetry.sqlite`` when ``$TASK_TELEMETRY_BACKEND=sqlite``
-is set; both are fed by the same append path and either can be read by the
-rollup and the endpoint.
+### Wiring into the task executor
 
-* The store is partitioned by UTC day (``date=YYYY-MM-DD``) and compacted on
-  rollover, so a window read touches only the partitions it needs.
-* Retention is 30 days by default (``$TASK_TELEMETRY_RETENTION_DAYS``); older
-  partitions are dropped on compaction, which is what bounds the 30d window.
-* Writes are flushed per task and the store is recovered from the last
-  committed partition on startup, so a restart loses at most the in-flight
-  task, never a day of history.
-* The JSONL files remain the append-only source of truth; the store is a
-  derived index and can be rebuilt from them with
-  ``system telemetry rebuild --since <date>``.
+The collector is registered as a single post-task hook on the task executor,
+so no call site changes are needed.  Every completion path — success,
+degraded retry, failure, and cancellation — already funnels through the
+executor's post-task hook list, and the collector occupies exactly one slot
+in that list:
 
-## Daily rollup job
+    executor.register_post_task_hook(MetricsCollector())
 
-``src/telemetry/rollup.py`` reads ``logs/telemetry.jsonl`` for a given day
-(default: the current UTC day) and writes ``data/daily_summary.json``::
+Because the hook is invoked by the executor rather than by callers, adding or
+removing the collector touches one line and no task implementation.  The hook
+receives the finished task record and reads the four dimensions off it; it
+never recomputes them, so the narrow row cannot drift from
+``logs/metrics.jsonl``.  As with the telemetry collector, a write failure is
+logged and swallowed, so telemetry can never fail a task.
 
-    {
-      "date": "2024-05
+### stats CLI
+
+``stats`` prints a 7-day table over the daily files, one row per
+``task_type``, plus an ``ALL`` row::
+
+    $ stats --days 7
+
+    task_type   n     p50_ms   p95_ms   mean_cost_usd   mean_tool_calls   retry_rate
+    refactor    812   940      6210     0.0431          7.2               0.124
+    review      1104  410      1880     0.0118          2.1               0.041
+    scaffold    640   2310     11400    0.0902          14.6              0.203
+    ALL         2556  880      5980     0.0412          7.1               0.118
+
+Column notes:
+
+* ``p50_ms``
