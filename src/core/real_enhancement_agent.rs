@@ -94,16 +94,28 @@ RECENT FAILURES:
 KNOWLEDGE BASE:
 - Total entries: {}
 
-Based on this data, suggest 1-5 specific improvements. For each improvement:
-1. Type: "prompt_tweak", "rule_update", "knowledge_integration", or "code_fix"
-2. Target file: One of:
-   - "config/system_prompts.yaml" (agent behavior prompts)
-   - "config/coding_rules.yaml" (coding standards/rules)
-   - Any .rs file in src/ (e.g., "src/core/orchestrator.rs", "src/agents/coder.rs") for code fixes
-3. Specific change needed (be concrete - what to add/modify/remove)
-4. Reasoning
+Based on this data, suggest 1-5 specific improvements OR new features. For each improvement/feature:
+1. Type: One of:
+   - "prompt_tweak": Modify agent behavior prompts
+   - "rule_update": Update coding standards/rules  
+   - "knowledge_integration": Improve knowledge capture/retrieval
+   - "code_fix": Fix bugs, error handling, performance issues in existing code
+   - "new_feature": Propose and implement a NEW capability (e.g., add CLI command, new agent type, dashboard widget, API endpoint)
+2. Target file(s): 
+   - Config: "config/system_prompts.yaml", "config/coding_rules.yaml"
+   - Code: Any .rs file in src/ (existing files for fixes, NEW files for features like "src/cli/new_command.rs")
+3. Specific change needed (be concrete - what to add/modify/create)
+4. Reasoning: Why this improvement/feature is valuable
 
-IMPORTANT: You may now suggest code fixes (.rs files) if the analysis reveals bugs, missing error handling, performance issues, or architectural improvements. Be specific about which file and what change.
+IMPORTANT GUIDELINES:
+- For CODE FIXES: Be specific about which file and what exact change (bug fix, refactor, optimization)
+- For NEW FEATURES: Propose complete implementations with clear purpose. Examples:
+  * Add a new CLI command (e.g., "agent_system analyze-logs", "agent_system export-knowledge")
+  * Create a new agent type (e.g., "test_writer_agent" that generates tests for existing code)
+  * Add dashboard features (e.g., task timeline visualization, knowledge graph view)
+  * Implement new capabilities (e.g., auto-generate documentation from code comments)
+- Prioritize changes that compound over time: better memory → smarter decisions → fewer failures → less manual intervention
+- If the system has no obvious bugs but lacks useful capabilities, suggest NEW FEATURES instead of forcing fixes.
 
 Respond in JSON format:
 {{"improvements": [{{"type": "...", "target_file": "...", "change": "...", "reason": "..."}}]}}"#,
