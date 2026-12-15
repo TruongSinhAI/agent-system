@@ -1,0 +1,51 @@
+silent_failure_detection:
+  description: >
+    Prevent tasks from being marked successful without observable evidence,
+    and flag suspiciously successful completions for review.
+
+  artifact_requirement:
+    enabled: true
+    rule: >
+      Every task MUST emit at least one verifiable artifact or assertion before
+      it may be marked success.
+    accepted_evidence:
+      - file_written            # file created/updated on disk, path recorded
+      - http_2xx                # response status in the 2xx range recorded
+      - non_empty_parse         # parsed result is non-empty (rows, records, nodes)
+      - db_row_affected         # affected_rows > 0
+      - explicit_assertion      # task-level assertion evaluated true
+    on_missing_evidence:
+      status: failure
+      reason: no_verifiable_artifact
+      retry: true
+
+  duration_anomaly:
+    rule: if task.duration_ms > p95(task_type, 30d) * 3 then log status='success_degraded'
+    parameters:
+      percentile: p95
+      window: 30d
+      multiplier: 3
+    emits:
+      status: success_degraded
+      fields: [task_type, duration_ms, p95_30d, threshold_ms]
+
+  retry_anomaly:
+    rule: if task.retries_within_task > 0 then status='success_with_retry'
+    emits:
+      status: success_with_retry
+      fields: [task_type, retries_within_task, retry_delays_ms]
+
+  status_precedence:
+    - failure
+    - success_degraded
+    - success_with_retry
+    - success
+
+  system_health_warnings:
+    - name: empty_knowledge_base
+      rule: knowledge_base.size == 0 after 24h with >100 tasks
+      severity: warning
+      message: >
+        Knowledge base is empty after 24h despite more than 100 completed tasks;
+        artifacts are not being persisted or indexed.
+      fields: [knowledge_base.size, tasks_last_24h, last_write_ts]
