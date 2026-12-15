@@ -1,0 +1,196 @@
+```yaml
+# agent-routing.yaml
+# Difficulty-tiered routing policy.
+#
+# Every incoming task is scored by a lightweight classifier BEFORE any model
+# is invoked. The classifier looks at three cheap signals only (no LLM call):
+#   1. task length            (normalized token count of the task description)
+#   2. estimated tool calls   (derived from the description's verb/step markers)
+#   3. domain keywords        (matched against curated keyword sets)
+#
+# The resulting tier selects a routing profile:
+#   trivial  -> fast, low-cost model, minimal prompt
+#   standard -> default configuration (unchanged baseline behaviour)
+#   complex  -> highest-capability model, extended reasoning budget,
+#               mandatory self-verification
+#
+# The task record carries `expected_complexity` (the tier assigned at intake).
+# Post-hoc `actual_complexity` is recorded when the run finishes; mismatches
+# are logged so the thresholds below can be re-tuned.
+
+version: 2
+
+classifier:
+  enabled: true
+  type: heuristic            # lightweight, deterministic, no model call
+  fail_open: standard        # if scoring fails, fall back to this tier
+  signals:
+    task_length:
+      source: task.description
+      unit: tokens
+      normalize: log10
+      # observed p50 / p90 in the current workload
+      reference_tokens: { p50: 180, p90: 1400 }
+    estimated_tool_calls:
+      source: task.description
+      method: marker_count
+      # explicit step markers ("then", "after that", numbered lists), imperative
+      # verbs, and conjunctions are counted and mapped to an expected call count
+      markers:
+        numbered_list: '\\b(\\d[.)])\\s'
+        sequence_conjunctions: \\b(then|after that|next|finally|and also)\\b
+        imperative_verbs: \\b(search|read|fetch|open|edit|run|test|compare|verify|install|deploy)\\b
+      verbs_per_call_estimate: 1.4
+      cap: 25
+    domain_keywords:
+      case_sensitive: false
+      sets:
+        low_risk: [rename, typo, format, lint, summarize, translate, changelog, readme]
+        routine: [refactor, unit-test, fix-issue, update-deps, code-review, write-docs]
+        high_risk: [concurrency, deadlock, race-condition, migration, security, cve,
+                    auth, encryption, distributed, consensus, performance-regression,
+                    deadlock, schema-change, rollback, prod-incident, root-cause]
+      weights: { low_risk: -1, routine: 0, high_risk: 3 }
+
+  # Composite score -> tier. Score is evaluated top-down; first match wins.
+  scoring:
+    formula: |
+      score = 2.0 * log10(1 + tokens / 200)
+            + 1.5 * log10(1 + estimated_tool_calls)
+            + max(domain_keyword_weights)
+    thresholds:
+      trivial:  { max_score: 2.0,  max_estimated_tool_calls: 1, max_tokens: 250 }
+      standard: { max_score: 5.5,  max_estimated_tool_calls: 6, max_tokens: 1200 }
+      complex:  { min_score: 5.5,  min_estimated_tool_calls: 7, min_tokens: 1200 }
+    # Any high_risk keyword hit forces at least `standard`; two or more force `complex`.
+    overrides:
+      high_risk_keyword_hits:
+        1: standard
+        2: complex
+
+tiers:
+  trivial:
+    description: single-step, low-ambiguity, cheap-to-verify tasks
+    routing:
+      model: fast-low-cost            # see models[]
+      prompt_profile: minimal         # strips examples, style guide, long system preamble
+      max_tokens_out: 800
+      temperature: 0.2
+      reasoning_budget: none
+      self_verification: disabled
+      max_tool_calls: 2
+      retry_budget: 1
+    escalation:
+      on_tool_call_overflow: standard
+      on_low_confidence: standard
+      confidence_threshold: 0.55
+
+  standard:
+    description: default / baseline workload (behaviour unchanged from v1 config)
+    routing:
+      model: default
+      prompt_profile: default
+      max_tokens_out: 4000
+      temperature: 0.1
+      reasoning_budget: normal
+      self_verification: opportunistic   # verifier runs only if budget remains
+      max_tool_calls: 6
+      retry_budget: 2
+    escalation:
+      on_tool_call_overflow: complex
+      on_low_confidence: complex
+      confidence_threshold: 0.45
+
+  complex:
+    description: multi-step, high-stakes, or high-ambiguity tasks
+    routing:
+      model: highest-capability
+      prompt_profile: extended          # adds planning scaffold + verification checklist
+      max_tokens_out: 16000
+      temperature: 0.0
+      reasoning_budget: extended        # >= 4x standard thinking tokens
+      reasoning_budget_multiplier: 4.0
+      self_verification: mandatory      # hard gate: task cannot close without it
+      verification:
+        required: true
+        min_checks: 2
+        checks: [reproduce, assert_expected_output, re-read_modified_files, run_test_suite]
+        on_failure: repair_and_reverify
+        max_repair_cycles: 2
+        escalate_to_human_after: 2
+      max_tool_calls: 25
+      retry_budget: 3
+    escalation:
+      on_tool_call_overflow: human      # no further automatic escalation
+
+models:
+  fast-low-cost:
+    id: ${MODEL_FAST_ID}
+    max_context: 32000
+    cost_index: 1.0        # relative to default
+  default:
+    id: ${MODEL_DEFAULT_ID}
+    max_context: 128000
+    cost_index: 3.0
+  highest-capability:
+    id: ${MODEL_MAX_ID}
+    max_context: 200000
+    cost_index: 9.0
+
+prompt_profiles:
+  minimal:
+    system: prompts/minimal.system.md      # ~150 tokens, no few-shot examples
+    include_tools_summary: false
+    include_style_guide: false
+  default:
+    system: prompts/default.system.md
+    include_tools_summary: true
+    include_style_guide: true
+  extended:
+    system: prompts/extended.system.md
+    include_tools_summary: true
+    include_style_guide: true
+    append: prompts/verification-checklist.md
+
+# ---------------------------------------------------------------------------
+# Task record: `expected_complexity` is written at intake by the classifier.
+# ---------------------------------------------------------------------------
+task_record:
+  fields:
+    - id
+    - created_at
+    - description
+    - expected_complexity        # tier assigned at intake (trivial|standard|complex)
+    - classifier_score
+    - classifier_signals         # { tokens, estimated_tool_calls, keyword_hits[] }
+    - routed_model
+    - prompt_profile
+    - actual_complexity          # inferred after completion (see retuning)
+    - actual_tool_calls
+    - actual_cost_index
+    - verification_passed
+    - tier_mismatch              # bool, set by the mismatch logger
+  actual_complexity_inference:
+    # A task is retro-classified as "effectively" a different tier when the
+    # realised run looks like another tier. Used only for logging/re-tuning.
+    rules:
+      - if: actual_tool_calls > tier.max_tool_calls * 1.5
+        then: upgrade
+      - if: actual_tool_calls <= 1 and expected_complexity != trivial
+        then: downgrade
+      - if: verification_failed and repair_cycles > 0
+        then: upgrade
+
+mismatch_logging:
+  enabled: true
+  sink: logs/tier-mismatches.jsonl
+  emit_on: task_completed
+  record:
+    - task_id
+    - expected_complexity
+    - actual_complexity
+    - direction                  # under_routed | over_routed
+    - classifier_score
+    - classifier_signals
+    - routed_model
+    - actual_tool_calls
