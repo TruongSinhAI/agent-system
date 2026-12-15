@@ -8,16 +8,18 @@ Retrieval runs *before* the system prompt is rendered:
      against that embedding,
   3. keep the top-3 entries whose similarity clears the confidence floor
      (default 0.75),
-  4. inject the survivors under a delimited `RELEVANT PRIOR KNOWLEDGE` block,
+  4. inject the survivors under a delimited `## Prior Learnings` block,
      one entry per line, rendered as
-     `RELEVANT PRIOR KNOWLEDGE: <signature> :: <payload>`,
+     `<id> | <signature> :: <payload>`,
   5. cap the whole injected block at a token budget (default 400),
   6. skip injection entirely when the store is empty (the current state) so a
      cold start adds no prompt bloat, and log a `kb_miss` counter whenever the
      query returns no entry above the similarity floor, so retrieval gaps are
      measurable,
   7. log the injected entry ids onto the task trace as `kb_hits_used` so
-     retrieval quality can be measured downstream.
+     retrieval quality can be measured downstream; the same ids are stored on
+     the task record so the post-task hook can increment `injected_count` and
+     (when the reflection step marks an entry helpful) `helpful_count`.
 
 Retrieval happens *before planning*: the caller embeds the task statement,
 scores the entry corpus, and the resulting block is appended to the system
@@ -68,6 +70,7 @@ KB_SIMILARITY_FLOOR = 0.75
 KB_ELIGIBLE_KINDS = frozenset({"rule", "run_pattern"})
 
 RELEVANT_HEADING = "RELEVANT PRIOR KNOWLEDGE"
+PRIOR_LEARNINGS_HEADING = "## Prior Learnings"
 PRECEDENT_HEADING = "## Precedent"
 NO_PLAYBOOK_HEADING = (
     "## No prior playbook — this is a novel task; record the winning sequence "
@@ -86,6 +89,9 @@ PRECEDENT_DEVIATION_INSTRUCTION = (
 KB_MISS_COUNTER = "kb_miss"
 KB_HITS_FIELD = "kb_hits_used"
 KB_TRACE_FIELD = "kb_trace"
+KB_INJECTED_IDS_FIELD = "kb_injected_ids"
+KB_INJECTED_COUNT_FIELD = "injected_count"
+KB_HELPFUL_COUNT_FIELD = "helpful_count"
 
 # --------------------------------------------------------------------------- #
 # Token budgeting
@@ -151,3 +157,9 @@ def _embed(text: str, kb: Optional[Any] = None) -> List[float]:
                 return [float(x) for x in vector]
         except Exception:  # pragma: no cover - defensive
             logger.debug("kb.embed failed; falling back to hashing embedder", exc_info=True)
+
+    dims = 256
+    vector = [0.0] * dims
+    for token in text.lower().split():
+        digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+        index = int.from_bytes(d

@@ -157,3 +157,15 @@ Nine responsibilities live in this module:
         {
           task_type, normalized_input_signature, tool_call_sequence,
           final
+
+11. **Automatic post-task reflection hook** -- ``reflect(task_record)`` is
+    registered in the task executor's ``finally`` block and therefore fires on
+    **every** completed task, on success as well as on failure.  It writes one
+    structured KB entry::
+
+        {
+          task_signature, approach_taken, steps, duration_ms, tokens_used,
+          tools_invoked, outcome, reusable_pattern, tags[]
+        }
+
+    ``task_signature`` is a normalized

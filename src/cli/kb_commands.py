@@ -145,4 +145,18 @@ seen), or ``confidence``, and ``--limit`` caps the rows (default 20).
 piped straight into ``jq`` from cron::
 
     $ kb list --min-confidence 0.7 --sort frequency --limit 4
-    id        conf  
+    id        conf
+    kb_0182   0.94
+    kb_0077   0.91
+    kb_0410   0.88
+    kb_0233   0.83
+
+Command group
+-------------
+The ``kb`` group is the single entry point for the knowledge base and ships
+six subcommands::
+
+    kb search <query> [--tags a,b] [--limit N]
+    kb add --title <title> --body <body> [--tags a,b]
+    kb promote <id> [--to-tier core|reference]
+    kb prune --stale-days

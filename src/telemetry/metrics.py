@@ -50,7 +50,9 @@ also appended to ``metrics/near_misses.jsonl`` (override with
       "tool_calls_count": 6,
       "cache_hit": false,
       "degraded": false,
+      "degraded_success": true,
       "quality_score": 0.61,
+      "output_validation_score": 0.87,
       "near_miss": true,
       "silent_failure": false,
       "silent_failure_reason": null,
@@ -97,3 +99,22 @@ point as ``outcome_detail``.
 ``fallback_used`` is the narrow, non-graded half of that: true only when a
 designated fallback path actually ran (cached answer, reduced model, stubbed
 tool, hand-written default), and it is set before the task returns so that the
+
+``output_validation_score`` is the 0-1 grade produced by the existing output
+validator (or the schema check, when no validator is registered for the task
+type); it aliases ``verification_score`` when both come from the same check and
+is written on every row, including failures, where it is ``0.0`` rather than
+``null`` so that mean-score aggregations stay well defined.  ``degraded_success``
+is the composite flag that pairs the old boolean with the new effort telemetry:
+it is true exactly when ``success`` is true and either ``retry_count`` > 0 or
+``output_validation_score`` < 0.8, and it is computed at write time from those
+same fields, never back-filled.  It is the field the trend store is indexed on,
+because it is the only one that separates "worked first time" from "worked, but
+we paid for it".
+
+All of these fields land in ``metrics/history.db`` alongside the existing
+columns, so a window can be queried without touching the JSONL shards.  They
+are surfaced by ``src/cli/report_commands.py: quality_report --window 7d``,
+which prints p50 and p95 latency, mean ``retry_count``, mean
+``output_validation_score`` and the top-5 slowest ``task_signature`` values over
+the requested window.
