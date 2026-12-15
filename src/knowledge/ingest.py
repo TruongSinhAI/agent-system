@@ -157,3 +157,16 @@ Nine responsibilities live in this module:
         {
           task_type, normalized_input_signature, tool_call_sequence,
           final
+
+11. **Automatic post-task ingestion hook (``after_task`` callback)** --
+    ``record_task_outcome(task_record)`` writes exactly one structured record
+    per completed task to the knowledge base::
+
+        {
+          task_id, timestamp, task_type, input_signature, tool_calls[],
+          duration_ms, tokens_used, output_summary, success, retry_count
+        }
+
+    ``input_signature`` is the normalized, hash-stable form of the task's
+    input; ``output_summary`` is a truncated (<= 280 char) restatement of the
+    task's final output; ``retry_count`` is the number of tool

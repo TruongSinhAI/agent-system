@@ -193,22 +193,4 @@ Notes:
 
 ### (4) Rubric scoring — `self_eval`
 
-Every completed task is scored on a **1-5 rubric** by a cheap judge model. The
-judge is given the task instruction, the final output, and a compact trace
-(tool calls, retry count, duration), and returns one integer score per
-dimension plus a one-line justification per dimension.
-
-Dimensions:
-
-| Dimension | Field | 5 means | 1 means |
-| --- | --- | --- | --- |
-| Completeness | `completeness` | every requested artifact present and usable | most of the request unaddressed |
-| Instruction fidelity | `instruction_fidelity` | constraints, format, and scope respected | constraints ignored or scope drifted |
-| Tool efficiency | `tool_efficiency` | minimal calls, no redundant re-work | thrashing, repeated or wasted calls |
-
-```yaml
-self_eval:
-  judge_model: cheap-judge          # small/cheap model, not the task model
-  rubric: [completeness, instruction_fidelity, tool_efficiency]
-  scale: 1..5
- 
+Every completed task is scored on a

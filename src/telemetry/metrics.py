@@ -17,7 +17,7 @@ also appended to ``metrics/near_misses.jsonl`` (override with
 ``$TASK_METRICS_NEAR_MISS_PATH``)::
 
     {
-      "schema_version": 7,
+      "schema_version": 8,
       "task_id": "task-0187",
       "task_type": "refactor",
       "started_at": "2024-05-17T09:12:43.228090Z",
@@ -52,6 +52,8 @@ also appended to ``metrics/near_misses.jsonl`` (override with
       "degraded": false,
       "quality_score": 0.61,
       "near_miss": true,
+      "silent_failure": false,
+      "silent_failure_reason": null,
       "task_signature": "9f2c1a7b4e",
       "verification_method": "schema_check",
       "verification_signal": {
@@ -95,8 +97,3 @@ point as ``outcome_detail``.
 ``fallback_used`` is the narrow, non-graded half of that: true only when a
 designated fallback path actually ran (cached answer, reduced model, stubbed
 tool, hand-written default), and it is set before the task returns so that the
-fallback rate can be computed without re-reading ``outcome_detail``.
-``output_bytes`` is the size of the artifact the task produced, measured after
-normalization and before any diffing step, and is zero for tasks that produce no
-artifact.
-``self_consistency_score`` is a 0–1 agreement score between the task
