@@ -65,6 +65,7 @@ verification:
   success_criteria_version: 2
   replaces_implicit_model_self_report_criterion: true
   required_for_completed_tasks: true
+  required_before_success: true
   record_fields:
     - verification_method
     - verification_result
@@ -72,6 +73,45 @@ verification:
     - verification_method
     - verification_evidence
     - confidence
+    - retry_count
+  task_record_required_fields:
+    - retry_count
+    - verification_method
+  retry_count_required: true
+  retry_count_field: retry_count
+  retry_count_type: non_negative_integer
+  retry_count_missing_outcome: unverified
+  verification_method_required: true
+  verification_method_missing_outcome: unverified
+  verification_skipped_outcome: unverified
+  verification_skipped_is_not_success: true
+  never_reclassify_skipped_verification_as_success: true
+  checkable_success_criterion_per_task_type: true
+  minimum_checkable_criteria_per_task_type: 1
+  task_type_without_criterion_outcome: unverified
+  success_criteria_by_task_type:
+    code_change:
+      required_checks:
+        - unit_test
+        - integration_test
+      pass_condition: exit_code_zero
+      evidence: captured_test_output
+    lint_or_typecheck_edit:
+      required_checks:
+        - lint
+        - typecheck
+      pass_condition: clean_exit_code_zero
+      evidence: captured_lint_and_typecheck_output
+    structured_output:
+      required_checks:
+        - schema_validation
+      pass_condition: schema_valid
+      evidence: captured_schema_validation_output
+    file_modification:
+      required_checks:
+        - diff_against_expected_output
+      pass_condition: diff_matches_assertion
+      evidence: captured_diff
   verification_method_allowed_values:
     - test
     - lint

@@ -119,3 +119,7 @@ pre_completion_self_check: |
   rate and counted as near misses.
   Tasks with `self_verification.confidence` < 0.8 are recorded as `uncertain` and must carry an
   explicit `Uncertain about: X`
+
+  STRUCTURED TELEMETRY FOOTER (MANDATORY, LAST BLOCK OF EVERY TASK-COMPLETION RECORD):
+  Every task-completion record MUST end with a machine-readable telemetry footer containing all
+  six fields below. The footer may not
