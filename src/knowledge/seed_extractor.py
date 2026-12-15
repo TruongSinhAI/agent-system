@@ -31,6 +31,30 @@ Entry schema (exactly):
 The pipeline can also *backfill* from an existing run log so that the KB
 starts non-empty instead of at zero entries.
 
+Success Distillation
+--------------------
+A nightly pass over completed task traces. For every trace it extracts:
+
+    (task_signature, tool_sequence, args_hash, latency, token_cost, outcome)
+
+Recurring patterns are promoted into KB entries with the distillation schema:
+
+    {
+      "id":                str,
+      "pattern_signature": str,
+      "winning_strategy":  list[str],
+      "avg_latency_ms":    float,
+      "avg_tokens":        float,
+      "sample_task_ids":   list[str],
+      "confidence":        float,
+      "created_from":      str
+    }
+
+The knowledge base currently starts empty, so it is seeded by backfilling the
+last 7 days of the 657 successful tasks. Traces are clustered by normalized
+task signature (lowercased, digits and UUIDs stripped) and an entry is emitted
+for every signature seen at least MIN_CLUSTER_SIZE (3) times.
+
 Usage
 -----
     # normal end-of-batch hook (reads the batch file produced by the runner)
@@ -41,6 +65,12 @@ Usage
 
     # backfill + report
     python knowledge_seed.py backfill --log runs/2025-06-11.jsonl --report
+
+    # nightly Success Distillation over the last 7 days of traces
+    python knowledge_seed.py distill --log runs/traces.jsonl --days 7
+
+    # distill + report
+    python knowledge_seed.py distill --log runs/traces.jsonl --days 7 --report
 
 Exit codes: 0 on success, 1 on fatal error, 2 on partial failure (some tasks
 skipped). Partial failures never abort the batch hook.
@@ -57,7 +87,7 @@ import sys
 import time
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
@@ -86,6 +116,23 @@ LATENCY_BUDGET_MS = 600_000  # >= this many ms scores 0 efficiency
 
 RETRY_PENALTY_PER_STEP = 0.15
 RETRY_PENALTY_CAP = 0.75
+
+# --- Success Distillation tuning knobs ------------------------------------- #
+
+#: A signature must be seen at least this many times to be promoted.
+MIN_CLUSTER_SIZE = 3
+
+#: Nightly backfill window for the initial seed of the empty KB.
+DISTILL_WINDOW_DAYS = 7
+
+#: Expected number of successful tasks in that window (sanity check only).
+DISTILL_EXPECTED_TASKS = 657
+
+#: Upper bound on task ids retained per promoted pattern.
+MAX_SAMPLE_TASK_IDS = 25
+
+#: Confidence floor: a pattern must succeed at least this often to be kept.
+MIN_CONFIDENCE = 0.60
 
 
 # --------------------------------------------------------------------------- #
@@ -122,51 +169,3 @@ _MASK_RULES: List[Tuple[re.Pattern, str]] = [
     # standalone numbers (ints / floats), longest first so 1.2.3 -> <NUM>.<NUM>.<NUM>
     (re.compile(r"\b\d+\.\d+\b"), "<NUM>"),
     (re.compile(r"\b\d+\b"), "<NUM>"),
-]
-
-_WS_RE = re.compile(r"\s+")
-_NON_WORD_RE = re.compile(r"[^\w\s=<>/.\-]")
-
-
-def normalize_text(text: str) -> str:
-    """Collapse whitespace and mask variable slots in *text*."""
-    if not text:
-        return ""
-    text = unicodedata.normalize("NFKC", str(text))
-    text = _NON_WORD_RE.sub(" ", text)
-    text = _WS_RE.sub(" ", text).strip()
-    for pattern, repl in _MASK_RULES:
-        text = pattern.sub(repl, text)
-    return text
-
-
-def mask_slots(text: str) -> str:
-    """Alias kept for readability at call sites."""
-    return normalize_text(text)
-
-
-def build_signature(task: Dict[str, Any]) -> str:
-    """
-    Normalized task template: goal + tool hints, with variable slots masked.
-
-    Falls back across several fields so that tasks recorded by different
-    runner versions still produce a stable signature.
-    """
-    candidates = (
-        task.get("goal"),
-        task.get("instruction"),
-        task.get("prompt"),
-        task.get("query"),
-        task.get("title"),
-    )
-    raw = next((c for c in candidates if isinstance(c, str) and c.strip()), "")
-    if not raw:
-        raw = task.get("task_id") or task.get("id") or "unknown-task"
-
-    parts = [normalize_text(raw)]
-
-    tools = task.get("tools") or task.get("available_tools") or []
-    if isinstance(tools, Sequence) and not isinstance(tools, str):
-        norm_tools = sorted({normalize_text(str(t)) for t in tools if t})
-        if norm_tools:
-            parts
