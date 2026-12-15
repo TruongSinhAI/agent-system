@@ -22,10 +22,32 @@ that pay off later are the ones describing how a task that worked was actually a
 the hook sits on the shared finish path, it fires for every one of the ~578 tasks the runner completes
 per day, regardless of which executor produced them.
 
-The call is placed after the result is computed and before it is returned, and it is wrapped so that
-nothing it raises can alter the task's own outcome. A capture that fails is logged at warning level with
-the task id and the stage reached; the completion path proceeds untouched and still returns the original
-result.
+Concretely, the hook runs only when ``status == "success"``; a task that finishes with any other status
+returns without touching the store. The call is placed after the result is computed and before it is
+returned, and it is wrapped so that nothing it raises can alter the task's own outcome. A capture that
+fails is logged at warning level with the task id and the stage reached; the completion path proceeds
+untouched and still returns the original result.
+
+Success-path capture hook
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+On every completion with ``status=success``, the hook serializes the run's observable facts into the
+knowledge base as a ``pattern`` entry of ``type=success_pattern``, with an embedding computed over the
+task signature so that later tasks can be matched to it by similarity rather than by exact string:
+
+* ``task_signature`` -- the normalized description of what was done.
+* ``prompt_hash`` -- the hash of the originating prompt, used to group repeats of the same request.
+* ``tool_calls`` -- the ordered list of tools invoked, with their parameters.
+* ``durations_ms`` -- per-stage and total wall-clock cost of the run.
+* ``token_count`` -- prompt plus completion tokens consumed.
+* ``output_schema`` -- the shape of the artifact the task produced.
+* ``retry_count`` -- how many times the run had to be re-attempted before it succeeded.
+
+Only non-trivial tasks are stored. Two config flags gate the write: ``KB_CAPTURE_SUCCESSES=true``
+enables the success-path hook at all, and ``KB_CAPTURE_MIN_DURATION_MS=2000`` discards any run whose
+total ``durations_ms`` falls below the threshold, since sub-two-second tasks carry no discovery cost
+worth recording. With both flags at their defaults, a fast task that completes in under two seconds is
+silently skipped and never reaches the store.
 
 Record schema
 ^^^^^^^^^^^^^
@@ -34,6 +56,13 @@ Every completed task produces exactly one record, whether or not it produced a u
 
     {
       "id":                  "ke_01JQZ...",
+      "type":                "success_pattern",
       "task_signature":      "file-edit: apply a scoped edit to a Python module and run its tests",
       "intent_keywords":     ["file-edit", "python", "tests"],
+      "prompt_hash":         "sha256:9f2c...",
+      "tool_calls":          [{"tool": "edit", "params": {"scope": "symbol"}}],
+      "durations_ms":        {"total": 4120, "stages": {"edit": 310, "tests": 3600}},
+      "token_count":         1840,
+      "output_schema":       "python-module",
+      "retry_count":         0,
       "successful_approach": "locate the module by symbol, apply one scoped edit

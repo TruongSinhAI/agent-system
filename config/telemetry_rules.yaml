@@ -130,7 +130,7 @@ task_record:
         a clean success. Populated by the `near_miss` anomaly rule and used by
         the dashboard to separate clean successes from lucky ones.
 
-  # ---- structured telemetry (collected for EVERY task) ----
+  # ---- near-miss telemetry (collected for EVERY task) ----
   telemetry:
     description: >
       Structured telemetry is mandatory for every task record, regardless of
@@ -184,44 +184,41 @@ task_record:
         type: integer
         unit
 
-  # ---- anomaly rules (fire even when failure count is zero) ----
-  # These rules exist because a zero-failure record is not by itself evidence
-  # of health: a trivially satisfied success criterion, a slow-but-green
-  # pipeline, or a heavily repeated manual workflow all look identical to a
-  # healthy one in the failure counters alone.
-  anomaly_rules:
+  # ---- soft failures (success, but not clean) ----
+  # A task may satisfy every verification check and still be fragile. The
+  # `soft_failure` class captures those near-misses so that a 100% success
+  # rate is not read as a clean bill of health.
+  soft_failure:
     description: >
-      Rules evaluated over aggregate windows, independent of the failure
-      count. Every rule that fires emits one record to
-      alerts/anomalies.log; a rule may fire repeatedly across windows and
-      each firing is logged separately.
-    output:
-      path: alerts/anomalies.log
-      format: jsonl
-      record_fields:
-        - rule_id
-        - flag
-        - window_start
-        - window_end
-        - observed_value
-        - threshold
-        - task_count
-        - emitted_at
-    # Small-sample guard: any rate or percentile shown on the dashboard for a
-    # task type with fewer than 30 runs in the window is rendered as
-    # 'insufficient data' instead of a bare 100.0% (or other point estimate).
-    min_sample_size: 30
-    rules:
-      - id: verification_gap
-        flag: "verification gap, success criteria may be trivially satisfied"
-        when: >
-          success_rate == 100% for 7 consecutive days
-          AND daily task volume > 500/day
-        window: 7d
-        severity: warning
-        note: >
-          A perfect success rate at high volume usually means the check is
-          too weak to fail, not that the work is flawless.
-
-      - id: throughput_degradation
-       
+      A task is a soft failure when status == success AND at least one of the
+      conditions below fires. Soft failures are NOT removed from the success
+      count; they are reported alongside hard failures so that fragility and
+      outright breakage are visible separately.
+    applies_when: status == success
+    conditions:
+      - id: retry_pressure
+        flag: retry_count > 0
+        when: retry_count > 0
+        note: the task only succeeded after at least one retry
+      - id: latency_regression
+        flag: latency > p95 baseline
+        when: wall_clock_duration_ms > p95_latency_ms for the task_type
+        note: succeeded, but far outside the normal latency envelope
+      - id: output_truncated
+        flag: output truncated
+        when: output was cut by a length, token, or byte limit
+        note: the returned artifact may be incomplete even though the check passed
+      - id: validation_warning
+        flag: validation warning
+        when: any non-fatal warning was emitted by a validator, linter, or schema check
+        note: the check passed, but a warning indicates a latent defect
+    record_fields:
+      - task_id
+      - task_type
+      - status
+      - flags            # subset of the condition ids above that fired
+      - retry_count
+      - wall_clock_duration_ms
+      - p95_latency_ms
+      - truncated
+      -
