@@ -173,12 +173,3 @@ both the success and the failure path and cannot be skipped by an early
 return or a raised exception:
 
     try:
-        result = executor.run(task)
-        task.outcome = "success"
-        return result
-    except TaskError as exc:
-        task.outcome = "failure"
-        task.error = exc
-        raise
-    finally:
-        reflect_on_task(task
