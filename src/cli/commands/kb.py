@@ -39,17 +39,11 @@ output programmatically:
 
 The ``kb`` group is registered in :func:`build_parser` alongside the existing
 command groups via :func:`register_kb_commands`.
-"""
 
-from __future__ import annotations
+``kb`` curation pipeline
+------------------------
+The knowledge base grows through a distill -> review -> retrieve loop:
 
-import argparse
-import json
-import math
-import os
-import re
-import sys
-import textwrap
-from collections import Counter, defaultdict
-from dataclasses import dataclass, field, asdict
-from datetime import datetime, timedelta
+``kb distill [--since 7d] [--limit N]``
+    Batch-generate *candidate* entries from the task logs. Runs are read from
+    the workspace run history, filtered to the ``--since``

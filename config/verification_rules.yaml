@@ -14,6 +14,8 @@ No task may be reported as `success` on the basis of an intention, an emitted to
 
 **Rationale (self-reporting gap):** A task that grades its own output is not verified — it is merely self-certified. This specification therefore mandates (e) an **independent verification gate** in which success is established by a check the executing agent does not author or evaluate (Section 2.3), (f) a mandatory `acceptance_check` declared *before* execution, so the assertion cannot be reverse-fitted to whatever the run happened to produce, and (g) a headline metric of `verified_success_rate` reported alongside the legacy self-reported rate, so that the two can never be confused (Section 2.3.4). Self-asserted success is **removed** from the success path: the executing agent writes `reported_success`, and only the Verifier may write `verified` (Section 2.5).
 
+**Rationale (evidence gap):** A `success` status with nothing behind it is unfalsifiable. This specification therefore mandates (h) `success_evidence_required` (Section 2.2.1): no task may be recorded `success` without at least one retrievable, machine-checkable verification artifact, and completions lacking such an artifact are quarantined into a separate `success_unverified` counter that is excluded from the headline success rate and monitored by a weekly alert.
+
 **Rationale (perfect-score gap):** A 100% success rate is a **warning signal, not a clean bill of health**. This specification treats a sustained zero-failure record as evidence about the *detector*, not about the *work*.
 
 ---
@@ -26,51 +28,3 @@ Success is a **contract**, not an outcome. A task is `success` if and only if it
 
 Every task must carry an `acceptance_criteria` field, populated **at emit time and before execution begins**. Criteria declared after execution starts, or after any output exists, are invalid.
 
-```json
-{
-  "task_id": "t-00417",
-  "kind": "file_edit",
-  "require_verification": true,
-  "on_verification_fail": "retry_then_flag",
-  "acceptance_criteria": [
-    {
-      "id": "ac-1",
-      "kind": "schema",
-      "target": "output/config.json",
-      "predicate": "json_schema_validate",
-      "expected": {"ref": "schemas/config.schema.json"},
-      "weight": 1.0
-    },
-    {
-      "id": "ac-2",
-      "kind": "artifact_present",
-      "target": "output/config.json",
-      "predicate": "file_exists_and_size_gt",
-      "expected": {"bytes": 0},
-      "weight": 0.5
-    },
-    {
-      "id": "ac-3",
-      "kind": "independence",
-      "predicate": "checker_authored_by",
-      "expected": {"not": "task.author"},
-      "weight": 1.0
-    }
-  ]
-}
-```
-
-`require_verification` defaults to `true` and may not be set to `false` by the executing agent. Only a task-level policy exception, recorded in the run log with a reason, may relax it — and a relaxed task is permanently ineligible to contribute to `verified_success_rate`.
-
-### 2.2 Scored verification signal (not binary)
-
-Verification returns a **score**, not a boolean.
-
-```
-verification_score = Σ(passed_criteria.weight × criterion.weight) / Σ(criteria.weight)
-```
-
-| Score | Recorded status | Counts toward `verified_success_rate`? |
-|---|---|---|
-| `1.0` | `verified` | Yes |
-| `0.0 < score < 1.0` | `partially_verified
