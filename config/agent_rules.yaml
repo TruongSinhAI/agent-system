@@ -141,30 +141,26 @@ verification:
 - Unverified or failed work produces no knowledge-store entry, regardless of `outcome_score`, `retries`, or whether a `lesson` was emitted.
 - `error_recovery` entries are subject to the same gate: they are written only for tasks that passed verification.
 
-## Anti-stagnation / canary rules
+## Curated recipe injection (`kb_inject`)
 
 ```
-on_metrics_update:
-  if task_type.success_rate > 0.995 and task_type.consecutive_executions >= 50 and task_type.verification_records == 0:
-      set task_type.confidence_class = 'unvalidated'
-      route(sample_fraction=0.05, path='strict_verification')
+kb_inject:
+  before_task:
+      recipes = kb.query_curated(
+          by='intent_class',
+          metric='similarity',
+          k=3,
+          only=curated
+      )
+      if recipes:
+          inject into system prompt as 'proven recipes for this task shape'
+          record recipes[].recipe_id as injected_recipe_ids
 
-on_weekly_schedule:
-  if success_rate == 100.0% for 7 consecutive days:
-      emit WARNING 'metrics may be under-specified — verify outcome taxonomy is capturing degraded and retried outcomes'
-
-on_daily_schedule:
-  reserve(exploration_budget=0.05, slots=daily_task_slots)
-  for slot in reserved_slots:
-      force(strategy_variant != 'default')   # alternate model and/or alternate tool chain
-      compare outcome against default-path baseline
-
-on_task_start:
-  if kb_entries.count < 100:
-      disable(knowledge_store.retrieval_shortcuts)
-      enable(full_reasoning_trace_logging)
+  after_task:
+      record actual_tool_sequence
+      set recipe_followed = true|false   # true iff the executed tool sequence matches an injected recipe
 ```
 
-### `escalation_threshold`
-
-- Condition: a task type sustains **>9
+- Retrieval targets **curated** recipes only, ranked by `intent_class` similarity, and the top 3 are injected into the **system prompt** (not the task context) under the header `proven recipes for this task shape`, so the recipe set is visible to the model before any planning happens.
+- Every injected `recipe_id` is logged as `injected_recipe_ids` on the task record, so a later `recipe_followed` verdict is always attributable to a specific injected set.
+- After execution, the **actual** tool sequence is recorded verbatim, and `recipe_followed` is set to `true` only when that sequence matches one of

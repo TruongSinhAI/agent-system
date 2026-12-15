@@ -92,3 +92,28 @@ top-hit versus never-hit entries.
 planner runs a ``kb query`` against the task description and injects the
 returned entries as a "prior successful approaches" block, so the model sees the
 highest-confidence, most-hit precedents for the task at hand.
+
+A further ``kb`` subcommand group covers recipe inspection, promotion and
+pruning::
+
+    kb list [--intent-class X] [--limit N]
+    kb search <query>
+    kb promote <entry_id>
+    kb stats
+    kb prune --older-than 90d
+
+``kb list [--intent-class X] [--limit N]`` prints the curated recipes, each
+line showing its usage count and last-used timestamp; ``--intent-class``
+restricts the listing to one intent class and ``--limit`` caps the number of
+rows.  ``kb search <query>`` scores the recipes with BM25 over the titles and
+tool sequences recorded in ``entries.yaml`` and prints the best matches.
+``kb promote <entry_id>`` manually promotes a jsonl record into the curated set,
+bypassing the automatic ingest path.  ``kb stats`` reports the entry count
+broken down by ``intent_class``, the top-10 recipes by frequency and the KB age
+in days.  ``kb prune --older-than 90d`` archives stale entries to
+``knowledge/archive/`` rather than deleting them, so aged guidance stays
+recoverable.
+
+``kb stats`` is wired into the existing daily report, so KB growth (new entries
+per day, plus the by-``intent_class`` breakdown and KB age) is a visible metric
+alongside the other daily figures.
