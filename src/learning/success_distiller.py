@@ -28,6 +28,31 @@ Entry schema:
 
 (+ bookkeeping fields: `signature`, `use_count`, `last_seen_at`, `schema_version`)
 
+Success-trace distiller
+-----------------------
+
+`distill_success_trace()` is the structured per-task distiller. It takes the
+task spec, the ordered tool-call sequence, the wall-clock latency and the token
+cost, and writes an entry of the form:
+
+    {
+      "id":             str,
+      "task_signature": str,   # normalized task type + arg hash
+      "winning_plan":   list[str],
+      "preconditions":  dict,
+      "duration_ms":    float,
+      "token_cost":     float,
+      "confidence":     float
+    }
+
+It fires on EVERY successful task, not only on failures. Entries are deduped by
+`task_signature`, so repeated task types collapse into a single entry whose
+`hit_count` is incremented and whose `duration_ms` / `token_cost` are averaged
+across all observed runs.
+
+`backfill_today()` seeds an empty KB from the day's task log (1098 tasks on a
+typical day) by replaying each successful trace through the same distiller.
+
 Wired into the task lifecycle as:
 
     on_task_complete(task, result)
@@ -100,6 +125,11 @@ NIGHTLY_CLUSTER_THRESHOLD = float(os.environ.get("SUCCESS_DISTILLER_NIGHTLY_SIM_
 NIGHTLY_MAX_ENTRIES = int(os.environ.get("SUCCESS_DISTILLER_NIGHTLY_MAX_ENTRIES", "20"))
 NIGHTLY_CRON_HOUR = int(os.environ.get("SUCCESS_DISTILLER_NIGHTLY_CRON_HOUR", "2"))
 TRACES_DIR = Path(os.environ.get("SUCCESS_DISTILLER_TRACES_DIR", "traces"))
+
+# Success-trace distiller knobs.
+TASK_LOG_PATH = Path(os.environ.get("SUCCESS_DISTILLER_TASK_LOG", "traces/tasks.jsonl"))
+BACKFILL_DAY_TASKS = int(os.environ.get("SUCCESS_DISTILLER_BACKFILL_TASKS", "1098"))
+DISTILLER_SCHEMA_VERSION = 1
 
 SCHEMA_VERSION = 2
 
@@ -179,33 +209,4 @@ def _atomic_write_jsonl(path: Path, lines: Iterable[str]) -> None:
 def _read_kb(path: Path = KB_PATH) -> List[Dict[str, Any]]:
     if not path.exists():
         return []
-    entries: List[Dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as fh:
-        for lineno, raw in enumerate(fh, start=1):
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                entries.append(json.loads(raw))
-            except json.JSONDecodeError:
-                log.warning("skipping corrupt KB line %d in %s", lineno, path)
-    return entries
-
-
-def _append_kb(new_entries: Sequence[Mapping[str, Any]], path: Path = KB_PATH) -> None:
-    if not new_entries:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        for entry in new_entries:
-            fh.write(json.dumps(entry, sort_keys=True) + "\n")
-
-
-# --------------------------------------------------------------------------- #
-# Trace harvesting (per-task hook)
-# --------------------------------------------------------------------------- #
-
-def harvest_trace(task: Mapping[str, Any], result: Mapping[str, Any]) -> Dict[str, Any]:
-    """Build a candidate knowledge entry from a single successful task."""
-    task_type = str(task.get("task_type") or task.get("intent") or "unknown")
-    signature = _normalize(f"{task_type
+    entries:

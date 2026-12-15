@@ -26,18 +26,27 @@ Provides the ``kb`` subcommand group with the following verbs:
   kb add --key <sig> --pattern <text> [--tag T] [--kind K] [--json]
                                         append a hand-written pattern to the
                                         live index.
+  kb add --file <json> [--json]         manual entry insertion from a JSON file
+                                        (single object or list of objects).
   kb export [--format json|md] [--out PATH]
                                         write the knowledge base as JSON or as
                                         a human-readable ``KNOWLEDGE.md``.
-  kb search <query> [--limit 5] [--tag T] [--kind K] [--task-type T]
+  kb search <query> [--top-k 5] [--limit 5] [--tag T] [--kind K] [--task-type T]
                     [--no-embed] [--json]
                                         BM25 over entry text, optionally
                                         blended with an embedding score
                                         (reciprocal-rank fusion); returns the
-                                        top N with signature, reuse_count and
-                                        last_used.  ``--task-type ""`` plus an
-                                        empty query yields the top-3 entries
-                                        applicable to the current task type.
+                                        top N with signature, hit_count,
+                                        reuse_count and last_used.  ``--top-k``
+                                        is the canonical alias for ``--limit``.
+                                        ``--task-type ""`` plus an empty query
+                                        yields the top-3 entries applicable to
+                                        the current task type.
+  kb consolidate [--min-hits 3] [--dry-run] [--json]
+                                        merge near-duplicate entries whose
+                                        ``task_signature`` similarity exceeds
+                                        the merge threshold and prune entries
+                                        with 0 hits older than 60 days.
   kb distill [--since 7d] [--min-occurrences 5] [--json]
                                         run the distiller on demand: cluster
                                         recent entries by signature and emit
@@ -62,7 +71,9 @@ are appended, one JSON object per line, to ``knowledge/base.jsonl``.
 
 ``kb stats`` is also the single source of truth for the reuse curve: the daily
 summary imports :func:`stats_payload` / :func:`daily_summary_lines` so the
-operator sees reuse, not just task count.
+operator sees reuse, not just task count.  :func:`daily_summary_lines` reports
+total entries, the per-``task_signature`` breakdown, the top-10 most reused
+plans and the count of stale entries unused for 30+ days.
 
 The group is registered from the top-level CLI entrypoint alongside the other
 command groups by :func:`register`, which attaches :func:`build_parser`'s
@@ -89,6 +100,7 @@ __all__ = [
     "seed",
     "export",
     "distill",
+    "consolidate",
     "daily_summary_lines",
     "list_entries",
     "show_entry",
@@ -109,7 +121,11 @@ DEFAULT_SINCE = "7d"
 DEFAULT_LIST_LIMIT = 20
 DEFAULT_PRUNE_AGE = "90d"
 DEFAULT_PRUNE_MIN_HITS = 1
+DEFAULT_SEARCH_TOP_K = 5
+DEFAULT_CONSOLIDATE_MIN_HITS = 3
 STALE_DAYS = 30
+CONSOLIDATE_PRUNE_DAYS = 60
+CONSOLIDATE_SIMILARITY = 0.8
 
 # hit_count buckets used by ``kb stats``; the last bucket is open-ended.
 HIT_BUCKETS = ((0, 0), (1, 1), (2, 4), (5, 9), (10, 24), (25, None))
@@ -127,40 +143,4 @@ def _index_path() -> Path:
 
 
 def _parse_since(spec: str) -> datetime:
-    """Parse a relative duration such as ``7d``, ``12h`` or ``30m``."""
-    spec = (spec or "").strip().lower()
-    if not spec:
-        return datetime.min.replace(tzinfo=timezone.utc)
-    unit = spec[-1]
-    try:
-        amount = int(spec[:-1])
-    except ValueError:
-        raise SystemExit(f"invalid --since value: {spec!r} (expected e.g. 7d)")
-    delta = {
-        "d": timedelta(days=amount),
-        "h": timedelta(hours=amount),
-        "m": timedelta(minutes=amount),
-        "w": timedelta(weeks=amount),
-    }.get(unit)
-    if delta is None:
-        raise SystemExit(f"invalid --since unit in {spec!r} (use d/h/m/w)")
-    return _now() - delta
-
-
-def _parse_ts(value: Any) -> Optional[datetime]:
-    if not value:
-        return None
-    if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(float(value), tz=timezone.utc)
-    try:
-        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-
-
-def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
-    if not path.exists():
-        return []
-    rows: List[Dict[str, Any]] = []
-    with path.open("r", encoding="utf
+    """Parse a relative
