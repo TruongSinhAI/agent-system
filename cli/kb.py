@@ -7,31 +7,37 @@ report.
 
 CLI surface:
 
-    kb search <query>             hybrid retrieval over the knowledge base:
-                                 dense embedding similarity and BM25 keyword
-                                 scoring are fused, and the top-5 matches are
-                                 returned with their confidence scores
-    kb add --text <text> --tags <tags> [--confidence 0.9]
-                                 add a curated entry directly to the store,
-                                 tagged and stamped with the supplied
-                                 confidence as a canonical entry
-    kb promote <id>               promote a distilled candidate into a
-                                 canonical entry after human review; canonical
-                                 entries are exempt from pruning
-    kb prune --stale-days 30 --unused-threshold 0
-                                 archive entries that have not been retrieved
-                                 within the staleness window and whose
-                                 retrieval hit count is at or below the unused
-                                 threshold
-    kb stats [--json]             entry count, average confidence, retrieval
-                                 hit rate, and the top unused entries
+    kb add <key> <content> [--tags a,b,c]
+                                 insert a human-authored entry into the store
+                                 under the given key, tagged and stamped as a
+                                 canonical (human-verified) entry
+    kb search <query> [--limit N]
+                                 hybrid retrieval over the knowledge base:
+                                 FTS5 keyword scoring and dense embedding
+                                 similarity are fused, and the top-N matches
+                                 (default 5) are returned with their confidence
+                                 scores
+    kb list [--tag <tag>] [--sort hits]
+                                 enumerate entries, optionally filtered to a
+                                 single tag and sorted by retrieval hit count
+                                 instead of recency
+    kb promote <id>               promote an auto-extracted candidate into a
+                                 human-verified entry, boosting its retrieval
+                                 weight; verified entries are exempt from
+                                 pruning
+    kb prune --stale-days 90      archive entries that have not been retrieved
+                                 within the staleness window and that still
+                                 have 0 retrieval hits
+    kb stats                      entry count, tag distribution, top-hit
+                                 entries, and average entry age
 
-All commands read and write the same store the distiller uses
-(`AGENT_KB_PATH`, defaulting to `~/.agent/knowledge_base.json`). Entries carry a
-set of tags, a confidence in `[0, 1]`, a retrieval hit count and a lifecycle
-state: candidates are auto-distilled and eligible for `kb prune`, while
-canonical entries are human-verified (produced by `kb add` or `kb promote`) and
-are never archived.
+All commands read and write the same SQLite FTS5 store the auto-extractor uses
+(`AGENT_KB_PATH`, defaulting to `~/.agent/knowledge_base.db`), so CLI-authored
+and machine-authored entries live in one namespace and share one index. Entries
+carry a key, a body, a set of tags, a confidence in `[0, 1]`, a retrieval hit
+count, an insertion timestamp and a lifecycle state: candidates are
+auto-distilled and eligible for `kb prune`, while canonical entries are
+human-verified (produced by `kb add` or `kb promote`) and are never archived.
 
 The group is registered in the main argparse entrypoint via
 `register_kb_commands(subparsers)` (a thin `register(app)` shim is provided for
@@ -42,4 +48,5 @@ click-based entrypoints), so the surface is reachable as
 attaches a retrieval step to the task planner so the top-3 matching entries are
 injected into the task prompt automatically whenever the fused similarity score
 exceeds 0.80. Below that floor the planner runs unaided, and every injection is
-recorded as a retrieval hit so `kb
+recorded as a retrieval hit so `kb stats` can report which entries actually
+earn their keep.
