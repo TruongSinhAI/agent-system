@@ -1,0 +1,12 @@
+```
+RULE: OPPORTUNITY_DRIVEN_RECOMMENDATIONS
+  WHEN success_rate >= 99.5 AND kb_entries == 0
+  THEN
+    suppress: failure-driven recommendations
+    emit:     opportunity-driven recommendations
+              ranked_by: (volume x median_cost) of top prompt signatures
+    limit:    3 recommendations per run
+    require:  each recommendation names
+                - a specific file path
+                - a measurable target metric
+```
