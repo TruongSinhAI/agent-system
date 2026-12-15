@@ -66,6 +66,9 @@ pub enum Commands {
     /// Run continuous daemon (research + enhance + process tasks, 24/7)
     ContinuousDaemon,
 
+    /// Run real enhancement with LLM analysis and actual file changes
+    RealEnhance,
+
     /// Approve a pending task
     Approve {
         /// Task ID to approve
@@ -190,6 +193,20 @@ pub fn run_cli() -> Result<()> {
             daemon.run_forever()?;
             Ok(())
         }
+        Some(Commands::RealEnhance) => {
+            println!("Running REAL enhancement analysis...");
+            let llm_client = crate::llm::providers::get_default_provider()
+                .unwrap_or_else(|| crate::llm::client::LlmClient::new_ollama("http://localhost:11434"));
+            
+            let mut agent = crate::core::real_enhancement_agent::RealEnhancementAgent::new(".", llm_client)?;
+            let proposals = agent.run_real_enhancement()?;
+            
+            println!("Applied {} improvements", proposals.len());
+            for p in &proposals {
+                println!("  - {}: {}", p.improvement_type, p.target_file);
+            }
+            Ok(())
+        }
         Some(Commands::Approve { task_id }) => {
             let mut store = core::task_store::TaskStore::new("logs/tasks.db")?;
             store.approve_task(task_id, "cli")?;
@@ -271,6 +288,20 @@ pub fn run_cli_with_command(command: Commands) -> Result<()> {
             
             let mut daemon = crate::autonomous::continuous_daemon::ContinuousDaemon::new(llm_client)?;
             daemon.run_forever()?;
+            Ok(())
+        }
+        Commands::RealEnhance => {
+            println!("Running REAL enhancement analysis...");
+            let llm_client = crate::llm::providers::get_default_provider()
+                .unwrap_or_else(|| crate::llm::client::LlmClient::new_ollama("http://localhost:11434"));
+            
+            let mut agent = crate::core::real_enhancement_agent::RealEnhancementAgent::new(".", llm_client)?;
+            let proposals = agent.run_real_enhancement()?;
+            
+            println!("Applied {} improvements", proposals.len());
+            for p in &proposals {
+                println!("  - {}: {}", p.improvement_type, p.target_file);
+            }
             Ok(())
         }
     }

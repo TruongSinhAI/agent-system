@@ -8,3 +8,4 @@ pub mod auto_committer;
 pub mod enhancement_agent;
 pub mod daily_review;
 pub mod knowledge_builder;
+pub mod real_enhancement_agent;

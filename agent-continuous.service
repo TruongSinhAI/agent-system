@@ -1,0 +1,17 @@
+[Unit]
+Description=Agent System Continuous Daemon (24/7 Research + Enhance)
+After=network.target
+
+[Service]
+Type=simple
+User=sinhhpt
+WorkingDirectory=/home/sinhhpt/agent-system
+EnvironmentFile=/home/sinhhpt/.hermes/.env
+ExecStart=/home/sinhhpt/agent-system/target/release/agent_system continuous-daemon
+Restart=always
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

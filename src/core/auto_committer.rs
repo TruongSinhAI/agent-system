@@ -12,6 +12,10 @@ impl AutoCommitter {
         }
     }
 
+    pub fn commit_and_push(&self, message: &str, files: &[&str]) -> Result<()> {
+        self.gh.commit_and_push(message, files)
+    }
+
     pub fn commit_enhancement(&self, enhancement_type: &str, details: serde_json::Value) -> Result<()> {
         match enhancement_type {
             "prompt_tweak" => self.commit_prompt_tweak(details)?,
