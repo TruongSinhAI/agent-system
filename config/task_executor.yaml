@@ -1,0 +1,20 @@
+```yaml
+terminal_classification:
+  type: three_state
+  states:
+    - success
+    - degraded      # completed, but failed >= 1 quality check
+    - failed
+  success_requires:
+    - completed
+    - zero_failed_quality_checks
+
+executor:
+  on_degraded:
+    log_to: metrics/quality_events.jsonl
+    emit_event: task.degraded
+    propose_kb_entry: true
+    block_promotion: true
+  max_silent_retries: 0     # any retry is recorded as a degraded outcome, never absorbed into success
+  require_output_assertion: true   # tasks with no declared output schema are flagged as unmeasurable
+```
