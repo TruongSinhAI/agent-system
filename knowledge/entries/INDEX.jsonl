@@ -1,0 +1,69 @@
+# file: knowledge/kb_writer.py
+"""Auto-capture knowledge base writer.
+
+Storage: ``knowledge/entries/INDEX.jsonl`` -- one JSON object per line, append-only.
+
+Record schema (exactly these keys, in this order)::
+
+    {id, ts, task_type, prompt_hash, tool_sequence, args_schema,
+     duration_ms, output_checksum, retry_count}
+
+Public API
+----------
+``append(entry)``              -> dict  : normalize + persist one record
+``query(task_type, limit)``    -> list  : most-recent-first records for a task_type
+``dedupe_by(prompt_hash)``     -> list  : one record per distinct prompt_hash
+
+Retention is capped at :data:`MAX_ENTRIES` (5000) with LRU eviction keyed by
+``task_type``: the least-recently-used task_type bucket loses its oldest
+records first, so hot task types survive cold ones.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import threading
+import time
+from collections import OrderedDict
+from typing import Any, Dict, Iterable, List, Optional, Sequence
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ENTRIES_DIR = os.path.join(BASE_DIR, "entries")
+INDEX_PATH = os.path.join(ENTRIES_DIR, "INDEX.jsonl")
+
+MAX_ENTRIES = 5000
+FIELDS: Sequence[str] = (
+    "id",
+    "ts",
+    "task_type",
+    "prompt_hash",
+    "tool_sequence",
+    "args_schema",
+    "duration_ms",
+    "output_checksum",
+    "retry_count",
+)
+
+_lock = threading.RLock()
+# task_type -> last-used epoch seconds, ordered least-recently-used first.
+_lru: "OrderedDict[str, float]" = OrderedDict()
+
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+def _ensure_dir() -> None:
+    os.makedirs(ENTRIES_DIR, exist_ok=True)
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _touch(task_type: str) -> None:
+    """Mark ``task_type`` as most-recently-used in the LRU ordering."""
+    now = time.time()
+    _lru.pop(task_type, None)
+    _lru[task

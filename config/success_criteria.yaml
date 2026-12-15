@@ -44,6 +44,12 @@
 # A never-failing metric is itself a monitoring defect: weekly assertions alert when
 # fail_rate > 5%, when degraded_success_rate > 5%, or when success_rate == 100.0% for
 # 7 consecutive days.
+#
+# Success is now also CONTRACTED PER TASK TYPE: `task_type_contracts` below is the
+# explicit, machine-readable per-task-type success contract. task_runner loads it at
+# startup and refuses to run a task_type that has no entry. Contracts seeded from the
+# task types observed in today's 1185 tasks; anything seen in the log that is absent
+# here is "uncontracted" and is surfaced by startup validation and the weekly report.
 
 schema_version: "4.1"
 rubric_id: task_outcome_rubric
@@ -76,3 +82,10 @@ outcome_states:
   enum:
     - SUCCESS           # output validated against per-task-type assertions, no degraded conditions tripped
     - DEGRADED_SUCCESS  # completed but with retries, fallback path, empty output, or duration
+
+# ---------------------------------------------------------------------------
+# Per-task-type success contract — explicit, loaded by task_runner at startup.
+#
+# Shape per entry:
+#   required_fields:   [...]  fields the task output MUST contain to be checkable
+#   min_duration_ms:   N      below

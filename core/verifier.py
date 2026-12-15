@@ -1,18 +1,54 @@
-```python
 """Task runner with an output verification layer.
 
 Every task execution is verified before success is recorded. A task counts as
 successful only if it is *verified*; unverified completions are tracked in a
 separate `unconfirmed` counter and surfaced in the daily report.
+
+Verification runs three checks after every task:
+
+  1. schema check        -- output parses/validates against the task's declared
+                            `output_schema`
+  2. non-trivial check   -- rejects outputs below a per-task-type length or
+                            token floor
+  3. assertion check     -- runs any task-declared post-conditions (file
+                            exists, HTTP 200, row count > 0)
+
+`VerificationLayer.verify` returns ``{verified: bool, score: 0-1, reason: str}``
+and the runner maps the result onto a task status of
+``{success, success_unverified, failed}``. Metrics gain a ``verified_rate``
+counter alongside the existing success counters, and `backfill_unverified`
+re-verifies the last 7 days of logs to report how many of the 1185 recorded
+"successes" were in fact unverified.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
-from datetime import date
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from datetime import date, timedelta
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+
+# ---------------------------------------------------------------------------
+# Task status vocabulary
+# ---------------------------------------------------------------------------
+
+STATUS_SUCCESS = "success"
+STATUS_SUCCESS_UNVERIFIED = "success_unverified"
+STATUS_FAILED = "failed"
+
+TASK_STATUSES: Tuple[str, ...] = (
+    STATUS_SUCCESS,
+    STATUS_SUCCESS_UNVERIFIED,
+    STATUS_FAILED,
+)
+
+# The number of "successes" recorded in the historical log before the
+# verification layer existed; used as the denominator when backfilling.
+HISTORICAL_SUCCESSES = 1185
+BACKFILL_WINDOW_DAYS = 7
 
 
 # ---------------------------------------------------------------------------
@@ -73,163 +109,67 @@ def check_parse(output: Any, parser: Callable[[Any], Any]) -> CheckResult:
     return {"name": "parse", "passed": True, "detail": "output parsed"}
 
 
-# ---------------------------------------------------------------------------
-# Task result
-# ---------------------------------------------------------------------------
+def _measure(output: Any) -> int:
+    """Size of an output used by the non-trivial floor check."""
+    if output is None:
+        return 0
+    if isinstance(output, (str, bytes)):
+        return len(output)
+    if isinstance(output, (list, tuple, set, dict)):
+        return len(output)
+    return 1
 
 
-@dataclass
-class TaskOutcome:
-    task_type: str
-    exit_code: Optional[int]
-    output: Any
-    verification: Dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def verified(self) -> bool:
-        return bool(self.verification.get("verified", False))
-
-
-# ---------------------------------------------------------------------------
-# Verification layer
-# ---------------------------------------------------------------------------
+def _count_tokens(output: Any) -> int:
+    if output is None:
+        return 0
+    if isinstance(output, bytes):
+        try:
+            output = output.decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            return len(output)
+    if isinstance(output, str):
+        return len(re.findall(r"\S+", output))
+    if isinstance(output, (list, tuple, set, dict)):
+        return len(output)
+    return 1
 
 
-class VerificationLayer:
-    """Runs after every task and before success is recorded.
-
-    Checks performed, in order:
-      1. exit code equals the expected code for the task type
-      2. output is non-empty
-      3. schema validity / parse validity for structured outputs
-      4. optional per-task-type assertion callback
-    """
-
-    def __init__(
-        self,
-        expected_exit_codes: Optional[Dict[str, int]] = None,
-        schemas: Optional[Dict[str, Dict[str, Any]]] = None,
-        parsers: Optional[Dict[str, Callable[[Any], Any]]] = None,
-        assertions: Optional[Dict[str, Callable[[TaskOutcome], bool]]] = None,
-    ) -> None:
-        self.expected_exit_codes = expected_exit_codes or {}
-        self.schemas = schemas or {}
-        self.parsers = parsers or {}
-        self.assertions = assertions or {}
-
-    def register_assertion(
-        self, task_type: str, callback: Callable[[TaskOutcome], bool]
-    ) -> None:
-        """Register an optional assertion callback for a task type."""
-        self.assertions[task_type] = callback
-
-    def verify(self, outcome: TaskOutcome) -> Dict[str, Any]:
-        checks: List[CheckResult] = []
-        task_type = outcome.task_type
-
-        checks.append(
-            check_exit_code(
-                outcome.exit_code, self.expected_exit_codes.get(task_type, 0)
-            )
-        )
-        checks.append(check_non_empty_output(outcome.output))
-
-        schema = self.schemas.get(task_type)
-        if schema is not None:
-            checks.append(check_schema(outcome.output, schema))
-
-        parser = self.parsers.get(task_type)
-        if parser is not None:
-            checks.append(check_parse(outcome.output, parser))
-
-        assertion = self.assertions.get(task_type)
-        if assertion is not None:
-            try:
-                ok = bool(assertion(outcome))
-                detail = "assertion passed" if ok else "assertion failed"
-            except Exception as exc:  # noqa: BLE001
-                ok, detail = False, f"assertion error: {exc}"
-            checks.append({"name": "assertion", "passed": ok, "detail": detail})
-
-        verified = all(c["passed"] for c in checks) if checks else False
-        return {"verified": verified, "checks": checks}
+def check_non_trivial(
+    output: Any,
+    min_length: int = 0,
+    min_tokens: int = 0,
+) -> CheckResult:
+    """Reject outputs below the per-task-type length or token floor."""
+    size = _measure(output)
+    tokens = _count_tokens(output)
+    errors: List[str] = []
+    if min_length and size < min_length:
+        errors.append(f"length {size} < floor {min_length}")
+    if min_tokens and tokens < min_tokens:
+        errors.append(f"tokens {tokens} < floor {min_tokens}")
+    if not min_length and not min_tokens and size == 0:
+        errors.append("output is trivially empty")
+    return {
+        "name": "non_trivial",
+        "passed": not errors,
+        "detail": "; ".join(errors) or f"non-trivial (size={size}, tokens={tokens})",
+    }
 
 
-# ---------------------------------------------------------------------------
-# Runner + counters
-# ---------------------------------------------------------------------------
-
-
-class TaskRunner:
-    def __init__(self, verification: VerificationLayer) -> None:
-        self.verification = verification
-        self.completed = 0
-        self.verified_successes = 0
-        self.unconfirmed = 0
-        self.log: List[TaskOutcome] = []
-
-    def run(self, task_type: str, fn: Callable[[], Any]) -> TaskOutcome:
-        exit_code, output = _invoke(fn)
-        outcome = TaskOutcome(task_type, exit_code, output)
-        outcome.verification = self.verification.verify(outcome)
-
-        self.completed += 1
-        if outcome.verified:
-            self.verified_successes += 1
-        else:
-            self.unconfirmed += 1
-
-        self.log.append(outcome)
-        return outcome
-
-    # -- reporting ---------------------------------------------------------
-
-    @property
-    def success_rate(self) -> float:
-        if self.completed == 0:
-            return 0.0
-        return self.verified_successes / self.completed
-
-    def daily_report(self, day: Optional[date] = None) -> Dict[str, Any]:
-        return {
-            "date": (day or date.today()).isoformat(),
-            "completed": self.completed,
-            "verified_successes": self.verified_successes,
-            "unconfirmed": self.unconfirmed,
-            "success_rate": round(self.success_rate, 4),
-        }
-
-    def render_daily_report(self, day: Optional[date] = None) -> str:
-        r = self.daily_report(day)
-        return (
-            f"Daily report {r['date']}\n"
-            f"  completed:          {r['completed']}\n"
-            f"  verified successes: {r['verified_successes']}\n"
-            f"  unconfirmed:        {r['unconfirmed']}\n"
-            f"  success rate:       {r['success_rate']:.2%}\n"
-        )
-
-
-def _invoke(fn: Callable[[], Any]):
-    """Call a task function, capturing exit code and output."""
-    try:
-        result = fn()
-    except SystemExit as exc:  # task signalled its own exit code
-        return exc.code if isinstance(exc.code, int) else 1, None
-    except Exception as exc:  # noqa: BLE001
-        return 1, str(exc)
-    if isinstance(result, tuple) and len(result) == 2:
-        return result
-    return 0, result
-
-
-# ---------------------------------------------------------------------------
-# Default wiring
-# ---------------------------------------------------------------------------
-
-
-def default_verification_layer() -> VerificationLayer:
-    layer = VerificationLayer(
-        schemas={
-            "ingest": {"required": ["records", "status"], "types": {"status": str}},
-            "score": {"required": ["score
+def check_assertion(
+    outcome: "TaskOutcome",
+    post_conditions: Sequence[Callable[[Any], bool]],
+) -> CheckResult:
+    """Run any task-declared post-conditions (file exists, HTTP 200, rows > 0)."""
+    failures: List[str] = []
+    for index, condition in enumerate(post_conditions):
+        try:
+            if not bool(condition(outcome.output)):
+                failures.append(f"post-condition #{index} failed")
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"post-condition #{index} error: {exc}")
+    return {
+        "name": "assertion",
+        "passed": not failures,
+        "detail": "; ".join(failures) or "post
