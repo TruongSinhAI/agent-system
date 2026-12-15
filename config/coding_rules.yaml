@@ -64,6 +64,37 @@ verification:
   never_classify_none_as_success: true
   success_requires_non_none_method: true
 
+success_criteria:
+  evaluated_before_marking_successful: true
+  all_conditions_required: true
+  any_missing_or_unmet_condition_outcome: not_successful
+  conditions:
+    verification_command:
+      designated_command_required: true
+      allowed_command_kinds:
+        - build
+        - test
+        - lint
+      required_exit_code: 0
+      non_zero_exit_outcome: failed
+      missing_command_outcome: unverified
+    diff_check:
+      diff_must_be_non_empty: true
+      non_empty_diff_outcome: pass
+      empty_diff_requires_explicit_tag: no_op_expected
+      empty_diff_with_tag_outcome: pass
+      empty_diff_without_tag_outcome: unverified
+  evaluation_record_fields:
+    - verification_command
+    - verification_exit_code
+    - diff_line_count
+    - no_op_expected_tag
+    - criteria_result
+  criteria_result_values:
+    - pass
+    - fail
+    - unverified
+
 knowledge_capture:
   require_kb_write_after_task: true
   evaluated_at: task_completion
@@ -154,9 +185,30 @@ reporting:
     - escalated
     - abandoned
     - unverified
+    - partial_completion
   headline_metrics:
     - verified_success_rate
     - unverified_count
+    - retries_to_success
+    - partial_completion
+  counters:
+    retries_to_success:
+      definition: attempts_consumed_before_the_first_success
+      counted_when: task_reaches_success_after_one_or_more_failed_attempts
+      excluded_when: first_attempt_succeeds
+      aggregation: sum
+      window: weekly
+      denominator: succeeded
+      report_average: true
+    partial_completion:
+      definition: tasks_closed_with_verification_skipped_or_deferred
+      counted_when:
+        - verification_skipped
+        - verification_deferred
+        - verification_command_not_run
+      aggregation: count
+      window: weekly
+      denominator: total
   metrics_output:
     - succeeded
     - failed
@@ -165,7 +217,8 @@ reporting:
     - abandoned
     - verified_success_rate
     - unverified_count
-  guardrail:
-    suppress_health_claim_below_min_sample: true
-    emit_notice_when_below_min_sample: true
-```
+    - retries_to_success
+    - partial_completion
+  dashboard:
+    required_widgets:
+      - verified
