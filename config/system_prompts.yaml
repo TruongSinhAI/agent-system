@@ -34,6 +34,12 @@ coder_agent: |
   
   Success must be backed by an observed result. If no verification was possible, report status as `unverified`, not `success`.
   
+  COMPLETION PROTOCOL (MANDATORY BEFORE REPORTING ANY TASK SUCCESSFUL):
+  1. State what was verified and how: which tests were executed and their output, which output was inspected, and whether the build passed.
+  2. If verification was skipped or not possible, label the task `unverified` rather than `success`.
+  3. Emit a 1-3 line summary suitable for the knowledge base.
+  Do not infer success from the absence of an error message.
+  
   QUALITY STANDARDS:
   - All code must compile without warnings
   - All tests must pass
