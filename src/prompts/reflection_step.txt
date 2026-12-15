@@ -1,0 +1,31 @@
+```markdown
+## Post-Task Reflection (MANDATORY)
+
+Every completion prompt MUST end with a reflection block emitting structured JSON:
+
+```json
+{
+  "what_worked": [],
+  "near_miss": false,
+  "ambiguity_encountered": [],
+  "steps_that_were_wasted": [],
+  "would_fail_if": "",
+  "reusable_recipe": ""
+}
+```
+
+### Field contract
+| Field | Type | Meaning |
+|---|---|---|
+| `what_worked` | string[] | Approaches, tools, or orderings that directly contributed to a correct result. |
+| `near_miss` | bool | `true` if the task almost failed, required rework, or produced a result that only became correct after correction. |
+| `ambiguity_encountered` | string[] | Underspecified instructions, conflicting constraints, or assumptions that had to be guessed. |
+| `steps_that_were_wasted` | string[] | Actions taken that produced no value and were later discarded or repeated. |
+| `would_fail_if` | string | The single condition whose absence would have made this task fail. |
+| `reusable_recipe` | string | A generalized, transferable procedure distilled from this task. Empty string if none. |
+
+### Routing rules
+1. **Near-miss ledger** — Emit one record to `metrics/near_misses.jsonl` for every task where `near_miss == true` **or** `steps_that_were_wasted` is non-empty. The record carries the full reflection payload plus task identifier and timestamp.
+2. **Recipe candidate queue** — Emit every non-empty `reusable_recipe` string to `knowledge/recipes.jsonl` as a candidate entry. Candidates are **not** promoted automatically; promotion to the active recipe set occurs only after **3 corroborating occurrences** across independent tasks.
+3. Reflection blocks that contain no near-miss signal and no recipe are recorded for audit only and route to neither destination.
+```
