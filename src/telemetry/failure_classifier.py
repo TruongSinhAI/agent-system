@@ -19,9 +19,26 @@ Soft-failure signals implemented here
 4. ``degenerate_output``          -- empty, truncated, or near-duplicate of a
    previous response.
 
-Soft failures are emitted as a first-class ``soft_failure_rate`` metric and
-surfaced in the daily summary as ``success_rate`` (legacy, optimistic) versus
-``verified_success_rate`` (optimistic minus soft failures).
+Output-verifier stage
+---------------------
+Every run that reports "success" is routed through :class:`OutputVerifier`
+*before* it is counted as a success.  The verifier checks:
+
+(a) the output parses / validates against the task's declared schema,
+(b) no tool call returned an error or an empty payload,
+(c) the executor did not short-circuit to a default / empty response.
+
+A run that passes all three checks is a *verified* success.  A run that fails
+any check is counted in the new ``unverified_success`` counter and the
+mismatch is appended to a review queue (:class:`ReviewQueue`) for later
+triage.  ``success_rate`` therefore splits into ``verified_success_rate`` and
+``unverified_success_rate``.
+
+Canary
+------
+:class:`CanaryMonitor` injects one intentionally-failing synthetic task per
+hour and asserts that the failure classifier catches it.  A miss raises
+:class:`CanaryMissed`, which means the detector itself has regressed.
 """
 
 from __future__ import annotations
@@ -29,6 +46,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from enum import Enum
@@ -47,18 +65,16 @@ class FailureSignal(str, Enum):
     LOW_CONFIDENCE = "low_confidence_completion"
     DEGENERATE_OUTPUT = "degenerate_output"
 
+    # output-verifier signals
+    SCHEMA_MISMATCH = "schema_mismatch"
+    TOOL_ERROR = "tool_call_error"
+    TOOL_EMPTY_PAYLOAD = "tool_call_empty_payload"
+    SHORT_CIRCUIT = "short_circuit_default"
+
+    # bookkeeping
+    UNVERIFIED = "unverified_success"
+
 
 SOFT_SIGNALS: Tuple[FailureSignal, ...] = (
     FailureSignal.OUTPUT_VALIDATION,
-    FailureSignal.RETRY_WITHOUT_ERROR,
-    FailureSignal.LOW_CONFIDENCE,
-    FailureSignal.DEGENERATE_OUTPUT,
-)
-
-_SOFT_SIGNAL_SET: Set[FailureSignal] = set(SOFT_SIGNALS)
-
-
-# --------------------------------------------------------------------------- #
-# Configuration
-# --------------------------------------------------------------------------- #
-@data
+    FailureSignal

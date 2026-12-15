@@ -68,6 +68,7 @@ KB_SIMILARITY_FLOOR = 0.75
 KB_ELIGIBLE_KINDS = frozenset({"rule", "run_pattern"})
 
 RELEVANT_HEADING = "RELEVANT PRIOR KNOWLEDGE"
+PRECEDENT_HEADING = "## Precedent"
 NO_PLAYBOOK_HEADING = (
     "## No prior playbook — this is a novel task; record the winning sequence "
     "on completion"
@@ -77,6 +78,10 @@ PRIOR_INSTRUCTION = (
     "it genuinely fits, otherwise ignore them."
 )
 PRIOR_DEVIATION_INSTRUCTION = "If you deviated from a prior approach, append a diff note."
+PRECEDENT_DEVIATION_INSTRUCTION = (
+    "Follow the precedent above only while its trigger conditions hold; "
+    "deviate when they do not, and record why in the diff note."
+)
 
 KB_MISS_COUNTER = "kb_miss"
 KB_HITS_FIELD = "kb_hits_used"
@@ -146,44 +151,3 @@ def _embed(text: str, kb: Optional[Any] = None) -> List[float]:
                 return [float(x) for x in vector]
         except Exception:  # pragma: no cover - defensive
             logger.debug("kb.embed failed; falling back to hashing embedder", exc_info=True)
-
-    digest = hashlib.sha256(text.encode("utf-8")).digest()
-    vector = [(b / 127.5) - 1.0 for b in digest]
-    # Widen to a usable dimensionality by re-hashing
-    for _ in range(7):
-        digest = hashlib.sha256(digest).digest()
-        vector.extend((b / 127.5) - 1.0 for b in digest)
-    return vector
-
-
-def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    if not a or not b:
-        return 0.0
-    n = min(len(a), len(b))
-    dot = sum(a[i] * b[i] for i in range(n))
-    na = math.sqrt(sum(a[i] * a[i] for i in range(n)))
-    nb = math.sqrt(sum(b[i] * b[i] for i in range(n)))
-    if na == 0.0 or nb == 0.0:
-        return 0.0
-    return dot / (na * nb)
-
-# --------------------------------------------------------------------------- #
-# Retrieval
-# --------------------------------------------------------------------------- #
-
-
-@dataclass
-class KbHit:
-    entry_id: str
-    kind: str
-    signature: str
-    payload: str
-    similarity: float
-
-    def render(self) -> str:
-        return f"{RELEVANT_HEADING}: {self.signature} :: {self.payload}"
-
-
-@dataclass
-class RetrievalResult:
-   
