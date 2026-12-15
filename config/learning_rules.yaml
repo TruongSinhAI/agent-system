@@ -12,4 +12,20 @@ suspicious_success_guard:
   then:
     action: flag success-reporting logic for review
     rationale: a perfectly flat 100% often indicates the failure path is never exercised or never recorded
+
+no_signal_fallback:
+  when: failed_tasks == 0 and success_rate == 1.0 for 3 consecutive evaluation windows
+  then:
+    action: switch_learning_loop_to_proactive_probing
+    canary_tasks_per_day: 5
+    canary_scope: per task_type
+    fixture_source: fixtures/canaries/
+    fixture_set: curated
+    assert: expected output shape
+    latency_check:
+      baseline: 7-day p95
+      threshold: regression > 25%
+      on_breach: log as 'latent_failure'
+      schema: same schema as real failures
+      purpose: so the existing analysis pipeline still consumes it
 ```

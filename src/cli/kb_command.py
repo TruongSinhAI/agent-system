@@ -157,14 +157,4 @@ def _entry_hits(entry: Mapping[str, Any]) -> int:
 
 def _entry_confidence(entry: Mapping[str, Any]) -> float:
     try:
-        return float(entry.get("confidence", 1.0))
-    except (TypeError, ValueError):
-        return 1.0
-
-
-def _entry_dt(entry: Mapping[str, Any], key: str) -> Optional[datetime]:
-    raw = entry.get(key)
-    if not raw:
-        return None
-    try:
-        dt = datetime.fromisoformat(str(raw
+        return float(entry.get("
