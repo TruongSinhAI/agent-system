@@ -1,4 +1,4 @@
-"""Per-task structured telemetry collection, persistence, and aggregation.
+Per-task structured telemetry collection, persistence, and aggregation.
 
 Every task executed by the system is instrumented with **raw counters and raw
 latency samples only** -- no pre-computed rates or percentiles are ever
@@ -13,7 +13,7 @@ persisted:
   * ``tokens_in`` / ``tokens_out`` (raw token counts, mirrored by
     ``input_token_count`` / ``output_token_count``)
   * ``cost_usd``
-  * ``retry_count``
+  * ``retry_count`` (mirrored by ``retries``)
   * ``tool_call_count``
   * ``retrieval_hit`` (bool) and ``kb_entry_ids`` (the KB entries that were
     actually retrieved and injected into the prompt)
@@ -21,6 +21,28 @@ persisted:
   * ``success`` (used by ``success_rate()``)
   * ``quality_score``: an integer 1-5 self-rated score produced by a cheap
     verifier pass over the task output; ``0`` means "not scored"
+  * ``validation_score``: a float 0.0-1.0 produced by the existing output
+    checker; ``None`` means the checker did not run. This is the quality
+    dimension that sits alongside the binary ``success`` flag.
+
+Quality and latency dimensions
+------------------------------
+``success`` alone is a binary signal: it says whether a task finished, not how
+long it took or how good the output was. The record therefore carries three
+extra dimensions that are collected per task and aggregated at query time:
+
+  * **latency** -- ``duration_ms`` / ``latency_ms`` raw samples, from which
+    p50/p95 are derived per task type (never stored as aggregates)
+  * **retries** -- ``retry_count`` / ``retries``, from which ``retry_rate`` is
+    derived
+  * **quality** -- ``quality_score`` (1-5, self-rated) and ``validation_score``
+    (0.0-1.0, from the existing output checker), from which the quality
+    distribution and the mean validation score are derived
+
+``first_pass_rate`` is the rate of tasks that succeeded with
+``retry_count == 0``; it is the strictest quality-adjusted success signal and
+is reported next to ``success_rate`` so that a high success rate backed by
+heavy retrying is visible.
 
 Near-miss instrumentation
 -------------------------
@@ -63,9 +85,10 @@ Each record contributes to exactly one of the following raw counters:
 incremented once per record, so ``sum(attempted) >= sum(completed + failed +
 timeout + skipped)`` whenever a task is still in flight.
 
-Rates (success rate, failure rate, ...) and latency percentiles (p50/p95/p99)
-are **never stored** as aggregates. They are derived at query time by
-``MetricsCollector.summarise()`` from the buffered raw records and are always
+Rates (success rate, failure rate, retry rate, first-pass rate, ...) and
+latency percentiles (p50/p95/p99) are **never stored** as aggregates. They are
+derived at query time by ``MetricsCollector.summarise()`` and
+``MetricsCollector.summary()`` from the buffered raw records and are always
 reported together with their denominator (``tasks_attempted``) so consumers can
 judge the statistical weight of a rate.
 
@@ -91,79 +114,3 @@ Each telemetry line carries the per-task performance fields only:
 
   * ``latency_p50`` / ``latency_p95`` / ``latency_p99`` (ms)
   * ``token_in`` / ``token_out``
-  * ``cost_usd``
-  * ``tool_call_count``
-  * ``retry_count``
-
-Telemetry is written by ``TelemetryCollector`` (see ``record()``), which is
-invoked from the same ``finally`` block as ``MetricsCollector`` so that both
-streams stay in lock-step. Telemetry lines are pruned on the same
-``RETENTION_DAYS`` horizon as the daily file.
-
-Regression alerts
------------------
-``TelemetryCollector.regression_alerts()`` compares the p95 latency of the most
-recent ``BASELINE_WINDOW_DAYS`` (7) days against the trailing 7-day baseline
-(the mean p95 of the preceding window) and raises an alert whenever the recent
-p95 rises by more than ``P95_REGRESSION_THRESHOLD`` (25%). Alerts are plain
-dictionaries (``metric``, ``baseline``, ``current``, ``delta_pct``,
-``threshold``) and are surfaced by the CLI and the dashboard widget.
-
-CLI
----
-The collector is exposed through::
-
-    agent stats --window 7d --group-by task_type
-
-which prints a table of ``count``, ``success_rate``, ``p95_latency_ms``,
-``avg_tokens`` and ``avg_cost`` per task type for the requested window, and
-through::
-
-    agent report --daily
-
-which prints one row per day for the last ``DAILY_REPORT_DAYS`` (7) days with
-``volume``, ``success_rate``, ``p95_latency_ms``, ``cost_per_task``,
-``retry_rate``, ``near_miss_rate`` and the ``quality`` distribution (counts of
-scores 1..5 plus the unscored bucket), followed by a 7-day trend delta line
-comparing the most recent day against the mean of the preceding days.
-
-The telemetry layer is exposed through::
-
-    agent metrics report --window 7d
-
-which prints one row per day for the requested window with ``volume``,
-``p50_latency_ms``, ``p95_latency_ms``, ``p99_latency_ms``, ``tokens_in``,
-``tokens_out``, ``cost_usd``, ``tool_calls`` and ``retries``, followed by the
-7-day p95 sparkline, the daily-cost sparkline and any regression alerts.
-
-Dashboard
----------
-``dashboard_widgets()`` renders the performance widget: a 7-day sparkline of
-p95 latency and a 7-day sparkline of daily cost, displayed alongside the
-existing success-rate card. Regression alerts are rendered as a banner line
-directly beneath the sparklines.
-
-Wiring
-------
-``MetricsCollector`` and ``TelemetryCollector`` are wired into the task runner's
-``finally`` block so that every code path -- success, exception, timeout and
-cancellation -- emits exactly one record to each stream; see
-``agent/task_runner.py``.
-"""
-
-from __future__ import annotations
-
-import json
-import math
-import os
-import time
-from collections import defaultdict
-from dataclasses import dataclass, field, asdict
-from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional, Sequence
-
-RETENTION_DAYS = 90
-DAILY_FILE = Path("metrics/daily.jsonl")
-DAILY_REPORT_DAYS = 7
-QUALITY_BUCKETS = (1, 2, 3, 4, 5)

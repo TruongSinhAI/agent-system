@@ -29,3 +29,29 @@ the completion path never waits on the KB write::
     from src.core.knowledge import install_auto_ingest
 
     install_auto_ingest(executor)
+
+Auto-extraction pipeline
+------------------------
+:func:`auto_extract` is the end-of-day distillation pass that runs against the
+raw records accumulated by :func:`auto_ingest` and writes distilled entries
+into the (currently empty) knowledge base.  For each completed task it captures
+the tuple ``(task_type, tool/agent sequence, input schema shape, duration,
+output validation result)`` and emits a knowledge entry with the schema
+``{key, pattern, params, hit_count, last_used, confidence}``, where ``key`` is
+the normalised task signature, ``pattern`` the winning execution sequence,
+``params`` the observed ``{retries, timeouts, model, tool_versions}``,
+``hit_count`` the number of tasks that produced this signature, ``last_used``
+the timestamp of the most recent occurrence, and ``confidence`` derived from
+the output validation result and the consistency of the observed pattern.
+
+Deduplication is by ``task_signature``: a repeated identical task does not
+create a new row but increments ``hit_count`` and refreshes ``last_used`` on
+the existing entry, so the corpus stays bounded by the number of distinct task
+shapes rather than the number of daily runs.
+
+The pass is scheduled at end-of-day (:func:`install_auto_extract`) and seeds
+itself from today's 1011 traces as the initial corpus::
+
+    from src.core.knowledge import install_auto_extract
+
+    install_auto_extract(kb, scheduler)

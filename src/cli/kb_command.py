@@ -14,12 +14,21 @@ Provides the ``kb`` subcommand group with the following verbs:
                                         high-count entry, running an LLM
                                         summarization pass when one is
                                         available.
-  kb prune [--older-than 30d] [--below-count 2] [--dry-run] [--json]
-                                        archive low-count / stale entries to
-                                        ``knowledge/archive.jsonl`` and drop
-                                        them from the live index.
-  kb stats [--json]                     entry count, growth rate and top-5
-                                        recurring task types.
+  kb prune [--older-than 90d] [--min-hits 1] [--dry-run] [--json]
+                                        archive low-value entries to
+                                        ``kb_archive/`` and drop them from the
+                                        live index.
+  kb stats [--json]                     entry count, hit_count distribution,
+                                        stale entries (>30d unused) and growth
+                                        rate.
+  kb top [--limit 20] [--json]          most-reused patterns, highest hit count
+                                        first.
+  kb add --key <sig> --pattern <text> [--tag T] [--kind K] [--json]
+                                        append a hand-written pattern to the
+                                        live index.
+  kb export [--format json|md] [--out PATH]
+                                        write the knowledge base as JSON or as
+                                        a human-readable ``KNOWLEDGE.md``.
   kb search <query> [--limit 5] [--tag T] [--kind K] [--task-type T]
                     [--no-embed] [--json]
                                         BM25 over entry text, optionally
@@ -29,42 +38,27 @@ Provides the ``kb`` subcommand group with the following verbs:
                                         last_used.  ``--task-type ""`` plus an
                                         empty query yields the top-3 entries
                                         applicable to the current task type.
-  kb stats [--json]                     entries, hit rate per entry,
-                                        last-used timestamp, top-20 signatures
-                                        by reuse, average duration by category
-                                        and stale entries (>30d untouched).
   kb distill [--since 7d] [--min-occurrences 5] [--json]
                                         run the distiller on demand: cluster
                                         recent entries by signature and emit
                                         merge candidates for signatures seen at
                                         least ``--min-occurrences`` times.
-  kb promote <id> [--json]              manually mark an entry (or a
-                                        ``cand-…`` distill candidate) as
-                                        canonical/preferred so retrieval and
-                                        the daily summary prefer it.
   kb retire <entry_id> [--json]         manually retire an entry: archive it
                                         with ``status=retired`` and drop it
                                         from the live index.
-  kb prune [--stale-days 30] [--min-reuse 1] [--dry-run] [--json]
-                                        archive low-reuse entries to
-                                        ``knowledge/archive.jsonl`` and drop
-                                        them from the live index.
   kb status [--json]                    operator health snapshot: entry count,
                                         top 10 task types by frequency and
                                         average latency per task type.
   kb seed [--since 7d] [--json]         batch-ingest the last ``--since`` of
                                         task logs into ``knowledge/base.jsonl``
                                         by running :func:`distill` over them.
-  kb export [--format md] [--out PATH]  write a human-readable summary of the
-                                        most frequent patterns; ``md`` emits
-                                        ``KNOWLEDGE.md``.
 
 Every subcommand accepts ``--json`` so the output can be piped into scripts.
 
 Entries live in a single JSON index at ``data/knowledge/index.json`` (override
-with ``KB_INDEX_PATH``).  Archived entries are appended, one JSON object per
-line, to ``data/knowledge/archive.jsonl``.  Seeded patterns are appended, one
-JSON object per line, to ``knowledge/base.jsonl``.
+with ``KB_INDEX_PATH``).  Archived entries are written to ``kb_archive/`` as
+``kb_archive/<YYYYMMDD>.jsonl`` (one JSON object per line).  Seeded patterns
+are appended, one JSON object per line, to ``knowledge/base.jsonl``.
 
 ``kb stats`` is also the single source of truth for the reuse curve: the daily
 summary imports :func:`stats_payload` / :func:`daily_summary_lines` so the
@@ -90,6 +84,8 @@ __all__ = [
     "register",
     "status_payload",
     "stats_payload",
+    "top_patterns",
+    "add_entry",
     "seed",
     "export",
     "distill",
@@ -101,17 +97,22 @@ __all__ = [
 ]
 
 DEFAULT_INDEX_PATH = Path("data/knowledge/index.json")
-ARCHIVE_PATH = Path("data/knowledge/archive.jsonl")
+ARCHIVE_DIR = Path("kb_archive")
 KNOWLEDGE_BASE_PATH = Path("knowledge/base.jsonl")
 KNOWLEDGE_MD_PATH = Path("KNOWLEDGE.md")
 TASK_LOG_PATH = Path("data/logs/tasks.jsonl")
 PLAYBOOK_DIR = Path("playbooks")
 
 TOP_TASK_TYPES = 10
+DEFAULT_TOP_LIMIT = 20
 DEFAULT_SINCE = "7d"
 DEFAULT_LIST_LIMIT = 20
-DEFAULT_PRUNE_AGE = "30d"
-DEFAULT_PRUNE_COUNT = 2
+DEFAULT_PRUNE_AGE = "90d"
+DEFAULT_PRUNE_MIN_HITS = 1
+STALE_DAYS = 30
+
+# hit_count buckets used by ``kb stats``; the last bucket is open-ended.
+HIT_BUCKETS = ((0, 0), (1, 1), (2, 4), (5, 9), (10, 24), (25, None))
 
 
 # --------------------------------------------------------------------------
@@ -162,13 +163,4 @@ def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
     if not path.exists():
         return []
     rows: List[Dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-   
+    with path.open("r", encoding="utf

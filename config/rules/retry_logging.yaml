@@ -1,0 +1,20 @@
+# Task Logging Rules
+
+## Near-Miss Logging
+
+Any task that ultimately succeeded but met either of the following conditions is logged to `logs/near_misses.jsonl`:
+
+- `retry_count >= 1`
+- `duration_ms` exceeds 2x the median duration for that task's `task_type`
+
+Each record must contain exactly these fields:
+
+```json
+{"task_id": "...", "task_type": "...", "retry_count": 0, "duration_ms": 0, "cause": "..."}
+```
+
+`cause` is `"retry"` when `retry_count >= 1`, `"slow"` when duration exceeds the 2x median threshold, or `"retry+slow"` when both conditions hold.
+
+## Degradation Flagging
+
+If, for a given `task_type`, the number of near misses in a day exceeds 5% of that task type's total daily volume, flag that task type as `degrading` in the daily summary.
