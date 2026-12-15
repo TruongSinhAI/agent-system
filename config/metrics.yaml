@@ -11,3 +11,66 @@ This document replaces the previous **binary success metric** (`task_succeeded: 
 > **Expansion notice (this revision):** Binary pass/fail is no longer sufficient on its own. A task that succeeds only after four retries, or that takes 3× the median duration for its type, is not equivalent to a clean first-pass success. This revision adds **per-task-type duration percentiles**, **`retry_count`**, **`token_cost`**, **`tool_call_count`**, and a **`near_miss` flag** (§10), publishes them through a **weekly digest job** (§11), and narrows paging to two thresholds only (§12).
 
 > **Rollup notice (this revision):** Schema now carries **`duration_p50/p95/p99_ms` per `task_type`**, **`token_cost_per_task`**, **`retry_count`**, **`tool_error_rate`**, and **`queue_wait_ms`** (§2). These are materialised by a **daily rollup job** writing `metrics/daily.jsonl` (§13), surfaced by **`metrics report --days 7`** (§14), and gated by two **alert rules** that fire independently of `success_rate` (§15).
+
+### 1.1 Success definition (no longer exit-code-only)
+
+A task is counted as successful only when **all four** conditions hold. Exit code 0 is necessary but no longer sufficient.
+
+| # | Condition | Field | Fails when |
+|---|---|---|---|
+| 1 | Process terminated cleanly | `exit_code == 0` | non-zero exit, signal, or timeout kill |
+| 2 | Output is non-empty | `output_bytes > 0` | stdout/stderr/artifact set is empty |
+| 3 | Output is schema-conformant | `output_schema_valid == true` | parse error, missing required keys, type mismatch |
+| 4 | Task-specific predicate passes | `output_validated == true` | see below |
+
+Conditions 2–4 are folded into a single derived boolean, `output_validated`, so that legacy consumers reading one field get the full quality gate:
+
+```
+output_validated = (output_bytes > 0)
+                AND output_schema_valid
+                AND task_type_predicate(task_type, output)
+```
+
+`task_type_predicate` is a **per-task-type** predicate registered alongside each task type's schema. It is a pure function of the emitted artifact and MUST NOT consult exit code, duration, or cost. Examples:
+
+- `http_probe` — response body parses as JSON and `status` ∈ {200, 204}.
+- `file_transform` — output file exists, is non-truncated, and row count equals input row count.
+- `sql_query` — result set is non-null and column set matches the declared projection.
+- `code_edit` — patch applies cleanly against the base revision and the test suite is unchanged-or-greener.
+
+A task type with no registered predicate defaults to conditions 2–3 only, and is flagged `predicate: none` in the rollup so the gap is visible rather than silent.
+
+### 1.2 Tracked dimensions
+
+Every task event carries the following, in addition to `exit_code`:
+
+- **`latency_p50`**, **`latency_p95`** — median and 95th-percentile wall-clock duration, computed **per task type** over the reporting window. Reported in milliseconds.
+- **`token_cost_avg`** — mean tokens consumed per task, per task type.
+- **`retry_count_avg`** — mean retries per task, per task type. A retry is any re-execution of the same task id after a non-success terminal state.
+- **`output_validated`** — the boolean gate from §1.1.
+
+Latency percentiles are computed by t-digest over the window, not by averaging, so that the p95 tail is not flattened. Cost and retry averages are arithmetic means over completed tasks; tasks that never terminated are excluded from the mean and counted separately in `unterminated`.
+
+### 1.3 Headline metric: composite score
+
+The headline metric is no longer `success_rate`. It is a **composite score** `S` in [0, 1], computed per task type:
+
+```
+S = 0.40 · effective_success_rate
+  + 0.20 · output_validated_rate
+  + 0.15 · latency_score
+  + 0.15 · cost_score
+  + 0.10 · (1 − retry_rate)
+```
+
+where `effective_success_rate` is §3, `output_validated_rate` is the share of tasks passing §1.1, and
+
+```
+latency_score = clamp(1 − (latency_p95 − p95_target) / p95_target, 0, 1)
+cost_score    = clamp(1 − (token_cost_avg − cost_target) / cost_target, 0, 1)
+retry_rate    = retry_count_avg / (1 + retry_count_avg)
+```
+
+`p95_target` and `cost_target` are per-task-type constants in the task-type registry; a task type without them scores 1.0 on that term and is flagged `target: unset`. Weights MUST sum to 1.0 and are versioned with the schema so that scores from different windows are comparable.
+
+`S` is published with its **Wilson 95% lower bound** (§8) on the underlying success term, and is reported **per task type** — never as a single global number. A global figure may be shown only as a task-count-weighted mean of the per-type scores, and must be labelled as such.

@@ -46,32 +46,4 @@ with ``KB_INDEX_PATH``).  Alongside it
 the same index:
 
   kb add <text> [--tags a,b] [--kind K] [--json]
-                                        write one ad-hoc entry straight from the
-                                        command line — the fast path for
-                                        "remember this" without going through a
-                                        file or a finished task.  Tags default to
-                                        ``[ad-hoc]``; the entry is embedded and
-                                        indexed in the same pass, so it is
-                                        immediately retrievable.
-  kb search <query> [--top-k 5] [--tag X] [--kind K] [--since 7d] [--json]
-                                        as above, but ``--top-k`` is the knob
-                                        ``kb inject`` reuses to size its prompt
-                                        block.
-  kb prune [--stale-days 90] [--json]   default window is 90 days: entries with
-                                        zero reuse and no retrieval in the last
-                                        ``--stale-days`` are archived rather than
-                                        deleted, so the live index stays small
-                                        without losing history.
-  kb export [--format json] [--tag X] [--kind K] [--out PATH]
-                                        serialise the live index (or a filtered
-                                        slice of it) for backup or hand-off to
-                                        another node.  ``json`` is the only
-                                        format today; ``--out`` writes to a file
-                                        instead of stdout.
-  kb inject --task-type <t> --top-k 5 [--json]
-                                        retrieval at execution time.  Resolves
-                                        the top ``--top-k`` entries for the given
-                                        task type and prepends them to that task's
-                                        system prompt as a ``## Retrieved
-                                        knowledge`` block, each line prefixed with
-                                        its entry
+                                        write

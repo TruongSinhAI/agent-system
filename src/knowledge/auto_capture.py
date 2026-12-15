@@ -132,7 +132,3 @@ Frequency gate
 ^^^^^^^^^^^^^^
 
 A task type seen only once is not yet evidence of a pattern, so the hook gates writes on frequency: an
-entry is created only once its ``(task_type, tool_sequence, prompt_signature)`` key has been observed at
-least twice. The first observation is counted in the frequency tally but not written; the second one
-crosses the threshold and writes the entry with ``hit_count`` set to 2. One-off tasks therefore never
-pollute the store, while recurring ones are
