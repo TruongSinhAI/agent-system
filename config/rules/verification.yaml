@@ -98,3 +98,98 @@ verification:
 ### 2.1 Stage details
 
 **Gate
+
+## 3. Outcome Verification Rules
+
+Three additional rules govern how a task may report completion. They sit alongside the gates and stages above rather than replacing them: the gates decide whether a task *counts* as a success, while these rules decide whether a task is *allowed to say* it succeeded and how that claim is surfaced to the user. All three rules emit events into the metrics pipeline so that rule-triggered interventions are tracked, counted, and reviewable.
+
+```yaml
+outcome_rules:
+  version: 1
+  applies_to: all_task_types
+  fail_fast: false            # all three rules are evaluated; events are independent
+  metrics_sink: metrics_pipeline
+
+  rules:
+    - id: require_outcome_verification
+      name: mutating_tasks_require_observed_post_condition
+      applies_to:
+        classification: mutating
+        mutating_markers:
+          - writes_files
+          - calls_external_apis
+          - modifies_config
+          - mutates_state            # DB rows, repo commits, queue messages
+      required: true
+      check: >
+        A task classified as mutating must end with a verification step
+        that observes the actual post-condition before success is
+        reported. Observation must be an independent read of the effect,
+        not a restatement of the write call's return value.
+      accepted_observation_types:
+        - re_read_file               # read back the file and compare
+        - re_query_endpoint          # GET the endpoint after a write
+        - run_test                   # execute the relevant test suite
+        - diff_state_before_after    # snapshot / diff of config or DB state
+      on_violation:
+        status: soft_failure
+        subcategory: unobserved_mutation
+        action: suppress_success_claim_and_report_unverified
+      note: >
+        A zero exit code from the mutating call is not an observation.
+        The verification step must run *after* the mutation and must
+        produce its own artifact in the run trace.
+
+    - id: confidence_floor
+      name: self_assessed_confidence_floor
+      applies_to: all_task_types
+      required: true
+      emits: confidence              # float, 0.0 - 1.0, self-assessed
+      threshold: 0.6
+      behavior:
+        at_or_above_threshold:
+          user_facing_label: completed
+        below_threshold:
+          user_facing_label: completed with low confidence
+          must_not_be: silent_success
+          requires: >
+            The response must state explicitly that confidence is low and
+            name what remains unverified, so the user can decide whether
+            to re-run or verify manually.
+      on_violation:
+        status: soft_failure
+        subcategory: low_confidence_reported_as_success
+      notes: >
+        The floor changes how a result is surfaced, not whether it
+        technically completed. A low-confidence task is still reported —
+        it is simply never reported as a clean, unqualified success.
+
+    - id: no_unverified_success_claim
+      name: success_claims_require_verification_artifact
+      applies_to: all_task_types
+      required: true
+      check: >
+        The final response may not assert completion unless a
+        verification artifact exists in the run trace. An artifact is a
+        recorded observation produced by one of the deterministic probes
+        or outcome-verification steps above.
+      accepted_artifacts:
+        - deterministic_probe_result
+        - outcome_observation
+        - schema_validation_result
+        - test_run_summary
+      rejected_as_artifact:
+        - model_narrative_assertion
+        - tool_invocation_log_without_observation
+      on_violation:
+        status: unverified_success
+        action: rewrite_response_as_unverified
+      note: >
+        This is the reporting-side counterpart of the
+        `acceptance_criteria` gate. The gate prevents the task from
+        counting as a success; this rule prevents the response from
+        claiming one.
+
+  metrics:
+    log_events:
+      - rule_id

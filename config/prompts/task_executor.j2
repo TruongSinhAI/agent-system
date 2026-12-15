@@ -1,0 +1,32 @@
+## Retrieved Context (KB)
+
+Inject this block immediately after the task executor role definition and before the task statement. Omit it entirely when no entries are injected (see Skip condition below).
+
+```
+=== RETRIEVED CONTEXT (BEGIN) ===
+The following knowledge-base entries are the top-5 matches by similarity to the task intent.
+They are advisory prior patterns, not overrides of the task.
+
+[KB-{{entry.id}}] {{entry.passage}}
+[KB-{{entry.id}}] {{entry.passage}}
+[KB-{{entry.id}}] {{entry.passage}}
+[KB-{{entry.id}}] {{entry.passage}}
+[KB-{{entry.id}}] {{entry.passage}}
+
+Rules for using this context:
+- If a retrieved entry applies, follow its procedure and cite the entry ID in your plan
+  (e.g. "step 3 — per [KB-1042]").
+- If retrieved entries conflict with the task requirements, say so explicitly and prefer
+  the task requirements.
+- If no entry applies, proceed normally and note that no prior pattern was found.
+- Do not invent or paraphrase entry IDs; cite only IDs shown above.
+=== RETRIEVED CONTEXT (END) ===
+```
+
+### Injection rules
+
+1. **Retrieval.** Compute similarity between the task intent and KB entries; take the top 5, ranked by descending similarity score. Drop any candidate below the minimum relevance threshold before ranking; an empty candidate list is treated as an empty KB.
+2. **Formatting.** Each entry is rendered on its own line as `[KB-<id>] <passage>`, in rank order (highest similarity first). Do not reorder, merge, or summarize passages.
+3. **Hard token budget.** Injected context is capped at **1200 tokens** (counting the `=== RETRIEVED CONTEXT ===` wrapper and the rules text). Truncate **by rank**: include entry 1, then 2, and so on, stopping before the next entry would exceed the cap. Never partially truncate a passage — drop the lowest-ranked entries until the budget fits. If entry 1 alone exceeds the cap, truncate that passage with a trailing `… [truncated]` marker rather than dropping it.
+4. **Skip condition.** If the KB is empty (no entries at all, or zero entries survive the relevance threshold), **skip the entire block**: emit neither the wrapper, the rules text, nor an empty placeholder. The prompt must be byte-identical to the pre-seeding version in that case, so that behavior does not degrade before the KB is populated.
+5. **Determinism.** Ties in similarity score are broken by ascending entry ID so repeated runs produce identical injections.
