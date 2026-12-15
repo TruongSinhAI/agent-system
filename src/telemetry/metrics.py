@@ -85,43 +85,4 @@ streamed, grepped, and loaded by the rollup without parsing the richer
 
 Field notes:
 
-* ``ts`` — the task's ``finished_at`` value, ISO-8601 UTC.  Rows are appended
-  in completion order, so the file is append-only and time-ordered.
-* ``duration_ms`` — the same wall-clock value written to ``duration_ms`` in
-  ``logs/metrics.jsonl``; the collector never recomputes it.
-* ``prompt_tokens`` / ``completion_tokens`` — prompt and completion tokens for
-  the task; ``token_in`` / ``token_out`` are the same quantities under the
-  short names used by the narrow row.
-* ``token_cost`` — priced cost of the task in USD, the same quantity as
-  ``estimated_cost_usd`` above, renamed for the narrow row.
-* ``tool_call_count`` — total tool invocations, including failed ones;
-  ``tool_calls`` is its alias.
-* ``retry_count`` — retries beyond the first attempt (``0`` means clean).
-* ``cache_hit`` — boolean, true when the task was served from the task cache
-  and no model call was made.  Cached tasks still emit a row, with
-  ``duration_ms`` near zero and both token counts ``0``; the rollup reports
-  them separately so a cache-heavy day does not read as a cheap-and-fast day.
-* ``outcome`` — the task's outcome label, copied verbatim from
-  ``outcome`` in ``logs/metrics.jsonl`` (``success``,
-  ``unverified_success``, ``degraded_success``, ``failure``, ``cancelled``).
-  This replaces the old single boolean ``success`` scalar: a task that
-  succeeded only after a degraded retry reports ``outcome:
-  "unverified_success"``, not a bare ``true``.
-* ``first_attempt`` — boolean, true when the task succeeded with zero retries
-  and no human escalation.  It is derived from ``retry_count == 0`` and the
-  absence of an escalation record, and is the sole input to the first-attempt
-  rate below.
-
-The collector is best-effort: a write failure is logged and never propagates
-into the task result, so telemetry can never fail a task.
-
-## MetricsCollector
-
-``MetricsCollector`` is the collector proper: it records six dimensions per
-task, not just pass/fail, so that "did it work", "what did it cost" and "how
-hard did it try" can be answered from the same row.  The dimensions are:
-
-* ``duration_ms`` — wall-clock duration of the task, copied from the
-  authoritative value already computed for ``logs/metrics.jsonl``.
-* ``prompt_tokens`` / ``completion_tokens`` — the two token counts for the
-  task, copied from
+* ``ts`` — the task's ``

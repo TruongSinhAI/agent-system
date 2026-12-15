@@ -3,8 +3,10 @@
 # v2: replaced the binary pass/fail criterion with a scored rubric.
 # v3: replaced the binary pass/fail success criterion with a graded
 #     quality_score in [0, 1] derived from three sub-checks.
+# v4: added soft-failure detection so the success metric is not binary;
+#     introduced the composite clean_success_rate metric and its alert.
 
-success_definition_version: 3
+success_definition_version: 4
 
 success_criteria:
   quality_score:
@@ -47,6 +49,54 @@ success_criteria:
     required: true
     description: End-to-end task latency is at or below the p95 latency target.
 
+# Soft-failure detection: a task can be a hard success (quality_score >=
+# threshold, no guard failure) and still carry one or more soft-failure
+# flags. Soft failures do not demote the task to 'degraded', but they remove
+# it from the clean_success_rate numerator.
+soft_failure_detection:
+  enabled: true
+  semantics: >
+    Each rule is evaluated independently per task and emits a boolean flag.
+    Flags are non-fatal: they never change the hard success/failure verdict,
+    they only exclude the task from clean_success_rate.
+  rules:
+    output_empty:
+      type: boolean
+      description: >
+        True when the task produced no deliverable, or every deliverable is
+        empty or whitespace-only.
+    output_truncated:
+      type: boolean
+      description: >
+        True when output ends mid-structure (unclosed delimiter, unterminated
+        JSON/YAML, cut sentence) or when a stream/finish reason indicates
+        truncation rather than natural completion.
+    tool_call_retried:
+      type: integer
+      min: 0
+      threshold: 2
+      description: >
+        True when any single tool call was retried 2 or more times within the
+        same task.
+    duration_exceeds_3x_class_p95:
+      type: boolean
+      description: >
+        True when end-to-end task duration exceeds 3x the p95 duration of the
+        task's class.
+    tokens_exceed_3x_class_p95:
+      type: boolean
+      description: >
+        True when total token consumption exceeds 3x the p95 token count of
+        the task's class.
+    human_override_flagged:
+      type: boolean
+      description: >
+        True when a human reviewer attaches an override flag to the task
+        (manual review, incident linkage, or explicit 'looks wrong' marker).
+  flag_collection: >
+    All fired flags are recorded per task in soft_failure_flags and retained
+    for the same window as quality_score.
+
 grading_rules:
   partial_success_threshold: 0.7
   partial_success_description: >
@@ -57,6 +107,28 @@ grading_rules:
   alert_description: >
     Raise an alert when the mean quality_score over the trailing 24h rolling
     window falls below 0.85.
+  clean_success_rate_threshold: 0.95
+  clean_success_rate_alert_window: 24h
+  clean_success_rate_alert_description: >
+    Raise an alert when clean_success_rate over the trailing 24h rolling
+    window drops below 0.95, even if hard success rate remains at 100%.
+    A 100% hard success rate must never be reported on its own as evidence
+    that no regression occurred.
+
+composite_metrics:
+  clean_success_rate:
+    type: float
+    range: [0.0, 1.0]
+    definition: >
+      Tasks with zero soft-failure flags divided by all tasks in the window.
+      A task counts in the numerator only when it is a hard success and every
+      soft_failure_detection rule is false.
+    numerator: tasks_with_no_soft_failure_flags
+    denominator: all_tasks_in_window
+    report_alongside: hard_success_rate
+    reporting_note: >
+      Always report clean_success_rate next to hard_success_rate; the two can
+      diverge, and divergence is the signal the metric exists to surface.
 
 status_reporting:
   success:
@@ -74,6 +146,12 @@ status_reporting:
     description: >
       An invalid output is reported as 'degraded' as well, but is excluded
       from quality_score aggregation.
+  soft_failure:
+    condition: any(soft_failure_flags) == true
+    description: >
+      A hard success carrying one or more soft-failure flags is still reported
+      as 'success', but is excluded from the clean_success_rate numerator and
+      listed in the soft-failure breakdown.
 
 migration:
   baseline_version: 1
@@ -84,5 +162,7 @@ migration:
     Pre-v2 baseline is 654 tasks at 100% success under the old binary
     criterion. That figure is not comparable to graded results and must not
     be silently diffed against them; report baseline and graded numbers
-    separately until a graded baseline is established.
+    separately until a graded baseline is established. The 100% baseline also
+    predates soft-failure detection, so it has no clean_success_rate
+    counterpart and must not be compared against one.
 ```

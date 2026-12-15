@@ -9,6 +9,12 @@ backfilling the last 7 days of run logs (1005 tasks), so it starts with 1005 rec
 dedupe/rollup step then collapses into ~20-50 distinct pattern entries. The health report
 now carries a `kb_stats` block so `Total entries: 0` can no longer occur silently.
 
+The empty base is now bootstrapped by an auto-capture pipeline: after every successful task a structured record
+`{task_id, intent, tool_sequence, params_hash, duration_ms, tokens, outcome_signature}` is appended to
+`knowledge/base.jsonl`, a nightly dedupe/cluster step promotes recurring patterns (same `intent` + same
+`tool_sequence` appearing >= 3 times) into distilled `playbook` entries, and the first 20 entries are seeded from
+today's 1041 successful tasks so the base is non-empty from day one.
+
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
 - Versioned store: `src/knowledge/store.py` — the JSONL store that owns the record schema, upsert, retrieval, promotion, and eviction
@@ -21,6 +27,11 @@ now carries a `kb_stats` block so `Total entries: 0` can no longer occur silentl
 - Automatic writer: after every task completes, appends one structured entry
   `{task_type, input_signature, approach_taken, tool_sequence, duration_ms, outcome, timestamp}` to
   `knowledge/base.jsonl` (see below)
+- Auto-capture record: after every successful task, appends one structured record
+  `{task_id, intent, tool_sequence, params_hash, duration_ms, tokens, outcome_signature}` to `knowledge/base.jsonl`
+- Nightly dedupe/cluster: promotes recurring patterns — same `intent` + same `tool_sequence` appearing >= 3 times —
+  into distilled `playbook` entries `{pattern_id, trigger, recommended_recipe, confidence, hit_count}`
+- Seed: the first 20 entries are seeded from today's 1041 successful tasks so the base is non-empty from day one
 - Dedupe/rollup: collapses entries sharing the same `task_type` + `input_signature` into a single entry carrying
   `occurrence_count` and `median_duration`, so the file stays O(distinct patterns) instead of O(tasks)
 - Backfill: the last 7 days of logs are replayed through the writer + rollup to create the initial ~20-50 pattern
@@ -52,3 +63,29 @@ now carries a `kb_stats` block so `Total entries: 0` can no longer occur silentl
 - `tool_calls` — ordered list of tools invoked
 - `duration_ms` — integer wall-clock duration
 - `tokens` —
+
+## Auto-capture pipeline
+
+After every successful task, one structured record is appended to `knowledge/base.jsonl`:
+
+```json
+{"task_id": "<uuid>", "intent": "<intent slug>", "tool_sequence": ["..."], "params_hash": "<sha256(normalized params)>", "duration_ms": 0, "tokens": 0, "outcome_signature": "<sha256(outcome + errors)>"}
+```
+
+- `task_id` — identifier of the completed task that produced the record
+- `intent` — the intent slug the task was routed to
+- `tool_sequence` — ordered list of tools invoked by the task
+- `params_hash` — hash of the normalized parameters, used to group near-identical calls
+- `duration_ms` — integer wall-clock duration of the task
+- `tokens` — total tokens consumed
+- `outcome_signature` — hash of the outcome plus any errors, so failures never match a success pattern
+
+A nightly dedupe/cluster step then promotes recurring patterns — the same `intent` combined with the same
+`tool_sequence` appearing >= 3 times — into distilled `playbook` entries:
+
+```json
+{"pattern_id": "<uuid>", "trigger": "<intent + tool_sequence condition>", "recommended_recipe": "<distilled steps>", "confidence": 0.0, "hit_count": 0}
+```
+
+- `pattern_id` — stable identifier for the distilled playbook entry
+- `trigger` — the condition (intent + tool sequence) that selects this playbook

@@ -1,0 +1,48 @@
+# Task Prompt Template
+
+## Retrieval Slot
+
+```
+{knowledge_context}
+```
+
+Retrieval configuration:
+
+- **Source:** `knowledge/base.jsonl`
+- **Method:** similarity search over entry `intent` field, ranked against the current task description
+- **Limit:** top-3 entries by intent match
+- **Budget:** capped at 400 tokens; truncate on entry boundary, never mid-entry
+- **Empty result:** slot resolves to `(no playbook matched)`
+
+## Prompt Body
+
+```
+TASK: {task_description}
+
+RELEVANT PLAYBOOKS:
+{knowledge_context}
+
+If a matched playbook exists, follow its recipe unless evidence contradicts
+it; otherwise proceed freely and flag the task as novel.
+```
+
+## Post-Task Hook
+
+After task completion, write one record per task to `knowledge/hook_log.jsonl`:
+
+```json
+{
+  "task_id": "{task_id}",
+  "playbook_ids": ["..."],
+  "playbook_outcome": "followed | overridden | irrelevant",
+  "override_reason": "null unless outcome == overridden",
+  "novel_flag": true,
+  "timestamp": "{iso8601}"
+}
+```
+
+Outcome semantics:
+
+- `followed` — recipe was applied as written
+- `overridden` — recipe was matched but evidence contradicted it; `override_reason` required
+- `irrelevant` — no entry matched, or matched entries did not apply; `novel_flag` set true
