@@ -114,3 +114,49 @@ Each telemetry line carries the per-task performance fields only:
 
   * ``latency_p50`` / ``latency_p95`` / ``latency_p99`` (ms)
   * ``token_in`` / ``token_out``
+
+Per-task record stream
+----------------------
+The task runner itself is instrumented to emit one record per task into::
+
+    metrics/tasks.jsonl
+
+This is the authoritative per-task stream; the daily and telemetry files above
+are derived from it. Each line is a single JSON object with the following
+fields:
+
+  * ``task_id`` -- stable identifier for the task instance
+  * ``task_type`` -- the runner's task-type label, the grouping key for every
+    per-type aggregate
+  * ``started_at`` -- ISO-8601 start timestamp (UTC)
+  * ``duration_ms`` -- raw wall-clock duration sample for the task
+  * ``p50_duration_ms`` / ``p95_duration_ms`` -- rolling p50/p95 duration for
+    the task's ``task_type``, maintained by the runner from a bounded window of
+    recent raw samples; these are convenience mirrors, not the source of truth
+  * ``token_in`` / ``token_out`` -- raw token counts for the task
+  * ``estimated_cost_usd`` -- cost estimate derived from the token counts and
+    the current per-model pricing table
+  * ``retry_count`` -- number of retries consumed by the task
+  * ``tool_call_count`` -- number of tool invocations made by the task
+  * ``verification_passed`` (bool) -- whether the output checker accepted the
+    task output
+
+Like the daily stream, this file is append-only and stores raw samples only;
+percentiles and rates are recomputed at read time.
+
+Reporting and dashboard
+-----------------------
+``src/metrics/report.py`` exposes the read side of the telemetry layers:
+
+  * ``daily_summary()`` -- reads ``metrics/tasks.jsonl`` (falling back to
+    ``metrics/daily.jsonl`` when the per-task stream is absent) and returns the
+    per-day summary: ``tasks_attempted``, ``tasks_completed``,
+    ``tasks_failed``, ``tasks_timeout``, ``tasks_skipped``,
+    ``success_rate``, ``first_pass_rate``, ``retry_rate``, ``near_miss_rate``,
+    p50/p95 latency per ``task_type``, and cost per 100 tasks. Every rate is
+    returned alongside its denominator.
+  * ``dashboard()`` -- renders the terminal widget described below.
+
+The ``--dashboard`` flag prints a four-panel terminal widget:
+
+ 

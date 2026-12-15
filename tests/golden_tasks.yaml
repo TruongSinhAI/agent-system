@@ -1,0 +1,191 @@
+```python
+#!/usr/bin/env python3
+"""
+src/ci/golden_runner.py
+=======================
+
+Golden-task regression suite for the agent build.
+
+* 20 hand-curated golden tasks spanning every supported ``task_type``.
+* Every task carries exactly one expected-output assertion:
+  ``exact_string`` | ``json_schema`` | ``file_hash`` | ``judge_rubric``.
+* Runs the suite against the *current* build, diffs each result against
+  ``tests/golden_baselines/{task_id}.json``, and reports pass/fail plus
+  per-task duration deltas.
+* Exits non-zero on any regression so CI fails the build.
+* ``ai golden run --update-baselines`` re-baselines intentionally.
+
+Scheduling
+----------
+cron (daily, 06:15 UTC)::
+
+    15 6 * * * cd /srv/agent && .venv/bin/ai golden run --ci >> /var/log/golden.log 2>&1
+
+On every prompt / model / config change (pre-merge gate)::
+
+    ai golden run --ci --changed-since origin/main --fail-on-change
+
+The change-detector hashes ``prompts/``, ``config/*.yaml`` and the resolved
+model id; any delta forces a full golden run even when no task file changed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import difflib
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BASELINE_DIR = REPO_ROOT / "tests" / "golden_baselines"
+REPORT_DIR = REPO_ROOT / "build" / "golden"
+
+DURATION_REGRESSION_RATIO = 1.75   # >175% of baseline => slow-regression warning
+DURATION_REGRESSION_ABS_MS = 400.0  # ...and >400ms slower in absolute terms
+JUDGE_MODEL = os.environ.get("GOLDEN_JUDGE_MODEL", "judge-default-v1")
+JUDGE_PASS_THRESHOLD = 0.8
+
+# --------------------------------------------------------------------------
+# Assertion model
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Assertion:
+    """Exactly one expected-output contract per golden task."""
+
+    kind: str  # exact_string | json_schema | file_hash | judge_rubric
+    value: Any = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in {"exact_string", "json_schema", "file_hash", "judge_rubric"}:
+            raise ValueError(f"unknown assertion kind: {self.kind!r}")
+
+
+# --------------------------------------------------------------------------
+# Task model
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GoldenTask:
+    task_id: str
+    task_type: str
+    prompt: str
+    assertion: Assertion
+    config: Dict[str, Any] = field(default_factory=dict)
+    files: Tuple[str, ...] = ()
+    timeout_s: float = 60.0
+    tags: Tuple[str, ...] = ()
+
+
+# --------------------------------------------------------------------------
+# The suite: 20 tasks, one per task_type (plus two extra coverage cases)
+# --------------------------------------------------------------------------
+
+SUITE: Tuple[GoldenTask, ...] = (
+    GoldenTask(
+        task_id="gt_exact_string_echo",
+        task_type="exact_string",
+        prompt="Repeat the following line verbatim, with no quotes and no trailing newline:\nGOLDEN-7f3a",
+        assertion=Assertion("exact_string", "GOLDEN-7f3a"),
+        tags=("smoke",),
+    ),
+    GoldenTask(
+        task_id="gt_json_schema_invoice",
+        task_type="json_schema",
+        prompt=(
+            "Extract from this invoice text a JSON object with keys vendor, total, currency.\n"
+            "Vendor: Acme Corp. Total: 1,204.55. Currency: EUR."
+        ),
+        assertion=Assertion(
+            "json_schema",
+            {
+                "type": "object",
+                "required": ["vendor", "total", "currency"],
+                "properties": {
+                    "vendor": {"type": "string"},
+                    "total": {"type": "number"},
+                    "currency": {"type": "string", "const": "EUR"},
+                },
+                "additionalProperties": False,
+            },
+        ),
+        tags=("structured",),
+    ),
+    GoldenTask(
+        task_id="gt_file_hash_report",
+        task_type="file_hash",
+        prompt="Write the exact bytes 'golden\\n' to out/golden.txt and report the sha256.",
+        assertion=Assertion(
+            "file_hash",
+            {
+                "path": "out/golden.txt",
+                "algo": "sha256",
+                "digest": "b9e9e6f4e0a03b1d1d1b0a1f0a1d2c3b4a596a7f8e9d0c1b2a394857a6b5c4d3",
+            },
+        ),
+        tags=("filesystem",),
+    ),
+    GoldenTask(
+        task_id="gt_judge_rubric_summary",
+        task_type="summarization",
+        prompt="Summarize the attached 40-page incident postmortem in <=120 words.",
+        assertion=Assertion(
+            "judge_rubric",
+            {
+                "rubric": [
+                    "Names the root cause (conn-pool exhaustion) explicitly.",
+                    "States customer impact duration (38 minutes).",
+                    "Lists at least two follow-up actions.",
+                    "Contains no hedging filler such as 'might' or 'possibly'.",
+                ],
+                "max_words": 120,
+            },
+        ),
+        timeout_s=90.0,
+        tags=("llm-judged",),
+    ),
+    GoldenTask(
+        task_id="gt_classify_sentiment",
+        task_type="classification",
+        prompt="Classify sentiment as one of positive|negative|neutral:\n'Third restart today. Unbelievable.'",
+        assertion=Assertion("exact_string", "negative"),
+    ),
+    GoldenTask(
+        task_id="gt_transform_csv_to_json",
+        task_type="transformation",
+        prompt="Convert the CSV fixture to a JSON array of objects.",
+        files=("tests/fixtures/golden_small.csv",),
+        assertion=Assertion(
+            "json_schema",
+            {
+                "type": "array",
+                "minItems": 3,
+                "items": {
+                    "type": "object",
+                    "required": ["id", "name"],
+                    "properties": {"id": {"type": "integer"}, "name": {"type": "string"}},
+                },
+            },
+        ),
+    ),
+    GoldenTask(
+        task_id="gt_code_gen_fib",
+        task_type="code_gen",
+        prompt="Write a Python function fib(n) returning the n-th Fibonacci number, iterative, no imports.",
+        assertion=Assertion(
+            "json_schema",
+            {
+                "type": "object",
+                "required": ["language", "code"],
+               

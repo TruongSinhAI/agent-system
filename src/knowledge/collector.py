@@ -30,6 +30,38 @@ the completion path never waits on the KB write::
 
     install_auto_ingest(executor)
 
+Knowledge collector
+-------------------
+:func:`KnowledgeCollector` is the post-task hook that writes one JSON entry per
+completed task to ``knowledge/entries/{YYYY-MM-DD}/{task_id}.json``, where the
+date directory is the task's local completion date and ``task_id`` is the
+executor-assigned identifier.  Each entry has the schema
+``{"task_id", "timestamp", "task_type", "prompt_hash", "inputs_summary",
+"output_hash", "tool_calls", "duration_ms", "token_in", "token_out",
+"retry_count", "success"}``, with ``inputs_summary`` truncated to 500
+characters, ``output_hash`` the SHA-256 of the final output, and ``tool_calls``
+an ordered list of ``{"name", "args_keys", "duration_ms", "status"}`` objects
+(only the argument *keys* are recorded, never the values, so no secrets reach
+disk).  ``success`` mirrors the task's terminal status.
+
+Deduplication is by ``prompt_hash``: before writing, the collector checks the
+day's index for an entry with the same hash, and on a match increments
+``occurrences`` and appends the new run to ``variants[]`` instead of writing a
+second file, so repeated identical prompts accumulate evidence in one place
+rather than producing one file per run.
+
+:func:`KnowledgeCollector.bootstrap` backfills the collector from the existing
+task log so the knowledge base is seeded immediately rather than waiting for
+future runs; it walks the log newest-first and stops after ``limit`` (200 by
+default) tasks, applying the same deduplication rule, and is idempotent so a
+second bootstrap only adds tasks not already present::
+
+    from src.core.knowledge import KnowledgeCollector
+
+    collector = KnowledgeCollector("knowledge/entries")
+    collector.bootstrap(limit=200)
+    collector.install(executor)
+
 Auto-extraction pipeline
 ------------------------
 :func:`auto_extract` is the end-of-day distillation pass that runs against the

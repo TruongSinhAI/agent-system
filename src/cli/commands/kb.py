@@ -1,4 +1,4 @@
-"""Command-line entry point.
+Command-line entry point.
 
 Command groups
 --------------
@@ -21,14 +21,16 @@ Command groups
                                        confidence, ``hit_count``, age and a
                                        one-line recipe summary per entry
             ``kb search '<query>' --top-k 5``
-                                       semantic + keyword lookup over KB entries
-                                       and prints the similarity score alongside
-                                       every hit: dense embeddings are fused with
-                                       BM25 keyword scores (reciprocal-rank
-                                       fusion) so that exact terminology and
-                                       paraphrases both surface; returns the top
-                                       5 entries with their similarity score,
-                                       confidence, type, source task and tags
+                                       BM25 keyword or embedding search over KB
+                                       entries and prints the similarity score
+                                       alongside every hit: dense embeddings are
+                                       fused with BM25 keyword scores
+                                       (reciprocal-rank fusion) so that exact
+                                       terminology and paraphrases both surface;
+                                       returns the top 5 entries with their
+                                       similarity score, confidence, type,
+                                       ``task_id``, the number of occurrences of
+                                       the matched terms and tags
             ``kb promote <id> --to core``
                                        move an entry between tiers: ``--to core``
                                        stamps the entry as a blessed/core recipe
@@ -38,9 +40,13 @@ Command groups
                                        archive every entry idle for more than N
                                        days to ``knowledge/archive/`` (nothing is
                                        deleted); prints the archived ids
-            ``kb stats``               print the entry count, the number of
+            ``kb stats``               print the entry count, the growth rate over
+                                       the last 7 and 30 days, the number of
                                        entries created this week, the top 10
-                                       entries by ``hit_count`` and the 10
+                                       entries by ``hit_count``, the top 10
+                                       ``task_type``s by entry volume together
+                                       with the median duration and median token
+                                       cost per task_type, and the 10
                                        highest-frequency task signatures that
                                        have no matching entry -- the
                                        "coverage gaps"
@@ -62,6 +68,19 @@ Command groups
             ``kb export --format md``  generate a human-readable runbook from the
                                        blessed recipes, e.g.
                                        ``kb export --format md > docs/runbook.md``
+            ``kb export --format jsonl --out <path>``
+                                       emit every entry as one JSON object per
+                                       line (id, signature, tags, confidence,
+                                       ``hit_count``, ``task_type``, duration,
+                                       token cost, recipe body) for feeding an
+                                       external analyst; the file is created or
+                                       truncated and the entry count is printed
+            ``kb digest --since 7d``   cluster the entries created since ``--since``
+                                       by ``task_type`` and emit the 3 most
+                                       frequent tool-call sequences per cluster
+                                       plus any ``task_type`` whose median
+                                       duration rose by more than 25%
+                                       week-over-week (flagged as a regression)
             ``kb promote --min-reuse 3``  mark high-reuse recipes as "blessed" so
                                        they can be auto-injected into prompts
             ``kb query "<text>"``      semantic search over knowledge-base entries;
@@ -81,6 +100,8 @@ output programmatically:
     python -m src.cli kb gaps --export gaps.md
     python -m src.cli kb ingest knowledge/incoming.jsonl
     python -m src.cli kb prune --older-than 90d --min-score 0.5 --dry-run
+    python -m src.cli kb digest --since 7d
+    python -m src.cli kb export --format jsonl --out knowledge/export.jsonl
     python -m src.cli kb promote --min-reuse 3
     python -m src.cli kb query "how should I retry a flaky http call" \
         --task-type http --top-k 5 --json
