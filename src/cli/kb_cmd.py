@@ -136,3 +136,19 @@ frequently reused guidance into the standing procedure set.
 ``kb export --format markdown --out docs/playbook.md`` serialises the KB as a
 Markdown playbook and writes it to the given path, producing a reviewable
 document of the current curated guidance.
+
+A ``kb`` subcommand group with four verbs is registered in the main
+argparse/click entrypoint alongside the existing commands::
+
+    kb seed [--days 30]
+    kb query <text> [--top-k 5]
+    kb stats
+    kb prune --stale-days 90
+
+``kb seed`` backfills entries from the last ``30`` days of task logs using the
+new extractor, so a fresh install starts from a populated base instead of an
+empty one.  ``kb query <text> --top-k 5`` performs BM25 retrieval with an
+optional embedding backend for hybrid ranking and prints, for each hit, the
+entry, its occurrence count and its confidence.  ``kb stats`` reports the entry
+count broken down by ``task_type``, the top 10 most-reused entries and the stale
+entries older than ``30`` days.  ``kb prune --stale-days

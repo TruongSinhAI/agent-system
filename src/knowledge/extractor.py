@@ -94,67 +94,50 @@ without bound.
     # src/core/scheduler.py
     extractor.wire_into_scheduler(scheduler)   # runs once per completed task
 
-Success-pattern extraction (nightly)
-------------------------------------
+Post-task extractor (``PostTaskExtractor``)
+-------------------------------------------
 
-The three extractors above are event-driven and only ever look at one task
-record at a time.  ``SuccessPatternExtractor`` is the batch counterpart: it
-runs **once per night** over the whole task store and mines the tasks that
-worked, so that repeatable wins are captured as first-class knowledge rather
-than being rediscovered by hand.
+The three extractors above are *conditional*: each one fires only when its
+trigger pattern is present, so a quiet day of ordinary successful work can
+leave the store empty.  ``PostTaskExtractor`` is the unconditional
+counterpart.  It is registered in the task completion hook and runs for
+**every finished task**, emitting exactly one ``KnowledgeEntry`` per task
+result so that a 756-task day produces up to 756 candidate entries instead of
+0.
 
-Clustering is by the pair ``(intent_embedding, tool_sequence)`` -- the dense
-vector of the task's intent prompt plus the ordered tool-call sequence,
-normalized for argument names.  A cluster is kept only when it has
-**>= 3 occurrences and a 100% success rate** across those occurrences; a
-single failure anywhere in the cluster disqualifies it, since a pattern that
-occasionally breaks is not yet a pattern worth injecting.  Surviving clusters
-are emitted as typed entries::
+Each entry carries the full shape of the task that produced it::
 
-  * ``pattern``  -- the reusable tool sequence itself: the ordered steps with
-    their normalized argument schemas, so a later task can replay the exact
-    call chain instead of re-deriving it;
-  * ``template`` -- the winning prompt/output skeleton, with the varying parts
-    masked as ``{variables}`` (identifiers, paths, timestamps, literals), so
-    the skeleton can be re-filled for a new instance of the same intent;
-  * ``stat``     -- the measured **median latency and median cost per task
-    type** for the cluster, used as the baseline that the latency check in
-    ``ResolutionExtractor`` compares against.
+  * ``task_type``        -- the classifier label for the work (e.g.
+                           ``db.migrate``, ``report.render``);
+  * ``chain``            -- the tool/agent chain actually used, in order,
+                           with the agent that invoked each step;
+  * ``input_signature``  -- the normalized prompt hash plus the parameter
+                           schema (names, types, required flags) with values
+                           masked, so two calls that differ only in
+                           identifiers still match;
+  * ``duration``         -- wall-clock seconds for the whole task;
+  * ``token_cost``       -- total tokens billed across the chain;
+  * ``retry_count``      -- attempts beyond the first;
+  * ``what_worked``      -- a one-line summary derived from the final output
+                           (the closing action plus its verified effect), not
+                           from the prompt.
 
-Entries are stored as JSONL at ``data/kb/patterns.jsonl`` -- deliberately a
-separate store from ``entries.jsonl``, because patterns are derived from many
-tasks at once and are re-derived nightly rather than appended per event::
+Entries are appended to ``kb/entries.jsonl`` and **deduped on
+``(task_type, input_signature)``**: a repeat of an already-seen task shape
+does not add a line, it increments ``occurrences`` on the existing entry and
+re-derives ``confidence`` upward from the observed success rate, so repeated
+identical task shapes collapse into a single high-confidence entry rather
+than a pile of near-duplicates.  A differing shape -- even one character of
+schema drift -- is a new entry.
 
-    {
-      "id": "sp_41b7e0c9",
-      "type": "pattern",               # pattern | template | stat
-      "intent": [0.02, 0.44, ...],     # intent_embedding of the cluster
-      "steps": ["db.migrate", "db.verify", "db.commit"],
-      "template": "migrate {table} with {strategy} under {lock_window}",
-      "sample_task_ids": ["task_20240612_0141", "task_20240618_0902",
-                          "task_20240621_1130"],
-      "occurrences": 7,
-      "first_seen": "2024-06-12T09:14:07Z",
-      "last_seen": "2024-06-21T11:30:44Z",
-      "confidence": 0.83
-    }
+    from learning.ingest import PostTaskExtractor, KnowledgeEntry
 
-``confidence`` is derived from cluster size and tightness (how tightly the
-member intent embeddings cluster around their centroid), not from recency.
-The store is **capped at 500 entries**; when a nightly run would exceed the
-cap, the least-used entries are evicted **LRU by ``occurrences``** -- ties
-broken by oldest ``last_seen`` -- so the patterns that keep paying off
-survive and the one-shot wins fall off.
+    post_task = PostTaskExtractor(entries_path="kb/entries.jsonl")
 
-    from learning.ingest import SuccessPatternExtractor
+    # the public surface: one task result in, one entry out
+    entry = post_task.run(task_result)
+    assert isinstance(entry, KnowledgeEntry)
+    # entry.task_type, entry.chain, entry.input_signature, entry.duration,
+    # entry.token_cost, entry.retry_count, entry.what_worked, entry.occurrences
 
-    patterns = SuccessPatternExtractor(
-        tasks_path="data/tasks/records.jsonl",
-        patterns_path="data/kb/patterns.jsonl",
-        min_occurrences=3,        # cluster must occur >= 3 times
-        require_clean=True,       # 100% success rate across occurrences
-        max_entries=500,          # LRU eviction by occurrences past this
-    )
-
-    # nightly job: cluster, filter, emit typed entries, evict to cap
-    emitted = patterns.run()      # [{id, type, ...}, ...
+    # registered in the task lifecycle as a non-blocking post

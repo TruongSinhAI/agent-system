@@ -12,6 +12,15 @@ to go quiet, it watches for the degradation that precedes silence — slipping
 success rates, latency regressions, tasks that "succeed" by returning nothing,
 capture shortfalls against completed work, and day-over-day volume collapse.
 
+The **soft-failure** group that follows exists because success rate alone is a
+binary lie: a task that retries four times, runs 6× its normal duration, burns
+2× the tokens, or comes back truncated at the size cap all still land in
+`pipeline_successes_total`. None of them page. Each is tagged on the task
+record as a `soft_failure_reasons` label, mirrored into the `soft_failure` log
+stream, and rolled up daily as `soft_failure_rate` alongside per-task_type
+p50/p95 latency so the digest can show "99.4% success, but 11% of those were
+soft."
+
 ```yaml
 # ops/alerting-rules/data-absence.yaml
 #
@@ -26,17 +35,4 @@ capture shortfalls against completed work, and day-over-day volume collapse.
 #                                                     {empty, trivial, substantive}
 #   pipeline_tokens_total{task_type}                  counter, monotonic
 #   validation_steps_total{task_type}                 counter, monotonic
-#   retrieval_requests_total{outcome}                 counter; outcome in
-#                                                     {hit, partial, miss}
-#   task_type_declared                                gauge, 1 per known task type
-#
-# All rules are `severity: warning` and carry a `digest_*` label so the
-# digest router (alertmanager: route.match.digest = true) batches them into the
-# single daily ops digest instead of paging. No rule in this file pages.
-
-groups:
-  - name: data-absence.rules
-    interval: 5m
-    rules:
-      # ---------------------------------------------------------------------
-      # (a) Nothing new has been captured in a week
+#   retrieval_requests_total{outcome}                 counter; outcome
