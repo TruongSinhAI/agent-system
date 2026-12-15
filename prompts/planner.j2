@@ -1,0 +1,10 @@
+PREVIOUS SUCCESSFUL PLANS FOR SIMILAR INPUTS
+{%- for entry in top_k_similar %}
+{{ loop.index }}. Query: "{{ entry.query }}"
+   Tool sequence: {{ entry.tools | join(" -> ") }}
+   Median duration: {{ entry.median_duration }}s
+{%- endfor %}
+
+If a listed plan matches the current input, reuse its tool sequence and skip exploratory steps; otherwise state that no prior plan applies.
+
+<!-- The block above is rendered only when get_similar() returns matches; when the KB has no match the section is left empty and planner behavior is unchanged on cold start. -->
