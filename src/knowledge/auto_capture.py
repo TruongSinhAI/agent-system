@@ -13,30 +13,27 @@ holds 0 entries, so every run re-pays the cost of discovery. The pipeline below 
 Extraction
 ^^^^^^^^^^
 
-On completion the hook runs a lightweight extractor over the finished task and pulls six fields out
-of it -- ``trigger_pattern``, ``task_type``, ``winning_approach``, ``tools_used``,
-``pitfalls_avoided``, ``verification_step`` -- and normalizes them into a single structured record.
-Normalization lower-cases tool names, strips volatile arguments (timestamps, ids, absolute paths),
-and de-duplicates ``tools_used`` while preserving first-seen order, because the order in which
-tools were reached is part of the signal. ``trigger_pattern`` is the shortest stable phrase that
-would have matched this task at intake; ``verification_step`` is the check that made the result
-trustworthy, and is left empty rather than guessed at when the trace shows none was run. The
-extractor is deliberately cheap -- it reads from the task's existing trace and never re-runs a tool
--- and it fails open: an extraction error is logged and the completion path proceeds untouched.
+On completion the hook runs a lightweight extractor over the finished task and pulls the fields
+that go into the record -- ``trigger_pattern``, ``task_type``, ``winning_approach``,
+``tools_used``, ``pitfalls_avoided``, ``verification_step`` -- and normalizes them into a single
+structured record. Normalization lower-cases tool names, strips volatile arguments (timestamps,
+ids, absolute paths), and de-duplicates ``tools_used`` while preserving first-seen order, because
+the order in which tools were reached is part of the signal. ``trigger_pattern`` is the shortest
+stable phrase that would have matched this task at intake; ``verification_step`` is the check that
+made the result trustworthy, and is left empty rather than guessed at when the trace shows none
+was run. The extractor is deliberately cheap -- it reads from the task's existing trace and never
+re-runs a tool -- and it fails open: an extraction error is logged and the completion path
+proceeds untouched.
 
-Capture hook: on_task_success(entry)
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Record schema
+^^^^^^^^^^^^^
 
-The capture hook is registered on the task executor's success callback and invoked as
-``on_task_success(entry)`` once the task reports completion and before the executor returns to the
-caller. It receives one structured entry and decides whether that run is worth keeping::
+Every completed task persists exactly one record, whether or not it produced a usable entry::
 
     {
-      "task_signature":   [0.0213, -0.4471, 0.1180, "..."],
-      "tools_used":
-
-Reflection hook: capture(entry_type, task_id, payload)
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-A new module owns the write side of the knowledge base. It exposes a single function,
-``capture(entry_type, task_id, payload)``, where ``entry_type`` is
+      "task_id":             "t_01HQ...",
+      "task_type":           "file-edit",
+      "prompt_hash":         "9f2c1ab4",
+      "tool_calls":          ["read_file", "edit_file", "run_tests"],
+      "duration_ms":         48210,
+      "tokens_in":           
