@@ -40,3 +40,39 @@ failure_taxonomy:
       - escalated_count
       - abandoned_count
     reported_alongside: success_rate
+
+knowledge:
+  enabled: true
+  current_entry_count: 0
+  retrieval_status: inert_until_first_write_back
+  logging_priority:
+    primary: successes_with_verification_evidence
+    secondary: failures_and_recovery_paths
+    rationale: failure_log_is_empty_so_success_patterns_must_be_captured_first
+    failure_only_logging_is_not_allowed: true
+  write_back:
+    trigger: on_task_completion
+    applies_to: all_task_outcomes
+    required_fields:
+      - task_type
+      - approach_taken
+      - files_touched
+      - verification_result
+      - retries_used
+    verification_evidence_required_for_successes: true
+    skip_write_back_is_not_allowed: true
+  retrieval:
+    trigger: before_starting_a_task
+    query_by: task_type
+    top_n_prior_outcomes: 3
+    also_surface:
+      - recorded_failure_modes
+    include_successes_with_verification_evidence: true
+    empty_kb_action: proceed_with_task_and_flag_kb_miss_in_write_back
+  review:
+    trigger: after_7_days_of_accumulated_entries
+    accumulation_window_days: 7
+    action: promote_recurring_patterns_into_codified_rules_in_this_file
+    target: this_file
+    recurring_pattern_definition: pattern_observed_across_multiple_knowledge_entries
+    review_must_not_be_skipped_while_entries_exist: true

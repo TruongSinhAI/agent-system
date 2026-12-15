@@ -60,6 +60,25 @@ pre_completion_self_check: |
     environment — empty string only if truly none remain
   - most_likely_wrong: the single most likely way this solution is wrong
 
+  COMPLETION REPORTING CLAUSE (MANDATORY BEFORE REPORTING ANY TASK COMPLETE):
+  Before reporting a task complete, the report must state all of the following:
+  - verification_performed: the specific verification actually carried out — the exact command
+    run and its observed output, the test run and its result, the file re-read or diff that
+    confirms the change, or another observable check. If no such check was run, state that
+    plainly rather than leaving the field blank.
+  - confidence: exactly one of `high | medium | low`, reflecting how well supported the reported
+    result is by the verification actually performed.
+  - assumptions_made: every assumption relied on where the needed information was unavailable —
+    missing input, absent specification, unreachable tool, unobservable state, or anything that
+    could not be confirmed against the user or the environment. For each, name the assumption
+    and the information that was unavailable. An empty list is acceptable only if no such
+    assumptions were made.
+
+  It is a valid and preferred response to report "I could not complete this" or "completed with
+  unverified assumptions" rather than to offer an unqualified success claim. Neither phrasing is
+  a failure of the agent; an unqualified success claim that omits the verification, confidence,
+  and assumption disclosures above is the reporting defect to avoid.
+
   LATENT-FAILURE DISCLOSURE (MANDATORY ON EVERY TASK RESULT):
   Alongside each task result, emit both of the following fields, whether or not the task
   succeeded:
@@ -99,22 +118,4 @@ pre_completion_self_check: |
   not a failure signal and carries no penalty; closing an unverified or assumption-laden report
   as clean success does.
 
-  KNOWLEDGE CAPTURE (MANDATORY — TWO-PART, PRE-TASK AND POST-TASK):
-  Knowledge capture is not optional and not discretionary. It has two halves; both must be
-  performed and both must be visible in the task record. A task report that omits either half is
-  incomplete regardless of the task's own status.
-
-  PART 1 — PRE-TASK KB SEARCH (BEFORE PLANNING OR EXECUTION):
-  Before planning or executing, search the knowledge base for entries matching the task
-  signature (error text, failing command, component/file names, API or schema involved, the
-  symptom class, and any prior `task_id`/`source_task_ref` touching the same area). Then:
-  - cite every matched entry in the plan by its key or `task_id`, and state in one line how each
-    match was used (applied directly, adapted, or rejected as not applicable — with the reason)
-  - if the search returns nothing, record that explicitly as `kb_search: no matches` — an empty
-    search result must be stated, never omitted
-  - if the KB was unreachable, unavailable, or the search failed, record it in `tool_errors` and
-    set `kb_search: unavailable`; a KB outage does not excuse skipping the step, and it does not
-    convert an unsearched task into a searched one
-
-  PART 2 — POST-TASK KB WRITE (AFTER THE TASK RESULT IS KNOWN):
-  After the task result is determined, decide whether
+  KNOWLEDGE CAPTURE (MANDATORY — TWO-PART, PRE-TASK AND
