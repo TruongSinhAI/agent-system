@@ -2,20 +2,22 @@
 
 Append-only JSONL store of reusable task insights. One record per line.
 
-The store is seeded by an auto-populated distillation pipeline: a `kb_ingest` step runs at the end of every successful
-task and appends one structured record to `knowledge/base.jsonl`, and the first 50 entries are distilled from today's
-897 successful tasks so the base is never empty again. A nightly compaction job then clusters those records by intent
-similarity and promotes the clusters into consolidated playbooks, so the KB grows from successes, not only failures.
+The store is seeded by an auto-populated distillation pipeline: a capture step runs at the end of every successful
+task and appends one structured record to `knowledge/base.jsonl`, and a nightly compaction job then clusters those
+records by task-type signature and emits distilled entries, so the KB grows from successes, not only failures.
 
 - File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (structured post-task records)
-- `kb_ingest` step: runs at the end of every successful task and writes one JSONL record per task to
-  `knowledge/base.jsonl` with `{task_id, intent, tool_sequence, args_hash, outcome, duration_ms, tokens, reused_from}`
-- Seeding: the first 50 entries are distilled from today's 897 successful tasks, so the base is never empty
+- Capture step: runs at the end of every successful task and writes one JSONL record per task to
+  `knowledge/base.jsonl` with `{task_id, ts, type, inputs_hash, plan, tools_used, duration_ms, tokens, outcome, retry_count}`
+- Seeding: the base starts empty and is auto-populated by that pipeline; the first 50 entries are distilled from
+  today's 897 successful tasks, so the base is never empty
 - Playbooks: `knowledge/playbooks/<intent_slug>.md` (consolidated entries emitted by `kb-compact`)
-- Compaction job: nightly `kb-compact`, clusters records by intent similarity (embedding cosine > 0.85) and emits
-  consolidated playbooks to `knowledge/playbooks/<intent_slug>.md` containing the canonical tool sequence, required
-  preconditions, and observed failure-free parameter ranges; raw records stay in `knowledge/base.jsonl`
+- Compaction job: nightly `kb-compact`, clusters records by task-type signature and emits distilled entries of the
+  form `{key: '<task_type>::<condition>', value: '<what worked>', confidence: n/906, last_verified}`; raw records stay
+  in `knowledge/base.jsonl`
+- Retrieval hook: before planning a new task, queries the base by task-type and injects the top-3 highest-confidence
+  entries into the system prompt as a `prior art` block
 - Cap: 5,000 entries
 - Eviction: LRU by `last_used_at` — the least-recently-used entries are dropped first when the cap is hit
 
@@ -31,6 +33,28 @@ One record per line, no updates in place — a re-run appends, never rewrites:
 - `confidence` — float in `0..1`
 - `hits` — integer counter of times the entry has been applied
 - `last_used` — timestamp of the most recent application
+
+## Capture pipeline
+
+After every task completes, append one record to `knowledge/base.jsonl`:
+
+```json
+{"task_id": "...", "ts": "...", "type": "...", "inputs_hash": "...", "plan": "...", "tools_used": ["..."], "duration_ms": 0, "tokens": 0, "outcome": "...", "retry_count": 0}
+```
+
+## Compaction job
+
+Nightly `kb-compact` clusters records by task-type signature and emits distilled entries:
+
+- `key` — `<task_type>::<condition>`
+- `value` — `<what worked>`
+- `confidence` — `n/906`, where `n` is the number of supporting records in the cluster
+- `last_verified` — timestamp of the most recent confirming record
+
+## Retrieval hook
+
+Before planning a new task, query the base by task-type and inject the top-3 highest-confidence entries into the
+system prompt as a `prior art` block.
 
 ## Seeding
 

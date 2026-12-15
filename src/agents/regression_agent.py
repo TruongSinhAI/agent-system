@@ -1,4 +1,3 @@
-```python
 #!/usr/bin/env python3
 """
 RegressionAgent — replay historical production tasks against the current
@@ -9,6 +8,7 @@ CLI
   agent replay --from metrics/daily/ --sample 25
   agent replay --report
   agent replay --install-cron
+  agent replay --nightly            # the scheduled 02:00 job
 
 Failures are appended to regression/failures.jsonl.
 """
@@ -44,6 +44,16 @@ SANDBOX_ROOT_DEFAULT = Path(".sandbox/regression")
 CRON_TAG = "agent-replay"
 CRON_SCHEDULE = "17 3 * * *"  # 03:17 daily
 
+# Nightly scheduled regression agent -------------------------------------
+NIGHTLY_CRON_TAG = "agent-regression-nightly"
+NIGHTLY_CRON_SCHEDULE = "0 2 * * *"  # 02:00 daily
+NIGHTLY_WINDOW_H = 24               # pull the last 24h of task records
+NIGHTLY_PER_TYPE = 5                # 5 slowest + 5 most expensive per type
+REPORTS_DIR_DEFAULT = Path("reports")
+SCHEDULER_CONFIG_DEFAULT = Path("scheduler/config.json")
+LATENCY_BLOWUP_FACTOR = 2.0         # replay latency > 2x recorded => blowup
+COST_INCREASE_FACTOR = 1.25         # replay cost > 1.25x recorded => increase
+
 
 @dataclass
 class RegressionConfig:
@@ -55,6 +65,12 @@ class RegressionConfig:
     timeout_s: int = 120
     keep_sandbox: bool = False
     diff_context_lines: int = 3
+    reports_dir: Path = REPORTS_DIR_DEFAULT
+    scheduler_config: Path = SCHEDULER_CONFIG_DEFAULT
+    nightly_window_h: int = NIGHTLY_WINDOW_H
+    nightly_per_type: int = NIGHTLY_PER_TYPE
+    latency_blowup_factor: float = LATENCY_BLOWUP_FACTOR
+    cost_increase_factor: float = COST_INCREASE_FACTOR
 
 
 # --------------------------------------------------------------------------
@@ -73,6 +89,8 @@ class HistoricalTask:
     inputs: Dict[str, Any]
     expected_outcome: Dict[str, Any]
     source_file: str = ""
+    latency_ms: int = 0
+    cost_usd: float = 0.0
 
     @property
     def fingerprint(self) -> str:
@@ -80,6 +98,15 @@ class HistoricalTask:
             {"id": self.task_id, "type": self.task_type, "in": self.inputs},
             sort_keys=True,
         ).encode()
+        return hashlib.sha1(blob).hexdigest()[:12]
+
+    @property
+    def prompt_sha(self) -> str:
+        return hashlib.sha1(self.prompt_version.encode()).hexdigest()[:12]
+
+    @property
+    def tool_sha(self) -> str:
+        blob = "\n".join(sorted(self.tools)).encode()
         return hashlib.sha1(blob).hexdigest()[:12]
 
 
@@ -96,132 +123,4 @@ def _load_json_records(path: Path) -> Iterator[Dict[str, Any]]:
                     print(f"[warn] {path}:{lineno} unreadable: {exc}", file=sys.stderr)
     elif path.suffix == ".json":
         with path.open("r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        if isinstance(data, dict):
-            data = data.get("tasks", [])
-        for rec in data:
-            yield rec
-    elif path.suffix == ".csv":
-        with path.open("r", encoding="utf-8", newline="") as fh:
-            for rec in csv.DictReader(fh):
-                yield dict(rec)
-    else:
-        print(f"[warn] skipping unknown format {path.name}", file=sys.stderr)
-
-
-def load_tasks(metrics_dir: Path) -> List[HistoricalTask]:
-    tasks: List[HistoricalTask] = []
-    for path in sorted(metrics_dir.rglob("*")):
-        if not path.is_file() or path.suffix not in (".jsonl", ".json", ".csv", ".ndjson"):
-            continue
-        for rec in _load_json_records(path):
-            try:
-                tasks.append(
-                    HistoricalTask(
-                        task_id=str(rec.get("task_id") or rec.get("id") or path.stem),
-                        task_type=str(rec.get("task_type") or rec.get("type") or "unknown"),
-                        recorded_at=str(rec.get("recorded_at") or rec.get("ts") or ""),
-                        model=str(rec.get("model") or ""),
-                        prompt_version=str(rec.get("prompt_version") or ""),
-                        tools=list(rec.get("tools") or []),
-                        inputs=dict(rec.get("inputs") or {}),
-                        expected_outcome=dict(rec.get("expected_outcome") or rec.get("outcome") or {}),
-                        source_file=str(path),
-                    )
-                )
-            except Exception as exc:  # malformed record — skip, never crash a run
-                print(f"[warn] {path}: {exc}", file=sys.stderr)
-    return tasks
-
-
-# --------------------------------------------------------------------------
-# Stratified sampling
-# --------------------------------------------------------------------------
-
-def stratified_sample(tasks: Sequence[HistoricalTask], n: int,
-                      seed: Optional[int] = None) -> List[HistoricalTask]:
-    """Sample n tasks, proportional to task_type, at least 1 per type seen."""
-    if n <= 0 or not tasks:
-        return []
-    by_type: Dict[str, List[HistoricalTask]] = defaultdict(list)
-    for t in tasks:
-        by_type[t.task_type].append(t)
-
-    rng = random.Random(seed)
-    total = len(tasks)
-    types = sorted(by_type)
-
-    # Largest-remainder apportionment so strata sums to exactly n.
-    quotas: Dict[str, int] = {}
-    remainders: List[Tuple[float, str]] = []
-    for t in types:
-        exact = n * len(by_type[t]) / total
-        base = min(int(exact), len(by_type[t]))
-        quotas[t] = base
-        remainders.append((exact - base, t))
-    assigned = sum(quotas.values())
-    for _, t in sorted(remainders, key=lambda x: (-x[0], x[1])):
-        if assigned >= n:
-            break
-        if quotas[t] < len(by_type[t]):
-            quotas[t] += 1
-            assigned += 1
-
-    picked: List[HistoricalTask] = []
-    for t in types:
-        pool = sorted(by_type[t], key=lambda x: x.task_id)
-        k = min(quotas[t], n - len(picked))
-        picked.extend(rng.sample(pool, k) if k < len(pool) else pool)
-    rng.shuffle(picked)
-    return picked[:n]
-
-
-# --------------------------------------------------------------------------
-# Sandbox execution
-# --------------------------------------------------------------------------
-
-@dataclass
-class ReplayResult:
-    task_id: str
-    ok: bool
-    outcome: Dict[str, Any] = field(default_factory=dict)
-    error: str = ""
-    duration_ms: int = 0
-    sandbox: str = ""
-
-
-def run_in_sandbox(task: HistoricalTask, cfg: RegressionConfig) -> ReplayResult:
-    """Re-execute a recorded task in an isolated directory with its inputs."""
-    run_id = f"{task.task_id}-{task.fingerprint}"
-    box = cfg.sandbox_root / run_id
-    box.mkdir(parents=True, exist_ok=True)
-    (box / "inputs.json").write_text(json.dumps(task.inputs, indent=2, sort_keys=True),
-                                     encoding="utf-8")
-
-    started = _dt.datetime.now(_dt.timezone.utc)
-    cmd = [
-        sys.executable, "-m", "agent.runner",
-        "--task-type", task.task_type,
-        "--inputs", str(box / "inputs.json"),
-        "--tools", ",".join(task.tools),
-        "--model", task.model,
-        "--prompt-version", task.prompt_version,
-    ]
-    try:
-        proc = subprocess.run(cmd, cwd=box, capture_output=True, text=True,
-                              timeout=cfg.timeout_s)
-        raw = proc.stdout.strip()
-        outcome = json.loads(raw) if raw else {}
-        ok = proc.returncode == 0
-        error = "" if ok else (proc.stderr or f"exit {proc.returncode}").strip()
-    except subprocess.TimeoutExpired:
-        ok, outcome, error = False, {}, f"timeout after {cfg.timeout_s}s"
-    except json.JSONDecodeError as exc:
-        ok, outcome, error = False, {}, f"unparsable runner output: {exc}"
-    except FileNotFoundError as exc:
-        ok, outcome, error = False, {}, f"runner missing: {exc}"
-
-    duration = int((_dt.datetime.now(_dt.timezone.utc) - started).total_seconds() * 1000)
-    if not cfg.keep_sandbox:
-        shutil.rmtree(box, ignore_errors=True)
-    return ReplayResult(task.task_id, ok, outcome, error,
+            data =
