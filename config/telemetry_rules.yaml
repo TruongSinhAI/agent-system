@@ -1,0 +1,166 @@
+```yaml
+# metrics_schema.yaml
+# Metrics & verification schema for task execution reporting.
+#
+# NOTE: 'success' is NO LONGER a single boolean. A task is only considered
+# successful when (a) every required verification passes and (b) the task is
+# not flagged as suspicious.
+
+schema_version: 2
+
+task_record:
+  required_fields:
+    - task_id
+    - status
+    - verification
+    - metrics
+
+  enums:
+    status: [pending, running, success, suspicious, failed, aborted]
+
+  fields:
+    task_id:
+      type: string
+    status:
+      type: enum
+      note: >
+        `success` may only be set by the verifier, never by the executor's
+        self-report. A task that reports success but matches any
+        silent_failure_pattern is recorded as `suspicious`.
+    started_at:
+      type: timestamp
+    finished_at:
+      type: timestamp
+
+    # ---- verification (replaces bare success boolean) ----
+    verification_required:
+      type: boolean
+      default: true
+      set_true_when:
+        - task touches the filesystem (create / modify / delete / move)
+        - task calls an API or any network endpoint
+        - task mutates external state (DB writes, queue publishes, infra changes,
+          git push, package install, config deploy)
+        - task spawns a subprocess whose exit code is meaningful
+      set_false_only_when:
+        - task is read-only and produces no observable side effect
+      rule: >
+        When verification_required is true, a post-condition check MUST be
+        executed and recorded before the task may be marked `success`.
+        Missing verification evidence downgrades `success` to `suspicious`.
+
+    verification:
+      type: object
+      required_when: verification_required == true
+      fields:
+        method:
+          type: enum
+          values:
+            - exit_code          # child process exit status
+            - file_exists        # path present after execution
+            - file_content       # expected marker/regex present
+            - http_response      # status code check
+            - schema_valid       # payload validates against schema
+            - state_query        # read back external state and compare
+            - manual             # human confirmation (record verifier id)
+        target:
+          type: string
+          description: path, URL, schema name, or state key that was checked
+        expected:
+          type: string
+        observed:
+          type: string
+        passed:
+          type: boolean
+        checked_at:
+          type: timestamp
+        verifier:
+          type: string
+          description: id of automated checker or human who confirmed
+
+      # concrete acceptance thresholds
+      pass_criteria:
+        exit_code: "observed == 0"
+        file_exists: "path resolves to a regular file after execution"
+        http_response: "status_code >= 200 and status_code < 300"
+        schema_valid: "payload validates without errors"
+        state_query: "observed state equals expected state"
+
+  metrics:
+    description: >
+      Quality and cost dimensions tracked per task. All values are recorded
+      even when the task reports success, so that silent failures and cost
+      regressions are visible.
+
+    latency:
+      p50_latency_ms:
+        type: integer
+        unit: milliseconds
+        description: median end-to-end task latency across the measured window
+      p95_latency_ms:
+        type: integer
+        unit: milliseconds
+        description: 95th-percentile end-to-end task latency
+
+    usage:
+      tokens_used:
+        type: integer
+        description: total tokens consumed by the task (prompt + completion)
+      cost_usd:
+        type: number
+        format: decimal
+        description: monetary cost of the task in USD
+
+    reliability:
+      retry_count:
+        type: integer
+        min: 0
+        description: number of retries attempted before the task settled
+      human_intervention_count:
+        type: integer
+        min: 0
+        description: number of times a human had to step in to unblock or fix the task
+
+    verification_passed:
+      type: boolean
+      description: >
+        true only if verification_required == false, or every required
+        verification entry has passed == true.
+
+  silent_failure_patterns:
+    description: >
+      Heuristics that flag a task as `suspicious` even when it reports success.
+      Any match forces status = `suspicious` and blocks a `success` verdict
+      until re-verified.
+    patterns:
+      - id: empty_output
+        condition: "stdout and stderr are both empty (or whitespace only)"
+        action: flag_suspicious
+      - id: truncated_output
+        condition: >
+          output ends mid-token / mid-JSON / mid-line, or declared length
+          (Content-Length, expected byte count) does not match observed length
+        action: flag_suspicious
+      - id: swallowed_exception
+        condition: >
+          exception, traceback, or error marker present in captured output but
+          process still reported exit code 0 / success
+        action: flag_suspicious
+    on_match:
+      status_override: suspicious
+      require_reverification: true
+      record:
+        - matched_pattern_id
+        - matched_evidence
+
+  derived_rules:
+    - id: success_requires_verification
+      when: "verification_required == true and verification_passed != true"
+      then: "status must not be `success`; set `suspicious`"
+    - id: silent_failure_overrides_success
+      when: "any silent_failure_patterns entry matches"
+      then: "status = `suspicious` regardless of reported outcome"
+    - id: retry_and_intervention_accounting
+      when: "retry_count > 0 or human_intervention_count > 0"
+      then: "task is excluded from the unassisted success rate"
+```

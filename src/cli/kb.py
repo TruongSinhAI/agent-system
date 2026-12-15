@@ -23,6 +23,26 @@ kb prune --below-confidence 0.3 --older-than 30d
 kb stats
     Print a formatted table: entry count, hit rate, top categories.
 
+kb search "<query>" [--top-k 5] [--domain <d>]
+    Hybrid retrieval (semantic embedding similarity blended with keyword
+    BM25) over the entry corpus, optionally restricted to one domain.
+    Renders the matched signature, its procedure steps, and hit_count.
+
+kb ingest --file <path> --domain <d>
+    Manually inject entries from a markdown or JSON file. Markdown files
+    are split on headings (each `##`/`###` heading becomes an entry whose
+    body lines become its procedure steps); JSON files may contain a list
+    of entry objects or an `{"entries": [...]}` mapping.
+
+kb promote <entry_id> --score <float>
+    Mark a retrieved entry as validated. A validated entry gets its
+    retrieval score clamped to at least the given value, which boosts its
+    rank on subsequent searches.
+
+kb stats
+    Report the entry count, the top-10 most-hit signatures, and stale
+    entries that have not been retrieved for 30 days.
+
 kb system kb <subcommand>
     Administrative view over the same store, grouped under `system`:
 
@@ -32,34 +52,4 @@ kb system kb <subcommand>
         occurrences (retrieval hits), success rate, or recency.
 
     kb system kb search <query> [--top-k N]
-        Retrieval-only view of the normal search path, trimmed for scripts.
-
-    kb system kb show <entry_id>
-        Dump one entry in full.
-
-    kb system kb promote <entry_id>
-        Mark an entry canonical / high-trust (pins confidence at the
-        canonical floor and excludes it from pruning).
-
-    kb system kb retire <entry_id>
-        Soft-delete an entry: it stays in the store for audit but is
-        excluded from retrieval and from `list` by default.
-
-    kb system kb stats
-        Entry count, growth rate over the last 7 and 30 days, orphaned
-        entries never retrieved, and the average retrieval-to-outcome
-        correlation.
-
-    kb system kb seed [--dry-run]
-        Insert the built-in starter corpus; `--dry-run` only reports what
-        would be written.
-
-Every `system kb` subcommand accepts `--json` so it can be consumed by
-scripts instead of the pretty terminal rendering.
-"""
-
-from __future__ import annotations
-
-import argparse
-import json
-import math
+        Retrieval-only view of the normal
