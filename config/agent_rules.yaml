@@ -1,159 +1,30 @@
-## Mandatory retrieval, hit logging, and distillation rules
+## Trigger-based writeback, companion retrieval, and monthly prune
 
 ```
-retrieval:
-  enabled: true
-  top_k: 3
-  min_similarity: 0.72
-  inject_as: 'system_context'
-
-post_task:
-  on_success_and_signature_unseen: queue_for_distillation
-  on_failure: write_trace_to knowledge/inbox.jsonl with type: failure_postmortem
-
-kb_hit_logging: true
-  # every retrieval records which entry id was injected
-
-monthly_job: kb_demote_cold_entries
-  schedule: monthly
-  demote entries with hit_count=0 over 30 days to knowledge/archive.jsonl
-```
-
-- Retrieval is mandatory: `enabled: true`, top 3 entries, minimum similarity `0.72`, injected into the prompt as `system_context`.
-- After a task, a success whose task signature has not been seen before is queued for distillation; a failure writes its trace to `knowledge/inbox.jsonl` with `type: failure_postmortem`.
-- `kb_hit_logging: true` means every retrieval records which entry id was injected, so hit counts stay accurate.
-- A monthly job demotes entries with `hit_count=0` over 30 days to `knowledge/archive.jsonl`.
-
-## Novelty routing
-
-```
-novelty_routing:
-  before_task:
-    candidates = kb.query(task, k=3)
-    max_sim = max(candidates.similarity)
-    persist task.max_similarity = max_sim
-    persist task.nearest_similarity = candidates[0].similarity
-    if max_sim < 0.55:
-        tag task novel=true
-        inject candidates as 'adjacent prior art (low similarity — do not assume applicability)'
-        force post_task_reflection with verbosity=high
-    if max_sim >= 0.85:
-        inject candidates[0].reusable_pattern verbatim
-        set verbosity=low
-```
-
-- The top-3 KB entries for the task are retrieved before execution, and both the maximum similarity and the nearest-entry similarity are persisted on the task record so routing decisions are auditable.
-- Below `0.55`, the task is tagged `novel=true`, the 3 nearest entries are injected under the label `adjacent prior art (low similarity — do not assume applicability)`, and `post_task_reflection` is forced to run with `verbosity=high`.
-- At or above `0.85`, the matched entry's `reusable_pattern` is injected verbatim and `verbosity` is set to `low`.
-
-## Evidence guard and self-check
-
-```
-evidence_guard:
-  if decision_relies_on_knowledge_base and kb.entry_count == 0:
-      forbid citing prior experience
-      run one exploratory probe task
-      record probe result on the task trace
-      commit decision only after the probe result is recorded
-
-self_check:
-  if task.status == success:
-      run one cheap verification assertion
-      if assertion cannot run:
-          downgrade task.status to unverified_success
-
-trace_target: ingest_pipeline
-```
-
-- `evidence_guard` fires whenever a decision depends on the knowledge base and the KB is empty: the agent must not cite prior experience, must run one exploratory probe task, and must record that result before committing.
-- `self_check` fires after any task marked `success`: one cheap verification assertion is run, and if it cannot run the task is downgraded to `unverified_success`.
-- Both rules log to the same trace consumed by the ingest pipeline.
-
-## Retrieval-first hook with budget guard and deviation queue
-
-```
-pre_task_hook: knowledge.retrieve(task, k=3)
-inject as 'Relevant prior knowledge' block in the system prompt
-inject_if_confidence > 0.7
-
-post_task_hook: knowledge.capture(task)
-  extract: task.category
-  extract: task.tool_plan_sequence
-  extract: task.reusable_insight
-  upsert into KnowledgeStore with confidence 0.5
-
-post_task_hook: knowledge.ingest(outcome)
-```
-
-- Before each task, `knowledge.retrieve` runs and the top 3 matching entries are injected into the system prompt as a `Relevant prior knowledge` block.
-- After each task completes, the mandatory `knowledge.capture` hook extracts (1) the task's category, (2) the tool/plan sequence used, and (3) any reusable insight, then upserts that record into KnowledgeStore with confidence `0.5`.
-
-## Cold-start gap capture and weekly promotion
-
-```
-kb_cold_start:
-  if knowledge.retrieve(task, k=3) returns 0 matching entries:
-      proceed normally            # no blocking, no probe requirement
-      append kb_gap record:
-          task_signature = hash(task.category, task.intent)
-          chosen_plan    = task.tool_plan_sequence
-      tag completed trace no_prior_artifact=true
-
-weekly_job: kb_promote_drafts
-  schedule: weekly
-  group kb_gap traces by task_type
-  for each task_type with count(no_prior_artifact) >= 5:
-      emit draft KB entry (category, plan sequence, gap count)
-      route to human_review queue
-```
-
-- When retrieval returns zero matching entries, the agent does not stall: it proceeds with the task as normal, appends a `kb_gap` record carrying the task signature and the plan it actually chose, and tags the completed trace `no_prior_artifact=true`.
-- A weekly `kb_promote_drafts` job groups those traces by `task_type` and, for any `task_type` with 5 or more `no_prior_artifact` traces, emits a draft KB entry (category, plan sequence, gap count) routed to the human review queue rather than writing straight into the KnowledgeStore.
-
-## Writeback and read-first guard
-
-```
-kb_read_first:
-  before_task:
-    entries = knowledge.retrieve(top=3, by=task_type_similarity)
-    inject entries as 'known procedure' block in the system prompt
-    cap: max_entries = 3
-    cap: max_tokens = 400
-    if injected block exceeds 400 tokens:
-        truncate lowest-similarity entries until within budget
-
-kb_writeback:
+kb_writeback_triggers:
   after_task:
-    if (task_type not in knowledge.index)
-       OR (count(task_type, last_24h) >= 5 AND last_update(task_type) older than 24h):
-        append knowledge entry:
-            task_type   = task.task_type
-            tool_sequence = task.winning_tool_sequence
-            cost_profile  = task.cost_profile
-```
+    if task.tool_calls > 3
+       OR task.used_fallback == true
+       OR task.task_type not in knowledge.index:
+        append structured entry to data/kb/entries.jsonl:
+            trigger          = <tool_call_overflow | fallback_used | unseen_task_type>
+            resolved_approach = task.winning_tool_sequence
+            working_params   = task.parameters_that_succeeded
+            confidence       = 0.5
 
-- `kb_read_first` runs before planning: the top-3 knowledge entries by `task_type` similarity are injected into the system prompt as a `known procedure` block, capped at 3 entries and 400 tokens so the prompt cannot bloat; entries are dropped from the bottom of the similarity ranking first when the budget is exceeded.
-- `kb_writeback` runs after any task completes and appends a knowledge entry capturing the winning tool sequence and the cost profile whenever the `task_type` is absent from the index, or when it has occurred 5 or more times in the last 24 hours with no entry updated in the last 24 hours.
-
-## Stored-pattern execution and near-miss capture
-
-```
-stored_pattern_execution:
+kb_retrieval_companion:
   before_task:
-    match = knowledge.query(base=knowledge/base.yaml, by=task_signature)
-    if match exists and match.success_count >= 3:
-        execute match.tool_sequence verbatim
-        on mismatch or error:
-            fall back to free-form planning
-            record deviation on task trace
+    entries = knowledge.query(task, k=3)
+    inject entries as 'prior art' block in the system prompt
+    if entries == 0: proceed without injection
 
-post_task:
-  if quality_scorer(task) < 0.6:
-      append to knowledge/near_misses.yaml:
-          task_signature = hash(task.category, task.intent)
-          quality_score  = quality_scorer(task)
-          trace          = task.trace
+monthly_job: kb_prune
+  schedule: monthly
+  for entries with hit_count=0 over 60 days:
+      decay confidence by 0.1
+      if confidence <= 0.1: move entry to knowledge/archive.jsonl
 ```
 
-- Before planning any task, `knowledge/base.yaml` is queried for a matching pattern; if a match exists with `success_count >= 3`, its stored `tool_sequence` is executed verbatim, and only a mismatch or an error during execution falls back to free-form planning (with the deviation recorded on the task trace).
-- After a task completes, any task scoring below `0.6` on `quality_scorer` is appended to `knowledge/near_misses.yaml` together with its trace, for later review.
+- A writeback rule fires after any task that took more than 3 tool calls, used a fallback, or matched a task type absent from the index; it appends a structured entry to `data/kb/entries.jsonl` recording the trigger, the resolved approach, and the parameters that worked, with `confidence=0.5`.
+- The companion retrieval rule requires a top-3 KB lookup before every task starts, injecting matching entries as a `prior art` block and proceeding without injection when nothing matches.
+- A monthly `kb_prune` job decays the confidence of entries with `hit_count=0` over 60 days by `0.1`, moving any entry that falls to `0.1` or below into `knowledge/archive.jsonl`.

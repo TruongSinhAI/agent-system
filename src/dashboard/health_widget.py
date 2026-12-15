@@ -90,6 +90,31 @@ Each panel has its own threshold (``--volume-floor``, ``--p95-limit``,
 exits 1 if any panel breaches its configured threshold, so it can be used
 directly in CI or cron.
 
+Health panel
+------------
+
+:class:`HealthPanel` is a five-tile dashboard widget, selectable with
+``status --panel health`` (and reachable as ``dashboard --panel health``),
+built on the same integrity signals.  Tiles:
+
+  1. Task volume sparkline -- tasks per day over the last 7 days, drawn with
+     eight-level braille blocks and annotated with the 7-day total.
+  2. Success rate -- the current rate against the 7-day mean, so a saturated
+     or decaying run is visible without reading the raw number.
+  3. p50 / p95 latency -- both percentiles side by side for the last 7 days,
+     with the current values labelled per series.
+  4. Near-miss count -- tasks that failed a verification gate but were
+     retried and passed, listed as a daily count with the 7-day total.
+  5. Knowledge base growth -- entries added per week plus the top 5
+     most-hit entries ranked by hit count.
+
+The panel also reports a *learning velocity* metric, defined as
+``new_kb_entries / total_tasks`` over the trailing 7 days.  It enters the
+warning state when learning velocity stays below 0.01 for 7 consecutive
+days, in which case the tile is rendered with an amber border and the
+warning is included in the ``--json`` payload so CI and cron can assert on
+it.
+
 Agent dashboard
 ---------------
 
