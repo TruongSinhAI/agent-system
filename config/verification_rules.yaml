@@ -45,3 +45,34 @@ The daily summary reports **two** rates, and neither may be reported alone:
 - `strict_success_rate` — tasks passing every applicable stage **including** the Stage 3 independent pass for `high_stakes`, over all tasks emitted.
 
 `soft_fail`, `unverified`, `failed`, and `verifier_disagreement` counts are reported alongside both rates. Because `strict_success_rate` ≤ `hard_success_rate` by construction, a widening gap between them is itself a signal that `high_stakes` volume or independent-verifier coverage is falling.
+
+### 2.10.4 `strict_verify` rule set
+
+Alongside the gate, every completed task is re-checked by a **`strict_verify`** rule set that re-examines the task's own output rather than trusting the run's self-report. The rule set is explicit and has exactly three mandatory assertions:
+
+1. `result_non_empty` — the task's result payload is present and non-empty (no null, empty string, empty list, or zero-byte artifact).
+2. `schema_match` — the result re-validates against the task's declared output schema, independently of Stage 1.
+3. `expected_side_effect_present` — the side-effect the task declared it would produce (written file, emitted message, updated record, applied change) is observable in the world after the run.
+
+All three must hold. A task that satisfies all three is recorded `verified`. A task that is treated as successful **without** a passing `strict_verify` assertion set is recorded `assumed_success` — the run completed and produced something, but nothing was asserted about it.
+
+```yaml
+strict_verify:
+  assertions:
+    - result_non_empty
+    - schema_match
+    - expected_side_effect_present
+  outcome:
+    all_pass: verified
+    any_missing_or_fail: assumed_success
+  unasserted_task:
+    confidence: low
+    kb_auto_capture: blocked
+    promote_after_verified_runs: 3
+```
+
+Tasks that pass without an assertion are logged with `confidence: low` and are **excluded from KB auto-capture** until they accumulate **3 verified runs** under `strict_verify`; only then are they eligible for automatic capture into the knowledge base. Until that threshold is reached, their output may be cited but not indexed.
+
+### 2.10.5 Daily `verify-audit` job
+
+A daily `verify-audit` job samples **5% of completed tasks** (rounded up, minimum one per task type with any completions that day) and **re-runs the full `strict_verify` assertion set** against each sampled task's recorded output and observed side-effects. Audit results are appended to the task's own record as `audit: pass|fail` and are counted separately from the original gate stages, so an audit failure never rewrites the original verdict but does decrement the task's verified-run tally toward the 3-run KB threshold. Audit failures are reported as their own line in the daily summary alongside `verified` and `assumed_success` counts.

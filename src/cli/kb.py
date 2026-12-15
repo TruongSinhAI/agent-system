@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """kb -- knowledge-base CLI (search / add / list / promote / retire / stats /
-prune / export / distill / query / ingest).
+prune / export / distill / query / ingest / harvest).
 
 The `kb` group exposes the subcommands used both by operators and by the
 agent runtime, all over the entry tree in `kb/entries/`, one JSON file per
@@ -127,14 +127,4 @@ Operator knowledge-base group (SQLite/JSON backed):
         `--tags t1,t2` takes a comma-separated tag list, and
         `--source <task_id>` records the task the entry was distilled
         from (`--source human` for an operator-authored lesson). The entry
-        is written with a freshly minted id, `created_at` stamped with the
-        current UTC time, `hit_count` 0, and `last_hit_at` null.
-
-    python -m src.cli kb search <query> --limit 5
-        Rank the store against `<query>` and print the top-N entries,
-        highest score first
-
-Task-driven knowledge-base group (registered in the main
-
-    python -m src.cli kb ingest [--since 7d] [--dry-run]
-        Backfill the knowledge base from the existing task log so the
+        is written with a freshly minted
