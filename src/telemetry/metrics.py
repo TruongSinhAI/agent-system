@@ -115,3 +115,12 @@ path append-only and makes a window read a bounded set of file opens::
     metrics/daily/2024-05-17.jsonl
 
     {"ts":"2024-05-17T09:12:44.512310Z
+
+## Metrics collector: per-task fields
+
+The collector that feeds the rollup and the report records six dimensions per
+completed task.  Every field is copied from the row already written to
+``logs/metrics.jsonl``; nothing is recomputed at collection time, so the
+narrow row, the daily file, and the rollup can never disagree::
+
+*

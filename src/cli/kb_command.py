@@ -3,6 +3,23 @@
 
 Provides the ``kb`` subcommand group with the following verbs:
 
+  kb list [--type T] [--sort seen_count] [--limit 20] [--json]
+                                        tabular dump of the top entries with
+                                        seen count, average latency and
+                                        last-used timestamp.
+  kb show <id> [--json]                 full trace plus recorded tool calls for
+                                        a single entry (or ``cand-…`` candidate).
+  kb promote <id> --to playbooks/<name>.md [--json]
+                                        write a distilled playbook from a
+                                        high-count entry, running an LLM
+                                        summarization pass when one is
+                                        available.
+  kb prune [--older-than 30d] [--below-count 2] [--dry-run] [--json]
+                                        archive low-count / stale entries to
+                                        ``knowledge/archive.jsonl`` and drop
+                                        them from the live index.
+  kb stats [--json]                     entry count, growth rate and top-5
+                                        recurring task types.
   kb search <query> [--limit 5] [--tag T] [--kind K] [--task-type T]
                     [--no-embed] [--json]
                                         BM25 over entry text, optionally
@@ -72,10 +89,15 @@ __all__ = [
     "build_parser",
     "register",
     "status_payload",
+    "stats_payload",
     "seed",
     "export",
     "distill",
     "daily_summary_lines",
+    "list_entries",
+    "show_entry",
+    "promote_entry",
+    "prune",
 ]
 
 DEFAULT_INDEX_PATH = Path("data/knowledge/index.json")
@@ -83,9 +105,13 @@ ARCHIVE_PATH = Path("data/knowledge/archive.jsonl")
 KNOWLEDGE_BASE_PATH = Path("knowledge/base.jsonl")
 KNOWLEDGE_MD_PATH = Path("KNOWLEDGE.md")
 TASK_LOG_PATH = Path("data/logs/tasks.jsonl")
+PLAYBOOK_DIR = Path("playbooks")
 
 TOP_TASK_TYPES = 10
 DEFAULT_SINCE = "7d"
+DEFAULT_LIST_LIMIT = 20
+DEFAULT_PRUNE_AGE = "30d"
+DEFAULT_PRUNE_COUNT = 2
 
 
 # --------------------------------------------------------------------------
@@ -145,28 +171,4 @@ def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
                 rows.append(json.loads(line))
             except json.JSONDecodeError:
                 continue
-    return rows
-
-
-def _append_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> int:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    count = 0
-    with path.open("a", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(row, sort_keys=True) + "\n")
-            count += 1
-    return count
-
-
-def _load_index() -> Dict[str, Any]:
-    path = _index_path()
-    if not path.exists():
-        return {"entries": []}
-    try:
-        with path.open("r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (json.JSONDecodeError, OSError):
-        return {"entries": []}
-    if not isinstance(data, dict):
-        return {"entries": []}
-    data.setdefault("entries",
+   

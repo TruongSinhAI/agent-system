@@ -127,3 +127,33 @@ Nine responsibilities live in this module:
    day's task log -- **882 entries** in the current run.  The job
 
    * reads the day's log and **groups
+
+9. **Automatic post-task capture pipeline (SQLite + FTS5)** -- after every task
+   completes, the runner serializes a compact capture record::
+
+       {
+         task_type, normalized_input_signature, tool_calls_made,
+         prompt_variant_used, latency_ms, token_cost, output_hash, success
+       }
+
+   and upserts it into a SQLite-backed store at ``data/kb.sqlite``.  The store
+   carries an **FTS5 index over ``task_type + input_signature``** so retrieval
+   is a full-text match rather than a table scan.
+
+   Rows are **deduplicated by ``normalized_input_signature``**: 999 similar
+   tasks collapse into a single entry whose ``seen_count`` is incremented and
+   whose ``avg_latency_ms`` is maintained as a running mean, instead of
+   producing 999 near-identical rows.
+
+   Two entry points are exposed:
+
+   * ``KnowledgeBase.record(task_result)`` -- called from the task runner's
+     ``finally`` block after every task (success or failure); it performs the
+     serialize + dedupe-upsert described above and never raises into the caller.
+   * ``KnowledgeBase.lookup(task_type, input_signature, k=3)`` -- retrieval
+     over the FTS5 index, returning the **k=3** best-matching captures for a
+     ``(task_type, input_signature)`` pair.
+
+   When today's logs exist, the store is backfilled from the day's **999 runs**
+   so live captures and historical traces share one consistent
+   ``seen_count``/``avg_latency_ms`` accounting.

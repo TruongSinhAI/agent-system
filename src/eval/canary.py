@@ -16,34 +16,31 @@ The canaries exist to answer one question quickly and cheaply:
     "Is the eval substrate still healthy, and has it started to get slow or
      expensive?"
 
-Each execution appends one JSONL record per canary, plus one run-summary
-record, to ``metrics/canary_history.jsonl``.  From that history we can render
-pass/fail state, latency p50/p95, and token cost per task type, and we can
-detect regressions (hard failure, latency drift, token drift, or a canary that
-has simply vanished from the registry).
+The task corpus lives in ``config/canary_tasks.yaml``.  Each entry is a
+known-hard input -- empty input, malformed payload, oversized payload,
+dependency unavailable, ambiguous instruction -- paired with the outcome it must
+produce and an assertion over the recorded result.  A run samples ``N`` tasks
+per day (``--per-day``, default from the config header), executes them, appends
+one JSONL record per task plus one run-summary record to
+``data/canary_results.jsonl``, and prints a pass/fail matrix.
+
+``canary diff`` compares the newest run against the one before it so that newly
+broken task types surface immediately: any task that passed yesterday and fails
+today is a *regression*, and the run exits non-zero with a loud banner.
 
 USAGE
 -----
     canary run                      # one-shot run of the whole suite
+    canary run --per-day 12         # sample N tasks for today
     canary run --schedule           # blocking daemon loop (see --interval)
     canary run --interval 900       # used with --schedule
-    canary report                   # 14-day trend, human readable
+    canary run --no-matrix          # suppress the pass/fail matrix
+    canary diff                     # newest run vs. previous run
+    canary diff --against 3         # newest run vs. 3 runs back
+    canary list                     # registry dump of config/canary_tasks.yaml
+    canary report --days 14         # trend over the results file
     canary report --days 30 --json  # machine readable trend
-    canary list                     # registry dump
-    canary baseline write           # freeze current stats as the regression floor
-    canary baseline show
 
 Environment
 -----------
-    CANARY_ROOT            repo root override (default: inferred from __file__)
-    CANARY_METRICS         metrics file override
-    CANARY_ALERT_WEBHOOK   if set, alerts are POSTed as JSON (Slack-compatible)
-    CANARY_ALERT_LEVEL     minimum level to post remotely: info|warn|fail
-    CANARY_SCHEDULER       optional cron-ish expression hook, e.g. a systemd
-                           timer or an external cron calling `canary run`.
-                           This module never depends on a scheduler being
-                           present; `--schedule` is the fallback loop.
-
-Exit codes
-----------
-   
+    CANARY_ROOT            repo root override (default
