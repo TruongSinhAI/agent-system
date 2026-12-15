@@ -189,41 +189,26 @@ Notes:
   exempt from the `tool_calls == 0` condition but still subject to the duration
   condition.
 
-## Logging
+## Self-evaluation
 
-Every violation is appended as one JSON object per line to:
+### (4) Rubric scoring — `self_eval`
 
-```
-data/metrics/degraded_events.jsonl
-```
+Every completed task is scored on a **1-5 rubric** by a cheap judge model. The
+judge is given the task instruction, the final output, and a compact trace
+(tool calls, retry count, duration), and returns one integer score per
+dimension plus a one-line justification per dimension.
 
-Example record:
+Dimensions:
 
-```json
-{"ts":"2024-05-14T09:12:44.310Z","task_signature":"summarize_document","task_id":"t_8f2c1","rule":"empty_result","severity":"downgrade","primary_output_field":"result","detail":{"length":7,"threshold":20},"reported_status":"degraded","success_rate_impact":"none"}
-```
+| Dimension | Field | 5 means | 1 means |
+| --- | --- | --- | --- |
+| Completeness | `completeness` | every requested artifact present and usable | most of the request unaddressed |
+| Instruction fidelity | `instruction_fidelity` | constraints, format, and scope respected | constraints ignored or scope drifted |
+| Tool efficiency | `tool_efficiency` | minimal calls, no redundant re-work | thrashing, repeated or wasted calls |
 
-Record fields:
-
-| Field | Description |
-| --- | --- |
-| `ts` | ISO-8601 UTC timestamp |
-| `task_signature` | Stable signature identifying the task type |
-| `task_id` | Identifier of the run that violated |
-| `rule` | `empty_result` \| `schema_violation` \| `duration_anomaly` \| `missing_evidence` \| `suspicious_success` \| `validator_error` |
-| `severity` | `downgrade` for violations; `info` for `skipped` / `validator_error` |
-| `detail` | Rule-specific evidence (length, schema path, duration vs. p95, …) |
-| `reported_status` | Status reported to the caller after downgrade |
-| `success_rate_impact` | Always `none` during rollout (see below) |
-
-Canary failures are written to a separate stream as `probe_failures` and are not
-mixed into `degraded_events.jsonl`.
-
-## Success-rate reporting (rollout safety)
-
-During rollout, output-validation results are **observational only**:
-
-- The reported success rate continues to be computed from the pre-existing
-  definition (`success` / `failed` as before).
-- `degraded` events are written to `data/metrics/degraded_events.jsonl` and are
-  **excluded** from the success-rate numerator and
+```yaml
+self_eval:
+  judge_model: cheap-judge          # small/cheap model, not the task model
+  rubric: [completeness, instruction_fidelity, tool_efficiency]
+  scale: 1..5
+ 

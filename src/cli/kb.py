@@ -114,3 +114,8 @@ Subcommand group added for the operator surface:
         records where the entry came from; `--source human` marks it as an
         operator-authored lesson rather than something distilled from a
         trace. The entry is written
+
+Playbook surface added for the agent runtime:
+
+    python -m src.cli kb search <query> [--top-k N] [--json]
+        Hybrid BM25 + embedding retrieval over the playbook store.

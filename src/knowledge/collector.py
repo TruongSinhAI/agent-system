@@ -1,7 +1,45 @@
 Automatic post-task capture hook
 --------------------------------
 :func:`install_auto_capture_hook` registers the unconditional post-task hook
-that writes **exactly one
+that writes **exactly one** structured record per successful task into the
+knowledge base.
+
+Post-task capture hook
+----------------------
+:func:`auto_capture` runs after every successful task and appends a single
+structured record to the knowledge base with the schema
+``{task_id, timestamp, task_type, prompt_hash, tools_invoked, token_cost,
+duration_ms, output_signature, extracted_reusable_pattern}``, where
+``prompt_hash`` is the SHA-256 of the normalised task spec, ``tools_invoked``
+the ordered list of tool names, ``output_signature`` the embedding of the
+final output, and ``extracted_reusable_pattern`` the distilled execution
+recipe emitted by the extractor.
+
+Capture is gated by a config flag in ``config/knowledge_policy.yaml``::
+
+    capture: on_success
+    sample_rate:
+      routine: 0.10
+      novel: 1.0
+
+Routine tasks (those whose ``task_signature`` already appears in the corpus)
+are sampled at ``sample_rate: 0.10`` so the KB grows with signal instead of
+noise, while novel or long-running tasks (duration above
+``AUTO_INGEST_FLUSH_INTERVAL``-scaled threshold, or an unseen signature) are
+captured at ``sample_rate: 1.0``.  The hook is registered with
+:func:`install_auto_capture_hook` and never blocks the completion path.
+
+Entries are stored append-only in ``knowledge/entries.jsonl``.  A nightly
+compaction job (:func:`compact_entries`) clusters near-duplicate task
+signatures by cosine similarity on the embedding of ``output_signature``,
+merging any pair above ``0.85`` into one cluster, and promotes clusters with
+``>= 3`` occurrences into first-class ``playbook`` entries carrying the
+shared ``extracted_reusable_pattern``::
+
+    from src.core.knowledge import install_auto_capture_hook, compact_entries
+
+    install_auto_capture_hook(executor, policy="config/knowledge_policy.yaml")
+    compact_entries("knowledge/entries.jsonl", threshold=0.85, promote_at=3)
 
 Auto-ingest pipeline
 --------------------

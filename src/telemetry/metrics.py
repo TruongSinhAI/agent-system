@@ -117,30 +117,3 @@ for a window is the only one that should be read.
         "per_task_out": 808
       },
       "tool_calls": {
-        "total": 1306,
-        "per_task": 6.1
-      },
-      "token_cost": {
-        "total": 9.0412,
-        "per_task": 0.0422
-      }
-    }
-
-Percentiles are computed over ``duration_ms`` of every row inside the window
-with linear interpolation; windows with fewer than five tasks still emit a
-row but mark ``duration_ms.p95`` as ``null`` rather than reporting a
-percentile of a handful of samples.  ``median_7d`` is carried on both rows so
-that the slow-tail check below can compare a 24h p95 against the 7-day
-median without a second read.
-
-## `status --telemetry`
-
-The rollup is exposed on the CLI as ``status --telemetry``, which prints the
-current ``24h`` and ``7d`` rows side by side and exits non-zero if the rollup
-file is missing or older than one rollup interval.  ``--telemetry json``
-emits both rows verbatim for scripting; ``--telemetry window=7d`` narrows the
-output to a single window.  The flag reads only ``metrics/rollup.jsonl`` and
-never replays ``logs/telemetry.jsonl``, so it stays cheap on long-lived logs.
-
-## `TaskHealthWidget`
-
