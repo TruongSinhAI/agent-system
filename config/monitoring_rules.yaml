@@ -1,0 +1,84 @@
+```yaml
+# =============================================================================
+# Monitoring rules
+#
+# The existing `task_failure_rate` metric is lagging: it only fires after work
+# has already been lost. The four rules below are leading indicators, added so
+# that degradation is visible before it becomes failure volume.
+#
+# Every rule carries the same shape: {metric, window, threshold, severity, notify}
+# =============================================================================
+
+monitors:
+
+  # (a) Is the knowledge base actually matching real work?
+  # A KB can grow while contributing nothing. Coverage measures the share of
+  # tasks that retrieve at least one entry. Gated on KB size so a young KB
+  # does not generate noise.
+  - metric: kb_retrieval_coverage
+    description: >
+      Percentage of tasks that retrieve at least one KB entry during execution.
+    precondition: kb_entry_count > 50
+    window: 7d
+    threshold:
+      operator: "<"
+      value: 0.40
+    severity: warning
+    notify: [kb-owners, #slack]
+    rationale: >
+      Below 40%, the KB is not matching real work — either retrieval is
+      mis-tuned or the accumulated content has drifted away from actual tasks.
+
+  # (b) Silent quality decay per task_type
+  # A global average hides regressions in individual task types. Scored
+  # per-task_type and compared against the prior 7-day baseline.
+  - metric: quality_drift
+    description: >
+      7-day drop in mean quality score, evaluated per task_type.
+    group_by: task_type
+    window: 7d
+    baseline_window: 7d   # compared against the immediately preceding 7d
+    threshold:
+      operator: "drop >"
+      value: 10           # quality points
+    severity: critical
+    notify: [quality-review, #slack]
+    rationale: >
+      A >10-point drop in any task_type is the earliest reliable signal that a
+      prompt, model, or tooling change has regressed output quality.
+
+  # (c) Success that nearly failed
+  # Counts outcomes as unhealthy when they succeeded but required heavy
+  # self-correction — failure rate misses these entirely.
+  - metric: near_miss_rate
+    description: >
+      Share of succeeded tasks that required >= 2 self-corrections.
+    window: 24h
+    threshold:
+      operator: ">"
+      value: 0.12         # 12%
+    severity: warning
+    notify: [#slack]
+    rationale: >
+      Rising near-miss rate precedes rising failure rate; it is the leading
+      edge of the same underlying degradation.
+
+  # (d) Traffic anomaly
+  # Catches both pipeline breakage (volume collapse) and runaway loops
+  # (volume spike) independent of outcome.
+  - metric: volume_anomaly
+    description: >
+      Daily task count deviating from its trailing 14-day mean.
+    window: 1d
+    baseline_window: 14d
+    threshold:
+      operator: "abs(deviation) >"
+      value: 2            # standard deviations
+      reference: mean_14d
+      expected_mean: 270  # current observed daily mean
+    severity: critical
+    notify: [on-call, #slack]
+    rationale: >
+      Volume is the first thing to break when ingestion, scheduling, or the
+      task loop fails; it also spikes when a task retries without bound.
+```
