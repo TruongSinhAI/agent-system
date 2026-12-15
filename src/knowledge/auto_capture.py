@@ -120,3 +120,13 @@ Writes are append-only to ``knowledge/entries.jsonl``, one JSON object per line,
 ``{id, signature, plan, tools, latency_ms, tokens, seen_count, created_at, last_used_at}``. A
 duplicate match rewrites the matched line in place with the bumped ``seen_count`` and ``last_used_at``
 rather than appending a second copy.
+
+Per-task-type knowledge capture
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A fourth hook runs after every task completes and captures a structured record of the run itself,
+sharded by task type. The serialized payload is exactly::
+
+    {
+      "task_type":         "apply_edit",
+      "inputs_summary":    "edit fl

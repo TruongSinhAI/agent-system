@@ -10,6 +10,7 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote [--min-hits 5] [--top 20] [--apply]
     agent kb promote [--window 7d] [--min-occurrences 3] [--dry-run]
     agent kb promote --min-seen 5 --min-days 3
+    agent kb promote --min-count N [--task-type T] [--dry-run]
     agent kb demote --stale-days 90
     agent kb prune --stale 90d
     agent kb retire <entry_id> --reason <text>
@@ -117,8 +118,24 @@ Supporting flags for the windowed form:
                             (default 3)
     --dry-run               print the proposed-entry diff; write nothing
 
-Malformed trace input — a line that does not parse as a trace record — aborts
-the run with exit code 1 and reports the offending line number.
-
 `kb promote` has a fifth, seen-across-days form that scans
 `knowledge/base
+
+`kb promote` has a sixth, recurring-signature form that scans
+`knowledge/entries`, normalizes each entry's task signature (lowercased
+intent, tool sequence with arguments and ids stripped, order preserved), and
+groups entries by that normalized signature.  Any signature seen at least
+`--min-count` times is promoted into a curated `knowledge/promoted.md` rule
+carrying the canonical winning procedure — the highest-confidence variant of
+the group's plan steps, with ties broken by most recent `promoted_at` — plus
+the occurrence count and the median duration across the grouped entries.
+`--task-type` restricts the scan to a single `task_type` so a noisy family of
+traces cannot crowd out the rest.
+
+    agent kb promote --min-count 10
+    agent kb promote --min-count 10 --task-type refactor
+    agent kb promote --min-count 25 --task-type refactor --dry-run
+
+Supporting flags for the recurring-signature form:
+
+    --min-count <n>  minimum occurrences
