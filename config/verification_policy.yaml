@@ -1,0 +1,37 @@
+# Task Verification Rule (mandatory)
+
+## 1. Rule
+
+Every task must emit a **machine-checkable assertion** before it may be counted as `success`. No human judgement, log reading, or "it looked fine" counts.
+
+Accepted assertion kinds:
+
+| Kind | Example |
+|---|---|
+| `exit_code` | process exits 0 |
+| `schema_validation` | output conforms to declared JSON/Avro/CSV schema |
+| `output_diff` | produced artifact matches expected diff/baseline within tolerance |
+| `unit_test` | named test suite passes (suite id recorded) |
+
+A task with no assertion attached is **not** a success; it is `unverified` and is reported as such.
+
+## 2. Task result record — new fields
+
+```
+verified: bool
+verification_method: "exit_code" | "schema_validation" | "output_diff" | "unit_test" | null
+```
+
+- `verified` is `true` only when an assertion of one of the four kinds above was emitted and passed.
+- `verification_method` is `null` iff `verified` is `false`.
+- Both fields are mandatory; a record missing either is rejected by the reporter.
+
+## 3. Reporting reclassification
+
+- Previously `success` → now `success` **only if** `verified == true`.
+- Previously `success` with `verified == false` → reported as **`success_unverified`**.
+- `success_unverified` is a distinct reported state; it is never folded into `success` and never silently dropped.
+
+## 4. Effect on today's metric
+
+Today's **100.0% success rate over 918 tasks** carries no information: it is indistinguishable from a run in which nothing was checked at all. After this rule, that same run reports as 918 × `success_unverified` and 0 × `success`, until assertions are attached.

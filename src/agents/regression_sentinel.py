@@ -1,36 +1,38 @@
 ```yaml
 # Background agent: RegressionSentinel
-# Purpose: nightly guard against behavioral regressions by re-executing a
-# fixed golden set of 20-40 representative historical tasks against the current
-# build in a sandbox, then diffing normalized output, duration, tool-call counts,
-# and cost against a stored, git-SHA-tagged baseline. Drift is reported as a
-# `sysctl regression --report` table and alerted on when any task exceeds the
+# Purpose: hourly guard against behavioral regressions by replaying a fixed
+# golden set of 20-30 representative historical tasks (auto-sampled from
+# high-frequency clusters) against the current build in a sandbox, then
+# diffing output fingerprints, latency, and token usage against a stored
+# baseline in `baselines/golden.json`. Drift is reported as a
+# `sentinel status` table and alerted on when any task exceeds the
 # configurable regression thresholds.
 
 background_agents:
   RegressionSentinel:
     description: >
-      Nightly sentinel that re-runs a fixed golden set of representative
-      historical tasks against the current build, fingerprints their outputs,
-      and diffs output, duration, tool-call counts, and cost against the stored
-      baseline. Emits a `sentinel_score` metric (percentage of golden tasks
-      passing) and opens `regression` records on drift.
+      Hourly sentinel that replays a fixed golden set of 20-30 representative
+      historical tasks, auto-sampled from high-frequency clusters, against the
+      current build, fingerprints their outputs, and diffs output hash,
+      latency, and token usage against the stored baseline in
+      `baselines/golden.json`. Emits a `sentinel_score` metric (percentage of
+      golden tasks passing) and opens `regression` alerts on drift.
 
     enabled: true
     kind: background
     concurrency: 1            # never run two sweeps at once
-    timeout: 30m
+    timeout: 10m
     retries: 1
     retry_backoff: exponential
     idempotency_key: "regression-sentinel:{{ run.scheduled_for }}"
 
     schedule:
       type: cron
-      cron: "0 3 * * *"       # nightly, off-peak
+      cron: "0 * * * *"       # hourly, on the hour
       timezone: UTC
-      jitter: 120s            # spread load across instances
+      jitter: 30s             # spread load across instances
       catch_up: false         # skip missed runs rather than stampede
-      pause_on_failure_threshold: 3   # consecutive failed sweeps pause the agent
+      pause_on_failure_threshold: 6   # consecutive failed sweeps pause the agent
 
     runtime:
       target: current_build
@@ -42,7 +44,7 @@ background_agents:
         fs: ephemeral
         cpu: "2"
         memory: 4Gi
-        ttl_after_run: 15m
+        ttl_after_run: 5m
         seed: deterministic
         pin_dependencies: true
         lockfile: "requirements.lock"
@@ -53,36 +55,38 @@ background_agents:
       index: golden_set/index.jsonl
       target_size:
         min: 20
-        max: 40
-      selection:
-        # Seeded from historical high-confidence completions.
-        confidence_gte: 0.95
-        window: 90d
-        min_occurrences: 3
-        dedupe_by: task_canonical_hash
+        max: 30
+      sampling:
+        mode: auto            # auto-sampled from high-frequency clusters
+        cluster_by: task_canonical_hash
+        min_cluster_frequency: 5
+        window: 30d
         stratify_by: [domain, tool_path, output_shape]
-        max_per_domain: 8
-        max_per_template: 4
+        max_per_cluster: 3
+        max_per_domain: 6
       refresh:
         mode: additive           # never silently shrink the set
-        cadence: weekly
+        cadence: daily
         promote_on:
-          consecutive_passes: 30   # ~30 nightly sweeps clean
-          confidence_gte: 0.99
+          consecutive_passes: 24   # ~24 hourly sweeps clean
+          cluster_frequency_gte: 10
         retire_on:
-          consecutive_failures: 10
+          consecutive_failures: 12
           requires_human_review: true
       entries:
         - id: string            # stable, immutable across refreshes
           canonical_task: object
+          cluster_id: string
           expected_output_fingerprint: string
           expected_output_artifact: string   # path to stored normalized output
+          expected_latency_p95_ms: integer
+          expected_tokens: integer
           tags: [string]
           added_at: timestamp
           added_from: "historical:<completion_id>"
 
     baseline:
-      store: data/regression/baseline.json
+      store: baselines/golden.json
       format: json
       tag_with_git_sha: true
       git_sha_source: current_build_commit
@@ -90,13 +94,15 @@ background_agents:
       include:
         - output_fingerprint
         - output_schema
-        - duration_p50
-        - duration_p95
-        - duration_p99
-        - tool_call_count
-        - cost_usd
+        - latency_p50_ms
+        - latency_p95_ms
+        - latency_p99_ms
+        - tokens_in
+        - tokens_out
+        - success
+      trailing_window: 7d        # trailing 7-day mean used for latency drift
       write_on: [promotion, scheduled_refresh]
-      retain_history: 20        # tagged snapshots kept per golden entry
+      retain_history: 168        # hourly snapshots kept per golden entry
       commit_if_changed: true
       commit_message: "chore(regression): update baseline for {{ run.git_sha }}"
 
@@ -115,4 +121,47 @@ background_agents:
         strip_ids:
           patterns:
             - '\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'
-            - '\b(?:
+            - '\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b'
+          replacement: "<ID>"
+        redact:
+          patterns:
+            - '(?i)(api[_-]?key|token|secret)\s*[:=]\s*\S+'
+          replacement: "<REDACTED>"
+
+    thresholds:
+      output_hash_mismatch: fail          # any output hash change alerts
+      success_rate_min: 1.0               # success must not drop below 100%
+      latency_p95_rise_over_trailing_mean: 0.25   # >25% over trailing 7-day mean
+      token_rise_over_trailing_mean: 0.25
+      alert_severity: high
+      alert_dedupe_window: 1h
+
+    alerting:
+      on:
+        - output_hash_changed
+        - success_rate_below: 1.0
+        - latency_p95_rise_gt: 0.25
+      channel: "#regression-sentinel"
+      record_type: regression
+      include_diff: true
+      escalate_after: 3                   # consecutive alerts on same entry
+
+    reporting:
+      status_command: "sentinel status"
+      status_fields:
+        - golden_set_size
+        - last_run
+        - sentinel_score
+        - failures
+        - latency_p95_delta
+        - token_delta
+      dashboard:
+        tile: regression_sentinel
+        panel: "Regression Sentinel"
+        refresh: 1m
+        metrics:
+          - sentinel_score
+          - golden_tasks_failed
+          - latency_p95_delta_pct
+          - token_delta_pct
+```
