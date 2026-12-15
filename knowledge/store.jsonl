@@ -1,0 +1,216 @@
+```python
+"""Knowledge base loader for the agent runtime.
+
+Bootstraps a versioned JSONL knowledge store, seeds it from today's completed
+tasks (clustered on task_type + tool-call sequence) so it is never empty at
+startup, and injects the top-k highest-confidence entries matching the current
+task's task_type into the system prompt (k=3, max 600 tokens).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable, Sequence
+
+# --------------------------------------------------------------------------
+# Store location / versioning
+# --------------------------------------------------------------------------
+
+KB_VERSION = 1
+KB_PATH = Path(
+    os.environ.get("AGENT_KB_PATH", Path(__file__).resolve().parent / "kb.jsonl")
+)
+KB_HEADER_PATH = KB_PATH.with_suffix(".meta.json")
+
+# Injection limits
+TOP_K = 3
+MAX_INJECTION_TOKENS = 600
+
+# Schema: every entry carries exactly these keys.
+SCHEMA_FIELDS: tuple[str, ...] = (
+    "id",
+    "task_type",
+    "pattern",
+    "resolution",
+    "confidence",
+    "source_task_id",
+    "created_at",
+    "last_validated",
+    "hit_count",
+)
+
+
+@dataclass(frozen=True)
+class KBEntry:
+    id: str
+    task_type: str
+    pattern: str
+    resolution: str
+    confidence: float
+    source_task_id: str
+    created_at: str
+    last_validated: str
+    hit_count: int = 0
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> "KBEntry":
+        return cls(
+            id=str(raw["id"]),
+            task_type=str(raw["task_type"]),
+            pattern=str(raw["pattern"]),
+            resolution=str(raw["resolution"]),
+            confidence=float(raw["confidence"]),
+            source_task_id=str(raw["source_task_id"]),
+            created_at=str(raw["created_at"]),
+            last_validated=str(raw["last_validated"]),
+            hit_count=int(raw.get("hit_count", 0)),
+        )
+
+    def to_dict(self) -> dict:
+        return {f: getattr(self, f) for f in SCHEMA_FIELDS}
+
+
+# --------------------------------------------------------------------------
+# Token budgeting (approximate: ~4 chars per token)
+# --------------------------------------------------------------------------
+
+
+def _estimate_tokens(text: str) -> int:
+    return max(1, len(text) // 4)
+
+
+def _fit_to_token_budget(blocks: Sequence[str], max_tokens: int) -> list[str]:
+    """Keep whole blocks, highest priority first, until the budget is spent."""
+    kept: list[str] = []
+    used = 0
+    for block in blocks:
+        cost = _estimate_tokens(block)
+        if used + cost > max_tokens:
+            continue
+        kept.append(block)
+        used += cost
+    return kept
+
+
+# --------------------------------------------------------------------------
+# Store IO
+# --------------------------------------------------------------------------
+
+
+def _read_entries(path: Path = KB_PATH) -> list[KBEntry]:
+    if not path.exists():
+        return []
+    entries: list[KBEntry] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entries.append(KBEntry.from_dict(json.loads(line)))
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                continue
+    return entries
+
+
+def _write_entries(entries: Iterable[KBEntry], path: Path = KB_PATH) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
+        for entry in entries:
+            fh.write(json.dumps(entry.to_dict(), sort_keys=True) + "\n")
+    tmp.replace(path)
+    KB_HEADER_PATH.write_text(
+        json.dumps({"version": KB_VERSION, "count": len(list(entries))}, indent=2),
+        encoding="utf-8",
+    )
+
+
+# --------------------------------------------------------------------------
+# Seeding from today's completed tasks
+# --------------------------------------------------------------------------
+
+
+def _cluster_key(task: dict) -> tuple[str, str]:
+    """Cluster on task_type plus the ordered tool-call sequence."""
+    calls = tuple(
+        str(step.get("tool", "unknown"))
+        for step in (task.get("tool_calls") or [])
+        if isinstance(step, dict)
+    )
+    return (str(task.get("task_type", "unknown")), "->".join(calls[:6]))
+
+
+def _seed_entries(tasks: Sequence[dict], now: str) -> list[KBEntry]:
+    clusters: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for task in tasks:
+        clusters[_cluster_key(task)].append(task)
+
+    ranked = sorted(clusters.items(), key=lambda kv: len(kv[1]), reverse=True)
+    entries: list[KBEntry] = []
+    for idx, ((task_type, tool_seq), members) in enumerate(ranked[:20], start=1):
+        resolutions = [str(m.get("resolution", "")).strip() for m in members]
+        resolutions = [r for r in resolutions if r]
+        confidence = round(min(0.99, 0.55 + 0.04 * len(members)), 3)
+        entries.append(
+            KBEntry(
+                id=f"kb-{KB_VERSION}-{idx:04d}",
+                task_type=task_type,
+                pattern=tool_seq or "no-tool-calls",
+                resolution=resolutions[0] if resolutions else "unresolved",
+                confidence=confidence,
+                source_task_id=str(members[0].get("id", f"task-{idx}")),
+                created_at=now,
+                last_validated=now,
+                hit_count=len(members),
+            )
+        )
+    return entries
+
+
+def bootstrap(tasks: Sequence[dict], force: bool = False) -> list[KBEntry]:
+    """Ensure the KB exists and is non-empty; seed from today's completed tasks."""
+    if KB_PATH.exists() and not force:
+        existing = _read_entries()
+        if existing:
+            return existing
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    seeded = _seed_entries(tasks, now)
+    _write_entries(seeded)
+    return seeded
+
+
+# --------------------------------------------------------------------------
+# Retrieval + prompt injection
+# --------------------------------------------------------------------------
+
+
+def top_k(
+    task_type: str, k: int = TOP_K, entries: Sequence[KBEntry] | None = None
+) -> list[KBEntry]:
+    pool = list(entries) if entries is not None else _read_entries()
+    matching = [e for e in pool if e.task_type == task_type]
+    matching.sort(key=lambda e: (e.confidence, e.hit_count), reverse=True)
+    return matching[:k]
+
+
+def render_block(entry: KBEntry) -> str:
+    return (
+        f"- [{entry.task_type} | conf {entry.confidence:.2f}] "
+        f"pattern={entry.pattern} :: {entry.resolution}"
+    )
+
+
+def inject_into_system_prompt(
+    system_prompt: str, task_type: str, k: int = TOP_K, max_tokens: int = MAX_INJECTION_TOKENS
+) -> str:
+    entries = top_k(task_type, k=k)
+    if not entries:
+        return system_prompt
+    blocks = _fit_to_token_budget([render_block(e) for e in entries], max_tokens)

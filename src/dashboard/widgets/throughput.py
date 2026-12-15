@@ -23,6 +23,24 @@ The returned mapping contains the four panels rendered by the widget:
     p50/p95 duration per task type.
 ``knowledge_coverage``
     Percentage of *today's* tasks that retrieved at least one KB entry.
+
+...plus the ``system dashboard`` widget trio added for the health board:
+
+``task_volume``
+    Hourly task-volume sparkline covering the trailing 7 days
+    (``SPARKLINE_DAYS * HOURS_PER_DAY`` buckets, oldest first).
+``cost_latency``
+    p50/p95 duration *and* p50/p95 token cost, grouped by ``task_type``.
+``knowledge_coverage_gauge``
+    Gauge (``value`` in ``[0, 1]``) of today's tasks that matched an
+    existing knowledge-base entry.
+
+The same mapping is emitted verbatim by the scrape endpoint::
+
+    system metrics --json
+
+which prints the JSON document (no prose, no banner) so it can be piped
+into any scraper.
 """
 
 from __future__ import annotations
@@ -44,6 +62,7 @@ __all__ = [
     "MetricsError",
     "DEFAULT_TELEMETRY_PATH",
     "DEFAULT_RANGE",
+    "DASHBOARD_WIDGETS",
 ]
 
 
@@ -65,4 +84,34 @@ TOOL_CALL_BUCKETS: Tuple[Tuple[int, Optional[int]], ...] = (
     (0, 0),
     (1, 2),
     (3, 5),
-    (6, 
+    (6, 10),
+    (11, 20),
+    (21, None),
+)
+
+#: Duration histogram buckets, in seconds (upper bound inclusive).
+DURATION_BUCKETS: Tuple[Tuple[float, Optional[float]], ...] = (
+    (0.0, 5.0),
+    (5.0, 30.0),
+    (30.0, 120.0),
+    (120.0, 600.0),
+    (600.0, None),
+)
+
+#: Window of the task-volume sparkline, in days (fixed at 7 per spec).
+SPARKLINE_DAYS = 7
+SPARKLINE_BUCKETS = SPARKLINE_DAYS * HOURS_PER_DAY
+
+#: Latency percentiles reported per task type.
+LATENCY_PERCENTILES: Tuple[float, float] = (50.0, 95.0)
+
+#: Token-cost fields summed per record, in precedence order.
+TOKEN_COST_FIELDS: Tuple[str, ...] = ("input_tokens", "output_tokens", "tokens", "token_cost")
+
+#: Keys under which a record may carry its knowledge-base matches.
+KB_MATCH_KEYS: Tuple[str, ...] = ("kb_matches", "kb_entries", "kb_hits", "kb_ids")
+
+#: Saturation steps for the success-rate gauge.
+SUCCESS_LEVELS = 6
+
+#: The ``system dashboard`` widget
