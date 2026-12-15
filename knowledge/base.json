@@ -2,70 +2,77 @@
 
 ## 1. Purpose
 
-The knowledge base starts empty. This document defines the auto-seeding pipeline that populates it, the record schema it stores, the dedup pass that promotes clusters into playbooks, the bootstrap seed that guarantees the store is never empty, and the CLI surface used to seed and refresh it.
+The knowledge base starts empty. This document defines the auto-captured success-pattern store that seeds it: the top-level `patterns` collection it maintains, the normalized record written on every completed task, the `promote` rule that converts a pattern into a named, reusable entry, the bootstrap seed that guarantees the store is never empty, and the CLI surface used to seed and refresh it.
 
 ## 2. Auto-seed trigger
 
-After every task completion, the runner appends one record for that task to `knowledge/base.json`.
+The knowledge base is initialized with an auto-captured success-pattern store: a top-level `patterns` collection.
 
 - Counter: `tasks_completed_since_last_seed`
 - Trigger condition: every completed task appends immediately (no batching threshold)
-- On append: counter increments and the record is flushed to the store
+- On append: counter increments, the normalized record is written into `patterns`, and the store is flushed
 - Buffer is persisted to `.kb/buffer.jsonl` so a crash mid-batch does not lose records
 
-## 3. Record schema
+## 3. Patterns collection
 
-Each appended record is a single JSON object:
+`knowledge/base.json` holds a top-level `patterns` collection. Each entry is a single JSON object:
 
 ```json
 {
-  "task_id": "string — identifier of the completed task",
-  "task_type": "string — normalized task type",
-  "prompt_hash": "string — hash of the normalized prompt",
+  "id": "string — stable identifier for the pattern",
+  "task_signature": "string — normalized task type + outcome signature",
   "tool_sequence": ["ordered tool names invoked"],
-  "duration_ms": 0,
-  "token_count": 0,
-  "output_signature": "string — normalized shape of the produced output"
+  "params_hash": "string — hash of the normalized parameters",
+  "avg_duration_ms": 0,
+  "success_count": 0,
+  "last_seen": "ISO-8601 timestamp of the most recent matching task",
+  "tags": ["string — labels attached to the pattern"]
 }
 ```
 
-- `task_id` identifies the run that produced the record.
-- `task_type` is the normalized task type used as the first clustering key.
-- `prompt_hash` fingerprints the normalized prompt so equivalent invocations can be compared.
-- `tool_sequence` is the ordered list of tools invoked, and is the second clustering key.
-- `duration_ms` and `token_count` are the raw cost measurements averaged during promotion.
-- `output_signature` is the normalized shape of the output, used to judge equivalence.
+- `id` identifies the pattern across appends and promotions.
+- `task_signature` is the normalized task type combined with the outcome signature.
+- `tool_sequence` is the ordered list of tools invoked.
+- `params_hash` fingerprints the normalized parameters so equivalent invocations compare.
+- `avg_duration_ms` is the running mean duration across matching tasks.
+- `success_count` counts only successful observations.
+- `last_seen` is refreshed on every matching append.
+- `tags` carries labels used when a pattern is promoted.
 
-## 4. Dedup pass
+## 4. Normalized record on every completed task
 
-Immediately after an append, a dedup pass runs over `knowledge/base.json`:
+After every task completion, the runner writes one normalized record into `patterns`, capturing task type + tool chain + outcome:
 
-- Cluster records by `task_type` + `tool_sequence`.
-- Any cluster with `n >= 3` is promoted into a `playbook` entry with fields:
-  - `pattern` — the shared `task_type` + `output_signature` signature for the cluster
-  - `avg_duration_ms` — mean `duration_ms` across the cluster
-  - `avg_tokens` — mean `token_count` across the cluster
-  - `preferred_tool_order` — the modal `tool_sequence` for the cluster
-  - `success_rate` — fraction of cluster runs that succeeded
-- Clusters below `n = 3` remain raw records until they reach the threshold.
+- Task type is normalized and folded into `task_signature`.
+- The tool chain is written in invocation order as `tool_sequence`.
+- The outcome (success or failure) decides whether `success_count` increments; a failed run still updates `last_seen` and `avg_duration_ms` but does not count toward promotion.
+- Matching is done on `task_signature` + `tool_sequence` + `params_hash`; a match updates the existing entry in place, a miss creates a new one.
 
-## 5. Bootstrap seed
+## 5. Promote rule
+
+Immediately after each append, the promote rule runs over `patterns`:
+
+- A pattern is converted into a named, reusable entry once it has been observed successfully `>= 5` times.
+- Promotion writes a named entry carrying the pattern's `tags`, `tool_sequence`, `avg_duration_ms`, and `task_signature`, and marks the source pattern as promoted.
+- Patterns below `success_count = 5` remain raw captured patterns until they reach the threshold.
+
+## 6. Bootstrap seed
 
 The store is seeded once at bootstrap so it is never empty again:
 
 - Source: today's `777` completed tasks.
-- Run the dedup pass over that batch and write the first `20` playbook entries into `knowledge/base.json`.
-- Subsequent appends and dedup passes extend the store beyond those 20 entries.
+- Write each task as a normalized record into `patterns`, then run the promote rule over that batch and write the first `20` named entries into `knowledge/base.json`.
+- Subsequent appends and promote passes extend the store beyond those 20 entries.
 
-## 6. CLI
+## 7. CLI
 
 ```
-kb seed --from-log logs/tasks.jsonl --min-count 3
+kb seed --from-log logs/tasks.jsonl --min-count 5
 ```
 
 Flags:
 
 - `--from-log <path>` — JSONL task log to read (default `logs/tasks.jsonl`)
-- `--min-count <n>` — only signatures observed at least `n` times are promoted to playbooks (default `3`)
+- `--min-count <n>` — only patterns observed successfully at least `n` times are promoted to named entries (default `5`)
 - `--out <path>` — destination knowledge base (default `knowledge/base.json`)
-- `--limit <n>` — cap on entries written (default: unlimited
+- `--limit <n>` — cap on entries written (default: unlimited)

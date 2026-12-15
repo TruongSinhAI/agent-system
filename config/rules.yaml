@@ -157,6 +157,48 @@ success_definition:
       log_to: quality_review
 
 # -----------------------------------------------------------------------------
+# VERIFICATION
+# 'success' must be evidenced, not self-reported. Every task emits an explicit
+# exit-code / assertion check, carries a confidence score on its record, and
+# low-confidence tasks are diverted to a soft_success bucket for digest review.
+# -----------------------------------------------------------------------------
+verification:
+  require_explicit_check: true          # no implicit success on return alone
+  emit_per_task:
+    exit_code: integer                  # process/tool exit code, 0 = clean
+    assertion_result: boolean           # task-class assertion outcome
+    evidence: string                    # validator/trace reference for the check
+  on_missing_check: unverified          # treated like flag_ambiguous_success
+  on_nonzero_exit_code: failure
+
+  success_confidence:
+    field: success_confidence
+    range: 0.0-1.0
+    required: true                      # stamped on every task record
+    source: verifier                    # computed, never self-asserted
+    default: 0.0                        # absent evidence scores zero
+
+  flag_low_confidence: 0.8              # strictly below -> soft_success
+  low_confidence:
+    bucket: soft_success
+    log_to: soft_success
+    include_in_daily_digest: true
+    digest_field: soft_success_count
+    review: manual
+    counts_toward_success_rate: false
+
+  stall_guard:
+    max_duration_ms: 300000             # 5 minutes without progress
+    applies_when: elapsed_ms > max_duration_ms AND no_exception_raised
+    action: terminate_and_mark
+    mark: stalled
+    log_to: quality_review
+    counts_toward_success_rate: false
+    note: >
+      Catches tasks that hang without technically failing; a stalled task is
+      neither success nor failure and is reported separately.
+
+# -----------------------------------------------------------------------------
 # RETRIEVAL-FIRST EXECUTION
 # Before any task runs, the knowledge base is consulted by task_signature so
 # that prior strategy notes are available to the planner. Tasks that exhaust
@@ -197,47 +239,4 @@ retrieval_first:
 # on a weekly schedule.
 # -----------------------------------------------------------------------------
 kb_rules:
-  kb_inject:
-    when: before_execution           # runs for every task, after classification
-    retrieve:
-      key: trigger_signature
-      top_k: 3                       # at most three entries per task
-      order: hit_count_desc
-    inject:
-      position: prepend              # placed before the task instruction
-      target: system_prompt
-      heading: Relevant prior patterns
-      format: |
-        Relevant prior patterns:
-        - [<entry_id>] <summary>
-    max_tokens: 400                  # bounds prompt growth regardless of top_k
-    on_truncate: drop_lowest_hit     # keep highest-hit entries when over budget
-    on_no_match: skip                # no heading emitted when the set is empty
-
-  kb_writeback:
-    when: after_success              # only for outcomes that count as success
-    applies_when: tool_calls >= 3 OR retries_used >= 1
-    require: reflection_entry        # write is mandatory when the rule fires
-    entry:
-      key: trigger_signature
-      fields:
-        - summary
-        - strategy_notes
-        - outcome
-        - retries_used
-        - tool_calls
-      min_summary_chars: 40
-    on_missing_reflection: flag_and_queue   # queued for curation, not blocking
-    skip_when: retries_used == 0 AND tool_calls < 3
-
-  kb_decay:
-    schedule: weekly
-    demote_when: hit_count == 0
-    after_days: 30                   # no hit for 30 days -> demote
-    demote:
-      status: demoted
-      exclude_from: kb_inject        # demoted entries are no longer injected
-    archive:
-      path: knowledge/archive.jsonl
-      append: true
-      preserve_fields:
+  kb_in

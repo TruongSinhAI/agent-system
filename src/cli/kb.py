@@ -57,5 +57,59 @@ python -m src.cli kb list [--tag X] [--limit N] [--min-uses N]
     and `--sort used_count` is the ordering that surfaces them, ranked by hit
     count rather than by creation date or confidence. Each row carries the
     entry id, its tag set, its verification status and the number of runs that
-    retrieved it, which is what an operator scans when deciding what to
-   
+    retrieved it, which is what an operator scans when deciding what to keep
+    in the active set.
+
+python -m src.cli kb harvest [--since 7d]
+    Batch-extract patterns from the task log and merge them into
+    `knowledge/base.json`, the compiled base the planner loads at run time.
+    `--since 7d` bounds the sweep to the last seven days of logged tasks; the
+    default window is the same seven days, and a longer window such as `--since
+    30d` is what an operator reaches for when backfilling after a gap. Extraction
+    is idempotent: a pattern whose signature already exists in the base is
+    refreshed rather than duplicated, so its hit count and verification status
+    survive a re-harvest, and only genuinely new signatures are appended as
+    `candidate`. The command prints the number of tasks scanned, the number of
+    patterns added and the number refreshed, then writes the base atomically so
+    a run that reads it mid-write still sees a complete file.
+
+    `kb harvest` also runs automatically at the end of each daily batch, after
+    the batch's own tasks have been appended to the log, so the base the next
+    day's planner reads already contains everything the previous day produced.
+    The automatic run uses the default seven-day window and never prompts; a
+    failed automatic harvest is logged and does not fail the batch, and the
+    next day's run picks the same window up again because the sweep is
+    idempotent.
+
+    python -m src.cli kb harvest
+    python -m src.cli kb harvest --since 30d
+
+python -m src.cli kb search <query>
+    Fuzzy-match a query over pattern bodies, signatures and tags and print the
+    top three matches with their success counts, the number of runs in which
+    each pattern was retrieved and the run went green. Matching is fuzzy in
+    both directions: token stems and near synonyms are matched against the
+    signature, and tag matches are folded in with a lower weight so a query
+    that names a tag still surfaces the playbooks carrying it. Success counts
+    are shown next to each hit because a pattern cited often but rarely
+    succeeding is a different signal from one cited rarely and always
+    succeeding, and the operator deciding whether to promote needs both.
+
+    python -m src.cli kb search "rollback"
+    python -m src.cli kb search "retry budget exhausted"
+
+python -m src.cli kb promote <pattern_id>
+    Name a pattern and mark it reusable, moving it out of `candidate` and into
+    the reusable set the planner is allowed to inject without further review.
+    `<pattern_id>` is the id printed by `kb harvest`, `kb search` or `kb list`.
+    Promotion records who promoted it and when, and is reversible by marking the
+    same id back to `candidate`; it does not reset the hit count, so a pattern
+    promoted early still carries the evidence that earned it promotion.
+
+    python -m src.cli kb promote kb_0142
+
+python -m src.cli kb stats
+    Print three blocks: the entry count in the store split by verification
+    status, the most-reused patterns ranked by hit count with their success
+    counts beside them, and the stale entries -- anything not seen, retrieved
+    or refreshed, in 30 days. The stale block is the one an operator acts
