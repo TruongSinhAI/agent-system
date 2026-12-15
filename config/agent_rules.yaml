@@ -75,6 +75,39 @@ on_task_end:
   - `ambiguous_intent`
 - Lessons are structured records, not free-text notes, so they remain retrievable by the pre-flight rule above.
 
+## Verification
+
+```
+verification:
+  success_definition: verified_only
+
+  require_evidence: true
+  evidence_required_by_effect:
+    write:            read_back(mutated_state)
+    external_call:    store(response_status, body_hash)
+    generated_file:   check(exists=true, size>0)
+
+  on_task_end:
+    if evidence != null:
+        record outcome = success
+    else:
+        record outcome = unverified
+        exclude_from(success_rate.numerator)
+
+  daily_report:
+    print "verified / unverified: {verified_count} / {unverified_count}"
+```
+
+- Every task must end with an evidence artifact **before** it may be marked success; no task is success by assertion alone.
+- Evidence is chosen by the effect the task produced:
+  - **writes** — a read-back of the mutated state, proving the change actually landed;
+  - **external calls** — the stored response status and body hash, proving the call returned what it claims;
+  - **generated files** — an existence plus size check, proving the artifact is present and non-empty.
+- Success is recorded only when `evidence != null`. Tasks lacking evidence are recorded as `unverified`, not as failures and not as successes.
+- `unverified` tasks are excluded from the success-rate numerator, so an unverified task can never inflate `task_type.success_rate`.
+- `success_definition: verified_only` makes this the single definition of success for all metrics, gates, and anti-stagnation rules below.
+- The daily report carries a `verified / unverified` split line, so a rising success rate accompanied by a growing `unverified` count is visible rather than hidden.
+
 ## Write gate
 
 - Never write knowledge entries for tasks whose `verification_pass` is `false`.
@@ -128,11 +161,4 @@ on_task_start:
 - Active while `kb_entries.count < 100`.
 - Strategy-retrieval shortcuts are disabled, so the planner must reason from scratch rather than short-circuiting onto a retrieved pattern.
 - Full reasoning traces are logged for every task to accelerate knowledge capture during the cold-start window.
-- The rule retires automatically once `kb_entries.count >= 100`.
-
-### Event logging
-
-- Every activation of `escalation_threshold`, `exploration_budget`, or `kb_cold_start` is appended to the `rule_events` table with a timestamp, task type, triggering metric values, and the action taken.
-- Deactivations and reversions (e.g. a confidence class returning to `validated`) are logged the same way, so rule state transitions are fully auditable.
-- `before_task` retrieval checks (including `matched_entry_ids`), `after_task` `error_recovery` emissions, and `weekly_flawless_metrics_warning` activations are logged in the same table.
-- Nearest-neighbor precedent retrieval is logged as well: the 3 retrieved entry IDs, the `verification_score` and `soft_failed` state observed for each, and whether a `precedent` or `known_pitfall` block was actually injected.
+- The rule retires automatically once `kb

@@ -1,12 +1,22 @@
 """Knowledge-retrieval injection layer.
 
-Before each task is dispatched, the task description is embedded and the
-top-k (k=3) nearest knowledge entries are retrieved by cosine similarity over
-cached task embeddings.  Entries whose cosine similarity falls below the
-configured threshold (0.72) are discarded.  Surviving entries are rendered as a
-``## Proven Approaches`` block -- containing the approach, the tools used and
-any noted pitfalls -- and prepended to the task prompt, truncated to fit
+Before each task is dispatched the task intent is embedded and the KB is
+queried for the ``kb.retrieval.top_k`` (k=3) nearest knowledge entries by
+cosine similarity over cached task embeddings.  Entries whose cosine
+similarity falls below the configured threshold (0.75) are discarded, as are
+any entries whose ``status`` is not ``active`` (archived entries are never
+deleted, they are simply excluded from retrieval).  Surviving entries are
+rendered as a ``## Prior proven plans`` block -- carrying the plan, the tools
+used, the noted pitfalls and the plan's measured ``avg_latency`` /
+``avg_tokens`` -- and prepended to the task prompt, truncated to fit
 ``kb.retrieval.max_tokens``.
+
+Every task logs ``kb_hits`` (number of plans injected), ``kb_top_score``
+(highest cosine similarity returned) and ``kb_used`` (uids of the injected
+plans).
+
+A weekly job re-scores every entry on its actual reuse-to-outcome ratio and
+demotes entries with zero hits in the last 30 days to ``archive`` status.
 
 Embeddings are cached in ``knowledge/index.faiss`` and the index is refreshed
 incrementally as new JSONL records appear.
@@ -19,6 +29,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
@@ -37,7 +48,14 @@ except Exception:  # pragma: no cover - hard dependency at runtime
 
 log = logging.getLogger(__name__)
 
-APPROACHES_HEADING = "## Proven Approaches"
+PRIOR_PLANS_HEADING = "## Prior proven plans"
+
+#: Statuses an entry may carry.  Only ``active`` entries are retrievable.
+STATUS_ACTIVE = "active"
+STATUS_ARCHIVE = "archive"
+
+#: A demotion window of 30 days with zero hits moves an entry to ``archive``.
+DEMOTE_AFTER_DAYS = 30
 
 
 # --------------------------------------------------------------------------
@@ -56,7 +74,7 @@ class RetrievalConfig:
             enabled: true
             max_tokens: 400
             top_k: 3
-            similarity_threshold: 0.72
+            similarity_threshold: 0.75
             index_path: knowledge/index.faiss
             corpus_path: knowledge/approaches.jsonl
     """
@@ -64,7 +82,7 @@ class RetrievalConfig:
     enabled: bool = True
     max_tokens: int = 400
     top_k: int = 3
-    similarity_threshold: float = 0.72
+    similarity_threshold: float = 0.75
     index_path: Path = Path("knowledge/index.faiss")
     corpus_path: Path = Path("knowledge/approaches.jsonl")
     embedding_dim: int = 384
@@ -97,7 +115,7 @@ class RetrievalConfig:
 
 @dataclass
 class KnowledgeEntry:
-    """A single previously-validated approach recovered from the JSONL corpus."""
+    """A single previously-validated plan recovered from the JSONL corpus."""
 
     approach: str
     tools_used: list[str] = field(default_factory=list)
@@ -105,6 +123,16 @@ class KnowledgeEntry:
     text: str = ""
     uid: str = ""
     offset: int = 0
+    #: Measured cost of the plan, surfaced in the injected block.
+    avg_latency: float = 0.0
+    avg_tokens: int = 0
+    #: ``active`` entries are retrievable; ``archive`` entries are not.
+    status: str = STATUS_ACTIVE
+    #: Reuse counters maintained by the weekly scoring job.
+    hits: int = 0
+    successes: int = 0
+    last_hit_at: float = 0.0
+    reuse_to_outcome: float = 0.0
 
     @classmethod
     def from_record(cls, record: dict[str, Any], offset: int = 0) -> "KnowledgeEntry":
@@ -119,58 +147,4 @@ class KnowledgeEntry:
         uid = str(
             record.get("id")
             or hashlib.sha1(f"{offset}:{text}".encode("utf-8")).hexdigest()[:16]
-        )
-        return cls(
-            approach=approach,
-            tools_used=[str(t) for t in tools],
-            pitfalls=[str(p) for p in pitfalls],
-            text=text,
-            uid=uid,
-            offset=offset,
-        )
-
-    def render(self) -> str:
-        lines = [f"- {self.approach or self.text}"]
-        if self.tools_used:
-            lines.append(f"  - Tools used: {', '.join(self.tools_used)}")
-        if self.pitfalls:
-            lines.append("  - Pitfalls:")
-            lines.extend(f"    - {p}" for p in self.pitfalls)
-        return "\n".join(lines)
-
-
-ScoredEntry = tuple[KnowledgeEntry, float]
-
-
-# --------------------------------------------------------------------------
-# Embedding
-# --------------------------------------------------------------------------
-
-
-class Embedder:
-    """Deterministic, dependency-free embedder with an optional real backend.
-
-    The default implementation produces L2-normalised bag-of-hashes vectors so
-    that cosine similarity reduces to an inner product.  Swap in a sentence
-    encoder by passing ``model=`` to the constructor.
-    """
-
-    def __init__(self, dim: int = 384, model: Any | None = None) -> None:
-        self.dim = dim
-        self.model = model
-
-    def encode(self, texts: Sequence[str]) -> "np.ndarray":  # type: ignore[name-defined]
-        if not texts:
-            return np.zeros((0, self.dim), dtype="float32")
-        if self.model is not None:
-            vecs = self.model.encode(list(texts), normalize_embeddings=True)
-            return np.asarray(vecs, dtype="float32")
-        return np.stack([self._hash_embed(t) for t in texts]).astype("float32")
-
-    def _hash_embed(self, text: str) -> "np.ndarray":  # type: ignore[name-defined]
-        vec = np.zeros(self.dim, dtype="float32")
-        tokens = [t for t in _tokenize(text) if t]
-        for token in tokens:
-            digest = hashlib.md5(token.encode("utf-8")).digest()
-            idx = int.from_bytes(digest[:4], "little") % self.dim
-            sign = 1.0 if digest[4] % 2 == 0 else
+       
