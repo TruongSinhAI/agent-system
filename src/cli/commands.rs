@@ -69,6 +69,9 @@ pub enum Commands {
     /// Run real enhancement with LLM analysis and actual file changes
     RealEnhance,
 
+    /// Test web search functionality
+    TestSearch,
+
     /// Approve a pending task
     Approve {
         /// Task ID to approve
@@ -167,7 +170,7 @@ pub fn run_cli() -> Result<()> {
             println!("Running enhancement analysis for: {}", target_date);
             
             let mut agent = crate::core::enhancement_agent::EnhancementAgent::new(".")?;
-            let summary = agent.run_daily_enhancement(&target_date)?;
+            let _summary = agent.run_daily_enhancement(&target_date)?;
             println!("Enhancement complete!");
             Ok(())
         }
@@ -206,6 +209,9 @@ pub fn run_cli() -> Result<()> {
                 println!("  - {}: {}", p.improvement_type, p.target_file);
             }
             Ok(())
+        }
+        Some(Commands::TestSearch) => {
+            test_web_search()
         }
         Some(Commands::Approve { task_id }) => {
             let mut store = core::task_store::TaskStore::new("logs/tasks.db")?;
@@ -304,5 +310,47 @@ pub fn run_cli_with_command(command: Commands) -> Result<()> {
             }
             Ok(())
         }
+        Commands::TestSearch => {
+            test_web_search()
+        }
     }
+}
+
+pub fn test_web_search() -> anyhow::Result<()> {
+    use crate::utils::web_searcher::WebSearcher;
+    
+    println!("Testing web search...");
+    let searcher = WebSearcher::new("logs/search_cache")?;
+    
+    let results = searcher.search_web("Rust async programming best practices", 3)?;
+    
+    for result in &results {
+        println!("Title: {}", result.title);
+        println!("URL: {}", result.url);
+        println!("Snippet: {}", result.snippet);
+        println!("---");
+    }
+    
+    println!("\nTesting Wikipedia search...");
+    let wiki_results = searcher.search_wikipedia("Rust programming language", 3)?;
+    
+    for result in &wiki_results {
+        println!("Title: {}", result.title);
+        println!("URL: {}", result.url);
+        println!("Snippet: {}", result.snippet);
+        println!("---");
+    }
+    
+    println!("\nTesting arxiv search...");
+    let papers = searcher.search_arxiv("large language models agents", 2)?;
+    
+    for paper in &papers {
+        println!("Title: {}", paper.title);
+        println!("Authors: {:?}", paper.authors);
+        println!("Abstract: {}...", &paper.abstract_text.chars().take(100).collect::<String>());
+        println!("URL: {}", paper.url);
+        println!("---");
+    }
+    
+    Ok(())
 }
