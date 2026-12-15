@@ -30,24 +30,33 @@ Command groups
                                        returns the top 5 entries with their
                                        similarity score, confidence, type,
                                        ``task_id``, the number of occurrences of
-                                       the matched terms and tags
+                                       the matched terms and tags; doubles as a
+                                       live retrieval preview -- the same scorer
+                                       the task-start hook uses, so what is
+                                       printed here is exactly what would be
+                                       injected into the prompt
             ``kb promote <id> --to core``
                                        move an entry between tiers: ``--to core``
                                        stamps the entry as a blessed/core recipe
                                        eligible for automatic prompt injection
                                        (``--to archive`` demotes it back)
-            ``kb archive --stale-days 30``
+            ``kb archive --stale-days 90``
                                        archive every entry idle for more than N
                                        days to ``knowledge/archive/`` (nothing is
-                                       deleted); prints the archived ids
-            ``kb stats``               print the entry count, the growth rate over
-                                       the last 7 and 30 days, the number of
-                                       entries created this week, the top 10
-                                       entries by ``hit_count``, the top 10
-                                       ``task_type``s by entry volume together
-                                       with the median duration and median token
-                                       cost per task_type, and the 10
-                                       highest-frequency task signatures that
+                                       deleted; the default window is 90 days);
+                                       prints the archived ids
+            ``kb stats``               print the entry count, the hit-count
+                                       distribution (how many entries have never
+                                       been retrieved, 1-2 hits, 3-9 hits and
+                                       10+ hits), the number of stale entries
+                                       (idle beyond ``--stale-days``, default 90),
+                                       the growth rate over the last 7 and 30
+                                       days, the number of entries created this
+                                       week, the top 10 entries by ``hit_count``,
+                                       the top 10 ``task_type``s by entry volume
+                                       together with the median duration and
+                                       median token cost per task_type, and the
+                                       10 highest-frequency task signatures that
                                        have no matching entry -- the
                                        "coverage gaps"
             ``kb gaps --export gaps.md``
@@ -68,6 +77,14 @@ Command groups
             ``kb export --format md``  generate a human-readable runbook from the
                                        blessed recipes, e.g.
                                        ``kb export --format md > docs/runbook.md``
+            ``kb export --format json``
+                                       serialise the whole knowledge base as a
+                                       single JSON document (entry count plus one
+                                       object per entry with id, signature, tags,
+                                       confidence, ``hit_count``, tier,
+                                       ``task_type``, duration, token cost and
+                                       recipe body) for backup or for feeding an
+                                       external analyst
             ``kb export --format jsonl --out <path>``
                                        emit every entry as one JSON object per
                                        line (id, signature, tags, confidence,
@@ -95,12 +112,13 @@ output programmatically:
     python -m src.cli kb list --tag http --sort hits
     python -m src.cli kb search "flaky http retry" --top-k 5
     python -m src.cli kb promote kb_2f3a91 --to core
-    python -m src.cli kb archive --stale-days 30
+    python -m src.cli kb archive --stale-days 90
     python -m src.cli kb stats
     python -m src.cli kb gaps --export gaps.md
     python -m src.cli kb ingest knowledge/incoming.jsonl
     python -m src.cli kb prune --older-than 90d --min-score 0.5 --dry-run
     python -m src.cli kb digest --since 7d
+    python -m src.cli kb export --format json > knowledge/export.json
     python -m src.cli kb export --format jsonl --out knowledge/export.jsonl
     python -m src.cli kb promote --min-reuse 3
     python -m src.cli kb query "how should I retry a flaky http call" \
@@ -118,12 +136,4 @@ top-3 matching KB entries into the system prompt, so the agent starts the task
 with the most relevant ``playbook`` / ``insight`` / ``rule`` entries already in
 context. Retrieval is best-effort -- if the index is empty or the embedding
 backend is unavailable the hook degrades to an unmodified prompt rather than
-failing the run. Use ``--no-kb-inject`` on ``run`` to opt out for a single task.
-
-``kb`` curation pipeline
-------------------------
-The knowledge base grows through a distill -> review -> retrieve loop:
-
-``kb distill [--since 7d] [--limit N]``
-    Batch-generate *candidate* entries from the task logs. Runs are read from
-    the workspace run history, filtered to the ``--since``
+failing the run. Use ``--no-kb-inject`` on

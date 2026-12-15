@@ -220,3 +220,8 @@ learning:
   kb_dedup_threshold: 0.92             # cosine similarity at which entries merge
   kb_auto_prune:
     zero_hit_after
+
+# -----------------------------------------------------------------------------
+# KNOWLEDGE
+# Retrieval and distillation rules for the knowledge base. Retrieval happens
+# before dispatch so the
