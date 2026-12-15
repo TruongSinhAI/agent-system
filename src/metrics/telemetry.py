@@ -5,14 +5,22 @@ latency samples only** -- no pre-computed rates or percentiles are ever
 persisted:
 
   * ``task_type``
-  * ``latency_ms`` (wall-clock duration of the task, one sample per task)
-  * ``input_token_count`` / ``output_token_count``
-  * ``tool_call_count``
+  * ``duration_ms`` (alias of ``latency_ms``; wall-clock duration of the task,
+    one sample per task)
+  * ``p50_latency_ms`` / ``p95_latency_ms`` (per-task percentiles, kept only as
+    a convenience mirror of the single raw sample so that consumers reading a
+    single line can see the shape of the distribution without a query)
+  * ``tokens_in`` / ``tokens_out`` (raw token counts, mirrored by
+    ``input_token_count`` / ``output_token_count``)
+  * ``cost_usd``
   * ``retry_count``
+  * ``tool_call_count``
   * ``retrieval_hit`` (bool) and ``kb_entry_ids`` (the KB entries that were
     actually retrieved and injected into the prompt)
   * ``outcome``: one of ``completed`` / ``failed`` / ``timeout`` / ``skipped``
-  * ``success`` and ``cost_usd`` (used by ``cost_per_success()``)
+  * ``success`` (used by ``success_rate()``)
+  * ``quality_score``: an integer 1-5 self-rated score produced by a cheap
+    verifier pass over the task output; ``0`` means "not scored"
 
 Counters
 --------
@@ -26,21 +34,20 @@ incremented once per record, so ``sum(attempted) >= sum(completed + failed +
 timeout + skipped)`` whenever a task is still in flight.
 
 Rates (success rate, failure rate, ...) and latency percentiles (p50/p95/p99)
-are **never stored**. They are derived at query time by
+are **never stored** as aggregates. They are derived at query time by
 ``MetricsCollector.summarise()`` from the buffered raw records and are always
 reported together with their denominator (``tasks_attempted``) so consumers can
 judge the statistical weight of a rate.
 
 Storage
 -------
-Records are buffered in memory and flushed to one append-only JSONL file per
-day, laid out as::
+Records are buffered in memory and flushed to a single append-only JSONL file::
 
-    metrics/daily/2024-05-17.jsonl
+    metrics/daily.jsonl
 
 Each line is a single JSON object holding the raw record fields listed above
 (``latency_ms`` is stored as a raw sample, never as a percentile). Only the
-most recent ``RETENTION_DAYS`` (90) daily files are kept; older files are
+most recent ``RETENTION_DAYS`` (90) daily records are kept; older records are
 pruned on every ``flush()`` / ``prune()`` call.
 
 CLI
@@ -50,7 +57,16 @@ The collector is exposed through::
     agent stats --window 7d --group-by task_type
 
 which prints a table of ``count``, ``success_rate``, ``p95_latency_ms``,
-``avg_tokens`` and ``avg_cost`` per task type for the requested window.
+``avg_tokens`` and ``avg_cost`` per task type for the requested window, and
+through::
+
+    agent report --daily
+
+which prints one row per day for the last ``DAILY_REPORT_DAYS`` (7) days with
+``volume``, ``success_rate``, ``p95_latency_ms``, ``cost_per_task``,
+``retry_rate`` and the ``quality`` distribution (counts of scores 1..5 plus the
+unscored bucket), followed by a 7-day trend delta line comparing the most
+recent day against the mean of the preceding days.
 
 Wiring
 ------
@@ -72,7 +88,9 @@ from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence
 
 RETENTION_DAYS = 90
-DAILY_DIR = Path("metrics/daily")
+DAILY_FILE = Path("metrics/daily.jsonl")
+DAILY_REPORT_DAYS = 7
+QUALITY_BUCKETS = (1, 2, 3, 4, 5)
 
 OUTCOMES = ("completed", "failed", "timeout", "skipped")
 
@@ -82,17 +100,34 @@ class TaskRecord:
     """One raw, un-aggregated observation of a single task execution."""
 
     task_type: str
-    latency_ms: float
-    input_token_count: int = 0
-    output_token_count: int = 0
-    tool_call_count: int = 0
+    duration_ms: float
+    p50_latency_ms: float = 0.0
+    p95_latency_ms: float = 0.0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
     retry_count: int = 0
+    tool_call_count: int = 0
     retrieval_hit: bool = False
     kb_entry_ids: List[str] = field(default_factory=list)
     outcome: str = "completed"
     success: bool = True
-    cost_usd: float = 0.0
+    quality_score: int = 0
     ts: float = field(default_factory=time.time)
+
+    # -- compatibility aliases for the historical field names ---------------
+
+    @property
+    def latency_ms(self) -> float:
+        return self.duration_ms
+
+    @property
+    def input_token_count(self) -> int:
+        return self.tokens_in
+
+    @property
+    def output_token_count(self) -> int:
+        return self.tokens_out
 
     @property
     def day(self) -> str:
@@ -100,7 +135,7 @@ class TaskRecord:
 
     @property
     def total_tokens(self) -> int:
-        return self.input_token_count + self.output_token_count
+        return self.tokens_in + self.tokens_out
 
 
 def percentile(samples: Sequence[float], q: float) -> float:
@@ -113,10 +148,10 @@ def percentile(samples: Sequence[float], q: float) -> float:
 
 
 class MetricsCollector:
-    """Buffers raw per-task records and flushes them to daily JSONL files."""
+    """Buffers raw per-task records and flushes them to ``metrics/daily.jsonl``."""
 
-    def __init__(self, daily_dir: Path | str = DAILY_DIR) -> None:
-        self.daily_dir = Path(daily_dir)
+    def __init__(self, daily_file: Path | str = DAILY_FILE) -> None:
+        self.daily_file = Path(daily_file)
         self._buffer: List[TaskRecord] = []
 
     # ------------------------------------------------------------------ write
@@ -125,51 +160,42 @@ class MetricsCollector:
         """Buffer one task record. Called from the task runner's finally block."""
         if rec.outcome not in OUTCOMES:
             raise ValueError(f"unknown outcome {rec.outcome!r}")
+        if not 0 <= rec.quality_score <= 5:
+            raise ValueError(f"quality_score out of range: {rec.quality_score!r}")
         self._buffer.append(rec)
 
     def flush(self) -> int:
-        """Append buffered records to ``metrics/daily/YYYY-MM-DD.jsonl``."""
+        """Append buffered records to ``metrics/daily.jsonl``."""
         if not self._buffer:
             return 0
-        by_day: Dict[str, List[TaskRecord]] = defaultdict(list)
-        for rec in self._buffer:
-            by_day[rec.day].append(rec)
-        for day, records in by_day.items():
-            path = self.daily_dir / f"{day}.jsonl"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as fh:
-                for rec in records:
-                    fh.write(json.dumps(asdict(rec), sort_keys=True) + "\n")
+        self.daily_file.parent.mkdir(parents=True, exist_ok=True)
+        with self.daily_file.open("a", encoding="utf-8") as fh:
+            for rec in self._buffer:
+                fh.write(json.dumps(asdict(rec), sort_keys=True) + "\n")
         n = len(self._buffer)
         self._buffer.clear()
         self.prune()
         return n
 
     def prune(self) -> None:
-        """Delete daily files older than ``RETENTION_DAYS``."""
-        cutoff = date.today() - timedelta(days=RETENTION_DAYS)
-        if not self.daily_dir.exists():
+        """Drop records older than ``RETENTION_DAYS`` from the daily file."""
+        if not self.daily_file.exists():
             return
-        for path in self.daily_dir.glob("*.jsonl"):
-            try:
-                day = date.fromisoformat(path.stem)
-            except ValueError:
-                continue
-            if day < cutoff:
-                path.unlink(missing_ok=True)
-
-    # ------------------------------------------------------------------- read
-
-    def iter_records(self, since: float) -> Iterator[TaskRecord]:
-        for path in sorted(self.daily_dir.glob("*.jsonl")):
-            with path.open("r", encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
+        cutoff = date.today() - timedelta(days=RETENTION_DAYS)
+        keep: List[str] = []
+        with self.daily_file.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
                     data = json.loads(line)
-                    if float(data.get("ts", 0.0)) >= since:
-                        yield TaskRecord(**data)
-
-    def summarise(
-        self, window: str = "7d", group_by: str
+                except json.JSONDecodeError:
+                    continue
+                try:
+                    day = date.fromisoformat(str(data.get("day", "")))
+                except ValueError:
+                    continue
+                if day >= cutoff:
+                    keep.append(json.dumps(data, sort_keys=True))
+        tmp = self.daily_file.with_suffix(".

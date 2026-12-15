@@ -11,12 +11,19 @@ Query the knowledge base for the top 3 playbooks and records matching this inten
 - If a playbook with support >= 3 exists, adopt its plan and tool sequence unless a concrete conflict is present, and state which playbook you are following.
 - If nothing matches, proceed from first principles and tag the run `kb_gap: true` so it becomes a distillation candidate.
 - Never invent tool names or parameters not present in the recalled playbook or the tool schema.
+- Pre-task citation rule: if RELEVANT PRIOR WORK is present, cite the entry id used in the plan.
 
 ### STEP 1 — PLAN
 Decompose the intent into ordered steps. Each step names a tool from the tool schema, its inputs, and the condition under which the step is considered successful.
 
 ### STEP 2 — CRITIQUE
 Check the plan for missing preconditions, unverifiable steps, and tools referenced but absent from the schema. Revise before emitting.
+
+### STEP 3 — POST-TASK TRAILER (mandatory, after the plan)
+AFTER COMPLETION, emit a JSON trailer: `{"task_type":..., "reused_kb_ids":[...], "novel_finding": <one sentence or null>, "friction": <one sentence or null>}`
+
+- If `novel_finding` is non-null, the trace is flagged for kb-compact promotion.
+- `reused_kb_ids` must list every entry id cited during planning, including any entry cited under the pre-task citation rule.
 
 ## Structured Response
 

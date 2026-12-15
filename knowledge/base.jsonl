@@ -4,20 +4,21 @@ Append-only JSONL store of reusable task insights. One record per line.
 
 The store starts empty (0 entries). It is bootstrapped by a fixed JSONL record schema plus an
 auto-ingest hook: a `record_run` call wired into the task executor's `finally:` block writes one
-record per task, and a one-time backfill script seeds the first batch from today's task logs so the
-KB starts compounding on day one.
+record per task, and a one-time backfill script seeds the first batch from the last 7 days of task
+logs (696 tasks) so the KB is not empty at the start of tomorrow.
 
-- File: `kb/insights.jsonl`
+- File: `kb/insights.jsonl` (raw traces, append-only)
 - Capture file: `knowledge/base.jsonl` (compact post-task pattern records)
 - Auto-capture: one entry per completed task into `knowledge/base.jsonl`, deduped by `prompt_hash`
-- Rules file: `knowledge/rules.md` (distilled, human-readable rules promoted by consolidation)
-- Cap: 500 entries
+- Playbooks: `knowledge/playbooks/<slug>.md` (curated entries promoted by `kb-compact`)
+- Compaction job: nightly `kb-compact`, clusters by `prompt_hash` + `task_type`, promotes clusters
+  with >=3 occurrences into playbooks; raw traces stay in `knowledge/base.jsonl`
+- Cap: 500 raw entries
 - Eviction: LRU-by`seen_count * recency`
 - Provenance: `auto` (ingest hook, backfill) | `human` (manual curation)
-- Consolidation: nightly, `scripts/consolidate_kb.py`
-- Seed: back-filled from today's 675 task logs, highest-frequency signatures first
+- Seed: back-filled from the last 7 days of task logs, 696 tasks, highest-frequency signatures first
 - Dedupe: embedding-similarity threshold 0.92, collapsed into one canonical entry with `seen_count`
-- Throughput: ~539 tasks/day, deduped into a growing, queryable pattern library
+- Throughput: ~99 tasks/day over the 7-day window, deduped into a growing, queryable pattern library
 
 ## Record schema
 
@@ -29,13 +30,15 @@ Every line in `knowledge/base.jsonl` is one JSON object with exactly these keys,
 | `ts` | iso8601 | write time, stamped at append; drives recency for eviction |
 | `task_type` | str | normalised task type, e.g. `refactor`, `fix`, `docs` |
 | `prompt_hash` | str | sha256 of the normalised prompt; clustering key |
-| `inputs_digest` | str | digest of resolved inputs (files, args, env subset) |
-| `tool_chain` | [str] | tool invocations in execution order, deduplicated |
+| `inputs` | obj | resolved inputs (files, args, env subset) |
+| `plan` | str | the plan the run committed to before the first tool call |
+| `tool_calls` | [obj] | tool invocations in execution order, deduplicated |
+| `output_summary` | str | truncated result summary, not the full payload |
 | `duration_ms` | int | wall-clock duration of the run |
-| `tokens` | int | total tokens consumed |
-| `outcome` | str | `success` \| `failure` \| `partial` |
-| `verification_method` | str | how the result was checked, e.g. `pytest`, `diff-clean` |
+| `tokens_in` | int | prompt-side tokens consumed |
+| `tokens_out` | int | completion-side tokens consumed |
 | `tags` | [str] | free-form labels used by `kb.query` |
+| `embeddings_ref` | str | pointer into the embedding store for this record |
 
 Record shape (one line per completed task):
 
@@ -45,13 +48,15 @@ Record shape (one line per completed task):
   "ts": "2026-02-11T14:07:33Z",
   "task_type": "refactor",
   "prompt_hash": "sha256:1f4c9b…",
-  "inputs_digest": "sha256:9ae0d2…",
-  "tool_chain": ["read", "edit", "bash:test"],
+  "inputs": {"files": ["src/http/client.py"], "args": ["--retry=3"]},
+  "plan": "wrap the http client in a retry decorator, then re-run the suite",
+  "tool_calls": [{"tool": "read", "target": "src/http/client.py"}, {"tool": "edit"}, {"tool": "bash:test"}],
+  "output_summary": "retry wrapper added; 41 tests pass, diff clean",
   "duration_ms": 10370,
-  "tokens": 18240,
-  "outcome": "success",
-  "verification_method": "pytest",
-  "tags": ["http-client", "retry-wrapper", "refactor"]
+  "tokens_in": 11420,
+  "tokens_out": 6820,
+  "tags": ["http-client", "retry-wrapper", "refactor"],
+  "embeddings_ref": "emb://kb/7b3d1f02-9c4e-4a11-8f6b-0d2e5c9a4b77"
 }
 ```
 
@@ -74,8 +79,23 @@ Properties:
    log stays append-only and crash-safe.
 2. The hook is idempotent on `id`; a retried or re-entered completion cannot emit a duplicate line.
 3. Ingestion never blocks or fails the task: exceptions are caught, logged, and the record dropped.
-4. Backfill of historical traces is a one-time pass over today's 675 task logs, writing one record
-   per log with `provenance: auto` and the same schema as the live hook.
+4. Backfill of historical traces is a one-time pass over the last 7 days of task logs (696 tasks),
+   writing one record per log with `provenance: auto` and the same schema as the live hook.
+
+## Nightly compaction: `kb-compact`
+
+A nightly `kb-compact` job walks `knowledge/base.jsonl` and clusters entries by
+`prompt_hash` + `task_type`:
+
+1. Clusters with **>=3 occurrences** are promoted into a curated playbook at
+   `knowledge/playbooks/<slug>.md`, where `<slug>` is derived from `task_type` plus the dominant
+   tags. The playbook carries the consolidated plan, the common `tool_calls` chain, the
+   `verification_method`-style outcome summary, and the occurrence count.
+2. Raw traces are never rewritten or removed by compaction: `knowledge/base.jsonl` keeps every
+   line, so promotion is additive and reversible.
+3. Promotion is idempotent per cluster; a re-run updates an existing playbook in place rather than
+   emitting a second one.
+4. Clusters below the threshold stay raw and remain eligible for the next night's pass.
 
 ## Query helper and prompt injection
 
@@ -87,6 +107,7 @@ matches = kb.query("refactor", tags=["http-client", "retry-wrapper"])
 ```
 
 Every new task injects the top-3 most similar past records into the system prompt before the first
-model call, rendered as short `task_type` / `tool_chain` / `outcome` / `verification_method`
-summaries so the model sees the closest precedents without the full payload. Injection is skipped
-when the store is empty or no record clears the similarity floor.
+model call, rendered as short `task_type` / `plan` / `tool_calls` / `output_summary` summaries —
+plus any promoted playbook body when the cluster clears the threshold — so the model sees the
+closest precedents without the full payload. Injection is skipped when the store is empty or no
+record
