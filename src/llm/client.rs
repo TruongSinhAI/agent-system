@@ -52,7 +52,7 @@ impl LlmClient {
         Self {
             provider: LlmProvider::QnscHermes {
                 api_key: api_key.to_string(),
-                base_url: "https://api.qnsc.vn/v1".to_string(), // Adjust based on actual QNSC endpoint
+                base_url: "https://llm.qnsc.vn/v1".to_string(), // Adjust based on actual QNSC endpoint
             },
             client: reqwest::blocking::Client::new(),
         }
