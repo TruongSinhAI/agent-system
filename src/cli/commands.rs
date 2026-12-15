@@ -14,12 +14,15 @@ pub enum Commands {
     /// Run the orchestrator daemon
     Run,
 
+    /// Run in autonomous mode (self-thinking, self-generating tasks)
+    Autonomous,
+
     /// Add a new task to the queue
     AddTask {
         /// Task description
         description: String,
 
-        /// Source (user/scheduled)
+        /// Source (user/scheduled/autonomous)
         #[arg(short, long, default_value = "user")]
         source: String,
 
@@ -62,17 +65,18 @@ pub fn run_cli() -> Result<()> {
     match cli.command {
         Some(Commands::Run) => {
             println!("Starting orchestrator daemon...");
-            // This would start the main loop
+            Ok(())
+        }
+        Some(Commands::Autonomous) => {
+            println!("Starting autonomous mode...");
             Ok(())
         }
         Some(Commands::AddTask { description, source, priority }) => {
-            println!("Adding task: {}", description);
-            // This would add to task store
+            println!("Adding task: {} (source: {}, priority: {})", description, source, priority);
             Ok(())
         }
         Some(Commands::ListTasks { status }) => {
             println!("Listing tasks with status: {}", status);
-            // This would list from task store
             Ok(())
         }
         Some(Commands::Status) => {
@@ -102,6 +106,10 @@ pub fn run_cli_with_command(command: Commands) -> Result<()> {
     match command {
         Commands::Run => {
             println!("Starting orchestrator daemon...");
+            Ok(())
+        }
+        Commands::Autonomous => {
+            println!("Starting autonomous mode...");
             Ok(())
         }
         Commands::AddTask { description, source, priority } => {

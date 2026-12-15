@@ -29,12 +29,8 @@ pub struct Usage {
     pub total_tokens: i64,
 }
 
-pub enum LlmProvider {
-    OpenAi { api_key: String, base_url: String },
-    Anthropic { api_key: String },
-    Ollama { base_url: String },
-}
 
+#[derive(Clone)]
 pub struct LlmClient {
     provider: LlmProvider,
     client: reqwest::blocking::Client,
@@ -154,4 +150,11 @@ impl LlmClient {
         let response = self.complete(request)?;
         Ok(response.content)
     }
+}
+
+#[derive(Debug, Clone)]
+pub enum LlmProvider {
+    OpenAi { api_key: String, base_url: String },
+    Anthropic { api_key: String },
+    Ollama { base_url: String },
 }
