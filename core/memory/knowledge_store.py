@@ -10,6 +10,8 @@ on_task_complete(task):
         return            # failures are handled by the error-avoidance extractor only
     run_extraction(task)
     capture_run_record(task)   # see §7 — append to data/knowledge/entries.jsonl
+    if env("KB_CAPTURE", "0") == "1":
+        capture_success(task.trace)   # see §8 — persist one KB entry per completed task
 ```
 
 ## 2. Parse Phase
@@ -132,3 +134,44 @@ Embeddings are cached per `task_signature` so `query` never re-embeds a known si
 ### Backfill
 
 Before the next run, the store is seeded from the last **7 days** of task logs: every successful task in that window is replayed through `capture_run_record` and appended in chronological order. This guarantees the 0-entry store is non-empty at startup, so the first live task already has retrievable neighbors from `KnowledgeStore.query`.
+
+## 8. Success Capture Writer (`capture_success`)
+
+§7 appends a run record to the JSONL store; `capture_success(trace)` is the writer that persists every completed task as a **KB entry** in the knowledge base itself. Without it, no task ever reaches the KB: the store currently holds **0 entries** even though **669 tasks have succeeded**, so all institutional knowledge from those runs is being discarded.
+
+### Writer
+
+```
+capture_success(trace):
+    if env("KB_CAPTURE", "0") != "1":
+        return                                  # disabled without code changes
+    entry = {
+        "task_type":           trace.task_type,
+        "prompt_hash":         sha1(trace.prompt),
+        "tool_call_sequence":  [c.tool for c in trace.calls],
+        "duration_ms":         trace.duration_ms,
+        "token_cost":          trace.token_cost,
+        "retry_count":         trace.retry_count,
+        "output_checksum":     sha256(trace.output),
+    }
+    kb.insert(entry)                             # one entry per completed task
+```
+
+### Fields
+
+| Field | Meaning |
+|---|---|
+| `task_type` | Class of the completed task (e.g. `extract`, `refactor`, `query`) |
+| `prompt_hash` | SHA1 of the prompt that produced the run — groups runs by prompt |
+| `tool_call_sequence` | Ordered list of tool names invoked, in execution order |
+| `duration_ms` | Wall-clock duration of the task |
+| `token_cost` | Total tokens consumed (prompt + completion) |
+| `retry_count` | Number of retries performed before the successful result |
+| `output_checksum` | SHA256 of `task.output` — detects identical outputs across runs |
+
+### Backfill
+
+Scan the last **7 days** of execution logs and emit one entry per task through `capture_success`, in chronological order, so the KB is seeded with the 669 historical successes rather than starting empty:
+
+```
+for log in scan

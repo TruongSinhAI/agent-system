@@ -73,6 +73,15 @@ metrics:
     percentile: 95
     group_by: task_class
 
+  # NEW — supporting metrics for the additional alerting thresholds
+  avg_tokens_per_task:
+    description: Mean tokens consumed per task_end, across tools and models.
+    formula: sum(tokens) / count(task_end)
+
+  kb_entries_stale_days:
+    description: Age in days of the oldest knowledge-base entry still serving retrieval.
+    formula: max(now - kb_entry.last_updated) in days
+
 alerts:
   - name: first_try_success_rate_low
     condition: first_try_success_rate < 0.95
@@ -99,9 +108,89 @@ alerts:
     message: >
       Aggregate quality flags at {{ quality_flags.daily_rate }} of daily volume (> 2%).
 
+# NEW — alerting thresholds beyond success rate.
+# Every rule carries a severity and a notify channel. Rules are validated at
+# startup (see startup_validation) before the first evaluation window opens.
+thresholds:
+  p95_latency_ms:
+    metric: p95_duration_ms
+    operator: ">"
+    threshold: 30000
+    unit: ms
+    window: 1h
+    severity: warning
+    notify: "#telemetry-latency"
+    message: >
+      p95_duration_ms is {{ p95_duration_ms }} (> 30000 ms).
+
+  avg_tokens_per_task:
+    metric: avg_tokens_per_task
+    operator: ">"
+    threshold: 4000
+    unit: tokens
+    window: 24h
+    severity: warning
+    notify: "#telemetry-cost"
+    message: >
+      avg_tokens_per_task is {{ avg_tokens_per_task }} (> 4000 tokens).
+
+  kb_entries_stale_days:
+    metric: kb_entries_stale_days
+    operator: ">"
+    threshold: 7
+    unit: days
+    window: 24h
+    severity: warning
+    notify: "#kb-maintenance"
+    message: >
+      Oldest serving kb entry is {{ kb_entries_stale_days }} days old (> 7).
+
+  success_rate_drop_delta:
+    metric: success_rate
+    operator: drop
+    threshold: 0.02
+    unit: ratio
+    baseline: rolling_7d_mean
+    comparison: delta
+    window: 1h
+    severity: critical
+    notify: "#telemetry-oncall"
+    message: >
+      success_rate dropped {{ success_rate_delta }} from its 7-day mean
+      ({{ success_rate_7d_mean }}) — a 2-point drop, not an absolute floor.
+
+# NEW — fail-fast startup contract.
+# The file is loaded and fully validated at process start; a malformed
+# threshold aborts boot with a message naming the rule and the field at fault.
+startup_validation:
+  load_at: process_start
+  on_malformed: abort
+  checks:
+    - id: threshold_present
+      rule: thresholds must contain at least one rule
+    - id: metric_known
+      rule: rule.metric must resolve to a defined entry under metrics
+    - id: operator_valid
+      rule: rule.operator must be one of [">", "<", ">=", "<=", "drop"]
+    - id: threshold_numeric
+      rule: rule.threshold must be a finite number; ratios in [0, 1]
+    - id: severity_valid
+      rule: rule.severity must be one of [info, warning, critical]
+    - id: notify_present
+      rule: rule.notify must be a non-empty channel string
+    - id: baseline_required_for_drop
+      rule: rules with operator == drop must declare baseline and comparison
+  error_format: >
+    telemetry/success_metric.yaml: invalid threshold '{{ rule }}' —
+    {{ field }} is {{ problem }} (expected {{ expected }}). Aborting startup.
+
 notes:
   - success_rate alone is blind to degradation: a task that succeeds on attempt 3
     via a fallback model with an empty result still counts as a success.
   - first_try_success_rate is the stricter signal; quality_flags localize the cause.
   - timeout_soft uses a rolling p95 per task_class, recomputed hourly.
+  - success_rate_drop_delta is deliberately relative: it fires on a 2-point drop
+    from the 7-day mean so a chronically low baseline does not mask the change.
+  - Thresholds are validated at startup; a malformed rule aborts boot rather than
+    silently skipping alerting.
 ```
