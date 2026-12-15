@@ -1,4 +1,3 @@
-```markdown
 # Knowledge Store Rules
 
 ## Pre-flight retrieval (before planning)
@@ -38,4 +37,47 @@ on_task_end:
 
 - Never write knowledge entries for tasks whose `verification_pass` is `false`.
 - Unverified or failed work produces no knowledge-store entry, regardless of `outcome_score`, `retries`, or whether a `lesson` was emitted.
+
+## Anti-stagnation / canary rules
+
 ```
+on_metrics_update:
+  if task_type.success_rate > 0.995 and task_type.consecutive_executions >= 50 and task_type.verification_records == 0:
+      set task_type.confidence_class = 'unvalidated'
+      route(sample_fraction=0.05, path='strict_verification')
+
+on_daily_schedule:
+  reserve(exploration_budget=0.05, slots=daily_task_slots)
+  for slot in reserved_slots:
+      force(strategy_variant != 'default')   # alternate model and/or alternate tool chain
+      compare outcome against default-path baseline
+
+on_task_start:
+  if kb_entries.count < 100:
+      disable(knowledge_store.retrieval_shortcuts)
+      enable(full_reasoning_trace_logging)
+```
+
+### `escalation_threshold`
+
+- Condition: a task type sustains **>99.5% success over 50+ consecutive executions** while holding **no verification record**.
+- Effect: the task type's `confidence_class` is downgraded to `unvalidated`, and a **5% sample** of its subsequent executions is routed to the strict verification path.
+- Rationale: uniformly high success with zero verification is a signal of an unmonitored or trivially-satisfied check, not of genuine reliability.
+
+### `exploration_budget`
+
+- **5% of daily task slots** are reserved for a deliberately different strategy — an alternate model, an alternate tool chain, or both.
+- Reserved slots must not be filled by default-path work; unused budget does not roll over.
+- Results from exploration slots are compared against the default-path baseline to detect silent regressions that aggregate success rates hide.
+
+### `kb_cold_start`
+
+- Active while `kb_entries.count < 100`.
+- Strategy-retrieval shortcuts are disabled, so the planner must reason from scratch rather than short-circuiting onto a retrieved pattern.
+- Full reasoning traces are logged for every task to accelerate knowledge capture during the cold-start window.
+- The rule retires automatically once `kb_entries.count >= 100`.
+
+### Event logging
+
+- Every activation of `escalation_threshold`, `exploration_budget`, or `kb_cold_start` is appended to the `rule_events` table with a timestamp, task type, triggering metric values, and the action taken.
+- Deactivations and reversions (e.g. a confidence class returning to `validated`) are logged the same way, so rule state transitions are fully auditable.

@@ -1,0 +1,72 @@
+```python
+"""Independent verification stage for the agent task pipeline.
+
+This module implements a verification stage that runs *after* a task reports
+success, but is fully decoupled from the executor: it never mutates the
+executor, it only reads the task spec + produced artifact and emits a verdict.
+
+Components
+----------
+1. ``SelfCritiqueAgent``      - re-reads the original task spec plus the
+                                produced artifact and emits a JSON verdict::
+
+                                    {
+                                      "schema_valid": bool,
+                                      "requirements_met": [bool, ...],
+                                      "evidence": str,
+                                      "confidence": 0.0 - 1.0
+                                    }
+
+2. Checker registry           - pluggable checkers (``json_schema_check``,
+   ``unit_test_check``, ``regex_check``, ``lint_check``) registered through the
+   ``@register_checker`` decorator.
+
+3. Persistence                - verdicts are written to the
+   ``task_verifications`` table and surfaced on the task record as
+   ``verified: true | false | unverified``.
+
+CLI
+---
+``agent verify --last-7d --report``   verification coverage report
+``agent verify --strict``             re-queue tasks scoring < 0.7 confidence
+
+Wire it into an existing CLI with::
+
+    from verification import build_verify_parser
+    sub = agent_cli.add_subparsers(dest="command")
+    build_verify_parser(sub)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+__all__ = [
+    "VERDICT_SCHEMA",
+    "CheckerResult",
+    "VerificationContext",
+    "Verdict",
+    "register_checker",
+    "get_checker",
+    "available_checkers",
+    "SelfCritiqueAgent",
+    "VerificationStore",
+    "TaskRecord",
+    "VerifiedState",
+    "run_verification",
+    "build_verify_parser",
+    "cmd_verify",
+    "DEFAULT_CONFIDENCE_THRESHOLD",
+]
+
+DEFAULT_CONFIDENCE_THRESHOLD = 

@@ -1,0 +1,60 @@
+: I'm a precise file editor. The current file content is empty, so I'm creating the new file.
+
+```python
+#!/usr/bin/env python3
+"""
+Lightweight anomaly detector for the task telemetry store.
+
+Scope
+-----
+Reads from `task_metrics` and `task_verifications` and flags:
+
+  1. ``spike`` anomalies -- any task whose ``duration_ms`` or ``cost_usd``
+     exceeds ``mean + 3 * stddev`` for its ``task_type`` inside a rolling
+     7-day window.  The baseline is computed leave-one-out so that the
+     offending observation does not inflate its own threshold.
+
+  2. ``drift`` anomalies -- any ``task_type`` whose ``retry_count`` or
+     ``verification_confidence`` drifts more than 2 standard deviations
+     away from that task_type's own baseline (same rolling window).
+
+Findings are persisted to an ``anomalies`` table (idempotent via a
+``dedupe_key`` unique constraint, so repeated scans never duplicate a
+finding) and, in ``--watch`` mode, appended to ``logs/alerts.log``.
+
+``--explain <anomaly_id>`` re-joins a stored anomaly back to the originating
+task record and, when one exists, to its knowledge-base entry.
+
+Usage
+-----
+    python anomaly_detector.py --db tasks.db            # one-shot scan
+    python anomaly_detector.py --db tasks.db --watch    # daemon, 5 min
+    python anomaly_detector.py --db tasks.db --explain 42
+
+The module is dependency-free (stdlib only) and degrades gracefully when
+optional tables/columns are absent.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import signal
+import sqlite3
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+# --------------------------------------------------------------------------- #
+# Configuration defaults
+# --------------------------------------------------------------------------- #
+
+DEFAULT_DB = "tasks.db"
+DEFAULT_ALERT_LOG = os.path.join("logs", "alerts.log")
+DEFAULT_WINDOW_DAYS = 7
+DEFAULT_WATCH_INTERVAL_SECONDS = 5 * 60  # 5 minutes
+DEFAULT_MIN_SAMPLES = 3
