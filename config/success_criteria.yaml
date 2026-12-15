@@ -37,6 +37,7 @@
 #   confidence:          0.0 .. 1.0
 #   validators:          per-validator pass/fail evidence
 #   degraded_reasons:    which degraded conditions tripped (empty for SUCCESS)
+#   success_criteria:    which explicit success criterion fired (see success_criteria below)
 #
 # The reported success rate is `outcome == SUCCESS`, NOT "no exception raised",
 # NOT "exit code == 0", and NOT "success or degraded_success".
@@ -76,6 +77,37 @@ verification_gate:
   on_no_assertion_satisfied: fail
   unverified_counts_as: not_success
   unverified_is_reported_separately: true
+
+# The implicit binary success flag is replaced by explicit, per-task-type criteria.
+# A task may only be marked successful when at least one of the declared criteria
+# fires, and the criterion that fired is recorded in the run record.
+success_criteria:
+  strict: true                       # enables recomputation of historical success rate under this definition
+  require: any_of
+  require_min_fired: 1
+  criteria:
+    - id: non_empty_output
+      kind: output_non_empty
+      description: task produced a non-empty result payload
+    - id: expected_artifact_path_exists
+      kind: artifact_path_exists
+      description: the expected artifact path declared by the task type exists on disk
+    - id: downstream_validator_exit_zero
+      kind: downstream_validator_exit_code
+      description: the downstream validator for this task type exited 0
+  on_none_fired: fail
+  record_in_run_record:
+    field: success_criteria_fired
+    type: list[str]
+    required: true
+    contents: ids of the criteria that fired, in declaration order
+    empty_allowed_only_when: outcome != SUCCESS
+  strict_mode:
+    applies_to: historical_runs
+    recompute_field: success_rate_strict
+    comparison_field: success_rate_delta_vs_legacy
+    legacy_definition: implicit binary success flag (no exception raised / exit code 0)
+    report_side_by_side: true
 
 # Three-state outcome enum — replaces the binary pass/fail definition.
 outcome_states:

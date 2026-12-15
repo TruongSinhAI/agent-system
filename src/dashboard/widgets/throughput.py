@@ -53,4 +53,25 @@ dashboard:
 
 ...and the ``ThroughputWidget`` trio rendered by the ops dashboard:
 
-``
+``throughput_hourly``
+    Hourly task-count sparkline for the trailing 24 hours.
+``success_rate_gauge``
+    Saturated success-rate gauge over the trailing 24 hours.
+``cost_per_task``
+    Mean token cost per task, bucketed by ``task_type``.
+
+...and the ``ThroughputTrendWidget`` row rendered by the ops dashboard:
+
+``throughput_trend``
+    30-day sparkline of tasks/day (``THROUGHPUT_TREND_DAYS`` buckets,
+    oldest first) paired with a Wilson 95% confidence interval on the
+    window's success rate, rendered as a caption of the form
+    ``n=1188, 100.0% [99.68, 100.0]`` (sample size, point estimate and
+    the lower/upper bounds as percentages).  The second row of the same
+    widget plots the near-miss count per day, read from
+    ``metrics/soft_failures.jsonl`` (one JSON object per line, keyed by
+    ``ts`` and bucketed by local day so that both rows share a single
+    x-axis).  The widget is registered with the existing widget registry
+    under the key ``throughput_trend`` and therefore appears on
+    ``/dashboard`` without any routing changes.
+"""
