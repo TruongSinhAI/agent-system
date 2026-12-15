@@ -1,0 +1,86 @@
+```yaml
+# Task execution contract configuration
+# Every task must satisfy the verification block before it may be recorded as `success`.
+
+verification:
+  # A machine-checkable completion contract is REQUIRED for every task,
+  # emitted by the executor before any terminal state is written.
+  enabled: true
+  enforce_on: all_tasks
+  emit_before: terminal_state
+
+  require:
+    - deliverable_path          # string, must resolve to an existing artifact
+    - acceptance_criteria_checked   # list[string], criteria verified with evidence
+    - confidence                # number, 0.0 - 1.0 inclusive
+    - assumptions               # list[string], may be empty but must be present
+
+  fields:
+    deliverable_path:
+      type: string
+      must_exist: true
+      on_missing: needs_review
+    acceptance_criteria_checked:
+      type: list
+      item_type: string
+      min_items: 1
+      on_violation: needs_review
+    confidence:
+      type: number
+      min: 0.0
+      max: 1.0
+      on_violation: needs_review
+    assumptions:
+      type: list
+      item_type: string
+      min_items: 0
+      on_violation: warn
+
+  on_incomplete_contract:
+    action: reject_terminal_state
+    reclassify_as: needs_review
+    route_to: near_miss_queue
+
+rules:
+  block_success_if:
+    confidence: "< 0.7"
+    acceptance_criteria_checked: "is empty"
+    logic: OR
+    reclassify_as: needs_review
+    route_to: near_miss_queue
+    suppress_state: success
+    notify: task_owner
+
+  near_miss_queue:
+    enabled: true
+    retention_days: 90
+    fields_captured:
+      - task_id
+      - deliverable_path
+      - acceptance_criteria_checked
+      - confidence
+      - assumptions
+      - block_reason
+      - retry_count
+      - last_retry_reason
+
+retry:
+  log_retry_reason:
+    enabled: true
+    required_on: every_retry
+    on_missing: reject_retry
+    categorical: true
+    allowed_reasons:
+      - tool_error
+      - ambiguous_input
+      - missing_permission
+      - timeout
+      - output_rejected
+    fields:
+      - task_id
+      - attempt
+      - retry_reason
+      - detail
+      - timestamp
+    on_unknown_reason: reject_retry
+```

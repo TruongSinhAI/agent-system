@@ -78,4 +78,46 @@ kb <subcommand>
              [--dry-run] [--apply] [--json]
         Retire low-performing or stale entries. `--dry-run` previews what
         would be retired; `--apply` commits the retirement to the store.
+
+kb <subcommand>
+    Tier-aware management command group for the knowledge base. Entries
+    live in one of three tiers -- `working`, `verified`, and `archived` --
+    and every subcommand accepts `--json` for scripting; the default
+    output is a human-readable table.
+
+    kb list [--task-type X] [--sort used_count|score|recent] [--limit N]
+        List entries, optionally filtered by task type and sorted by how
+        often they have been reused, by their current score, or by
+        recency. Prints id, tier, task type, signature, and usage count.
+
+    kb show <id>
+        Print the full entry, including its `plan_steps` and `artifacts`,
+        along with tier, score, hit count, and last-retrieved timestamp.
+
+    kb promote <id>
+        Move an entry up one tier (working -> verified -> archived is not
+        a promotion path; promotion stops at the highest tier).
+
+    kb demote <id>
+        Move an entry down one tier, typically to demote noisy or
+        superseded patterns out of the active retrieval pool.
+
+    kb merge <id1> <id2>
+        Consolidate two duplicate entries into one. The surviving entry
+        keeps the higher score, sums the usage/hit counters, and unions
+        the plan steps and artifacts of both inputs.
+
+    kb prune --unused-days 30
+        Archive entries that have not been retrieved for the given number
+        of days. Archived entries stay in the store but drop out of
+        default retrieval.
+
+    kb stats
+        Print total entry count, the tier distribution, the top-10 most
+        reused patterns, and the retrieval hit rate.
+
+    kb serve [--host 127.0.0.1] [--port 7777]
+        Back the dashboard widget with a read-only JSON API served on
+        localhost:7777. Exposes `/entries`, `/entries/<id>`, `/stats`,
+        and `/search?q=...`; it never mutates the store.
 ```
