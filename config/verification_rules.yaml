@@ -30,6 +30,8 @@ Every task must carry an `acceptance_criteria` field, populated **at emit time a
 {
   "task_id": "t-00417",
   "kind": "file_edit",
+  "require_verification": true,
+  "on_verification_fail": "retry_then_flag",
   "acceptance_criteria": [
     {
       "id": "ac-1",
@@ -41,4 +43,34 @@ Every task must carry an `acceptance_criteria` field, populated **at emit time a
     },
     {
       "id": "ac-2",
-      "kind": "
+      "kind": "artifact_present",
+      "target": "output/config.json",
+      "predicate": "file_exists_and_size_gt",
+      "expected": {"bytes": 0},
+      "weight": 0.5
+    },
+    {
+      "id": "ac-3",
+      "kind": "independence",
+      "predicate": "checker_authored_by",
+      "expected": {"not": "task.author"},
+      "weight": 1.0
+    }
+  ]
+}
+```
+
+`require_verification` defaults to `true` and may not be set to `false` by the executing agent. Only a task-level policy exception, recorded in the run log with a reason, may relax it — and a relaxed task is permanently ineligible to contribute to `verified_success_rate`.
+
+### 2.2 Scored verification signal (not binary)
+
+Verification returns a **score**, not a boolean.
+
+```
+verification_score = Σ(passed_criteria.weight × criterion.weight) / Σ(criteria.weight)
+```
+
+| Score | Recorded status | Counts toward `verified_success_rate`? |
+|---|---|---|
+| `1.0` | `verified` | Yes |
+| `0.0 < score < 1.0` | `partially_verified

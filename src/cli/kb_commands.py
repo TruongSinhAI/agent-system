@@ -4,42 +4,38 @@
 The knowledge base is the durable memory of the agent fleet: every recurring
 success, every retrieved pattern, every confidence score lives here.  This
 module exposes the operational interface used to search, grow, measure, and
-retire that store.
+retire that store, and it is the single source of truth the task planner uses
+to ground its prompts in prior experience.
 
 Subcommands
 -----------
-kb search "<query>" [-k N] [--min-score 0.0] [--json]
-             Semantic search over the store.  Text is embedded with a
-             deterministic TF-IDF bag-of-words model (no network calls, no
-             external model downloads), scored by cosine similarity, and the
-             top-k results are printed with their score, id, and the solution
-             trace that produced them.
-kb ingest <file.md|.json|.jsonl> [--dry-run] [--dedupe-threshold 0.9] [--json]
-             Bulk-import entries.  Markdown is split on headings / horizontal
-             rules, JSON may be a single object or an array, and JSONL is one
-             object per line.  ``--dry-run`` reports what would be written
-             without touching the store; ``--dedupe-threshold`` skips any
-             candidate whose token Jaccard similarity to an already-known entry
-             is at or above the threshold.
-kb stats [--dead-days 90] [--growth-days 30] [--json]
-             Reports entry count, growth over the trailing window (default
-             30d), the top 10 most-hit entries, and dead entries
-             (hit_count == 0, untouched for --dead-days, default 90).
-kb prune [--dead-than 90] [--dry-run] [--json]
-             Archives dead entries (hit_count == 0 and untouched for
-             --dead-than days) into ``knowledge/archive/`` so they drop out of
-             retrieval.
+kb search "<query>" [-k N] [--tags a,b] [--json]
+             Ranked retrieval over the store using a BM25 (Okapi) scoring
+             function over tokenised ``task_type`` + ``tags`` + ``lesson``
+             text.  No network calls, no model downloads.  ``--tags`` filters
+             candidates before scoring.  Results are printed with their BM25
+             score, id, hit_count, confidence, and always-on flag, ordered
+             best-first, and every returned id has its retrieval counters
+             bumped unless ``--no-touch`` is passed.
+kb add --task-type T --lesson L [--tags a,b] [--confidence 0.5]
+             Append a new entry to the store.  A timestamped snapshot is taken
+             before the write, and exact-duplicate lessons are rejected unless
+             ``--force`` is supplied.
+kb stats [--window-days 30] [--top-tags 10] [--json]
+             Reports total entry count, throughput (entries/day over the
+             trailing window), the top tags by frequency, and the orphaned
+             entries -- those with ``hit_count == 0`` that retrieval has never
+             surfaced.
+kb promote <id> [--unpromote] [--json]
+             Mark an entry as always-on policy: it is injected into every
+             planning prompt regardless of query similarity, and it is exempt
+             from ``kb prune``.
+kb prune [--stale-days 90] [--dry-run] [--json]
+             Archives entries that were never retrieved (``hit_count == 0``)
+             and have not been touched for ``--stale-days`` (default 90) into
+             ``knowledge/archive/`` so they drop out of retrieval.
 
-Registration
-------------
-The group is registered in ``src/cli/main.py`` as a top-level command,
-alongside the existing groups::
-
-    from src.cli.kb import kb
-
-    cli.add_command(kb)
-
-Every mutating subcommand (ingest / prune) writes a timestamped snapshot of
-the whole store to ``knowledge/.snapshots/`` *before* touching anything and
-prints a before/after diff (added / archived counts) so the change is always
-reversible
+Planner wiring
+--------------
+``plan_context()`` / ``inject_into_prompt()`` are the integration surface: the
+task planner calls them to pull
