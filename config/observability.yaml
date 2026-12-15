@@ -1,0 +1,166 @@
+```yaml
+# task_guardrails.yaml
+# Success-rate degradation guardrails.
+# Rationale: a reported success rate of 100.0% with 0 failures is not evidence of
+# health — it is evidence that no signal is being generated. These rules make
+# "quiet" outcomes visible.
+
+version: 1
+
+# ---------------------------------------------------------------------------
+# 1. Silent-failure detector
+#    Flags tasks that "succeeded" but produced no real work.
+# ---------------------------------------------------------------------------
+silent_failure:
+  enabled: true
+  label: suspect_success
+  # A task that returns faster than this cannot have done the work.
+  min_duration_ms: 50
+  # Empty-output conditions, evaluated on the task result payload.
+  empty_output:
+    - field: output
+      condition: null
+    - field: output
+      condition: empty_string
+    - field: output
+      condition: empty_array
+    - field: output
+      condition: empty_object
+    - field: artifacts
+      condition: empty_array
+  # Result shapes that indicate a no-op rather than a completion.
+  suspect_result_shapes:
+    - rows_returned: 0
+    - items_changed: 0
+    - bytes_written: 0
+    - status: "ok"
+    - status: "success"
+  # Any task matching a rule is reclassified for reporting purposes.
+  action:
+    mark_as: suspect_success
+    exclude_from: success_rate
+    include_in: suspect_success_rate
+    emit_event: task.suspect_success
+  # If the suspect share of volume crosses this, the success rate itself is
+  # considered untrustworthy and must not be reported as 100.0%.
+  untrustworthy_threshold: 0.05
+  on_untrustworthy:
+    report_success_rate_as: null
+    annotate: "success rate suppressed: >5% suspect_success"
+
+# ---------------------------------------------------------------------------
+# 2. Per-task-type success thresholds
+#    Default applies to any task type not listed below.
+# ---------------------------------------------------------------------------
+success_thresholds:
+  default: 0.95
+  # Minimum volume before a threshold is enforced at all; below this, report
+  # "insufficient_sample" instead of a percentage.
+  min_sample: 20
+  by_task_type:
+    crawl_page:        0.95
+    extract_fields:    0.97
+    render_page:       0.93
+    http_request:      0.99
+    db_query:          0.99
+    llm_call:          0.94
+    file_write:        0.99
+    webhook_dispatch:  0.98
+  breach:
+    warn_below: 0.98
+    page_below: 0.95
+    severity: warning
+
+# ---------------------------------------------------------------------------
+# 3. p95 latency and cost-per-task budgets, per task type
+# ---------------------------------------------------------------------------
+budgets:
+  default:
+    p95_latency_ms: 2000
+    cost_per_task_usd: 0.010
+  by_task_type:
+    crawl_page:
+      p95_latency_ms: 3000
+      cost_per_task_usd: 0.004
+    extract_fields:
+      p95_latency_ms: 800
+      cost_per_task_usd: 0.002
+    render_page:
+      p95_latency_ms: 5000
+      cost_per_task_usd: 0.015
+    http_request:
+      p95_latency_ms: 500
+      cost_per_task_usd: 0.0002
+    db_query:
+      p95_latency_ms: 250
+      cost_per_task_usd: 0.0005
+    llm_call:
+      p95_latency_ms: 15000
+      cost_per_task_usd: 0.030
+    file_write:
+      p95_latency_ms: 300
+      cost_per_task_usd: 0.0001
+    webhook_dispatch:
+      p95_latency_ms: 1200
+      cost_per_task_usd: 0.0008
+  breach:
+    latency_warn_at: 1.0     # 100% of budget
+    latency_page_at: 1.5     # 150% of budget
+    cost_warn_at: 1.0
+    cost_page_at: 2.0
+  # Daily aggregate ceiling across all task types.
+  daily_cost_ceiling_usd: 250.0
+
+# ---------------------------------------------------------------------------
+# 4. Volume-drop alert
+#    Catches upstream breakage that never registers as a failure.
+# ---------------------------------------------------------------------------
+volume_alert:
+  enabled: true
+  metric: total_task_volume
+  comparison: day_over_day
+  drop_threshold: 0.40          # fires when volume falls more than 40%
+  baseline:
+    method: trailing_median
+    window_days: 7
+    exclude: [saturday, sunday]
+  # Also fire on absolute collapse, regardless of ratio.
+  absolute_floor: 50
+  # Per-task-type variant: a type going silent is a stronger signal than a
+  # global drop.
+  per_task_type:
+    enabled: true
+    drop_threshold: 0.60
+    zero_for_minutes: 15
+  window:
+    aggregation: 5m
+    evaluate_every: 5m
+  alert:
+    name: task_volume_drop
+    severity: critical
+    title: "Task volume down {{drop_pct}}% day-over-day"
+    body: >
+      Total task volume is {{current_volume}} vs a {{baseline_volume}} baseline
+      ({{drop_pct}}% drop). No failures were recorded, so this is upstream
+      breakage or a starved queue rather than task-level failure.
+    channels: [pagerduty, slack]
+    repeat_every: 30m
+    resolve_when: drop_below 0.15 for 20m
+
+# ---------------------------------------------------------------------------
+# Reporting invariants
+# ---------------------------------------------------------------------------
+reporting:
+  # 100.0% with 0 failures is only reportable when volume is healthy and the
+  # suspect share is below untrustworthy_threshold.
+  suppress_success_rate_when:
+    - suspect_success_share > silent_failure.untrustworthy_threshold
+    - total_task_volume < volume_alert.absolute_floor
+    - sample_size < success_thresholds.min_sample
+  always_report:
+    - total_task_volume
+    - suspect_success_count
+    - suspect_success_share
+    - p95_latency_ms
+    - cost_per_task_usd
+```

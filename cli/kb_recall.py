@@ -1,14 +1,15 @@
-"""
 kb — knowledge-base CLI and prompt-assembler retrieval hook.
 
 Provides:
 
-  * ``kb recall <query> [--k 5] [--min-score 0.7]``
-        Rank knowledge entries against a query and emit them as JSON.
+  * ``kb recall <query> [--top-k 5] [--min-count 2] [--inject]``
+        BM25 + embedding hybrid retrieval over ``knowledge/base.jsonl``; prints
+        the top-k matching prior tasks with their outcome and aggregate count.
+        With ``--inject``, the results are prepended to the next task prompt as
+        a ``RELEVANT PRECEDENTS`` block.
 
   * ``kb stats``
-        Print entry count, the top-10 most-reused entries, and the hit-rate
-        of the prompt-assembler retrieval hook.
+        Print entry count, growth rate, and the 10 most-retrieved entries.
 
   * ``retrieval_hook(prompt, query)``
         Called by ``prompts/assembler.py`` before each task; injects a
@@ -19,7 +20,9 @@ Provides:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -35,9 +38,22 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 KB_HOME = Path(os.environ.get("KB_HOME", Path.home() / ".kb"))
 ENTRIES_PATH = KB_HOME / "entries.json"
 HOOK_STATS_PATH = KB_HOME / "hook_stats.json"
+PENDING_INJECT_PATH = KB_HOME / "pending_inject.md"
+
+KB_BASE_PATH = Path(
+    os.environ.get("KB_BASE", Path.cwd() / "knowledge" / "base.jsonl")
+)
 
 DEFAULT_K = 5
 DEFAULT_MIN_SCORE = 0.7
+DEFAULT_TOP_K = 5
+DEFAULT_MIN_COUNT = 2
+
+EMBED_DIM = 128
+BM25_K1 = 1.5
+BM25_B = 0.75
+HYBRID_BM25_WEIGHT = 0.6
+HYBRID_EMBED_WEIGHT = 0.4
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset(
@@ -61,6 +77,8 @@ class Entry:
     score: float = 0.0
     uses: int = 0
     created: float = 0.0
+    count: int = 1
+    retrieved: int = 0
 
     def __post_init__(self) -> None:
         if self.tags is None:
@@ -82,6 +100,8 @@ class Entry:
             score=float(raw.get("score", 0.0) or 0.0),
             uses=int(raw.get("uses", 0) or 0),
             created=float(raw.get("created", 0.0) or 0.0),
+            count=int(raw.get("count", 1) or 1),
+            retrieved=int(raw.get("retrieved", 0) or 0),
         )
 
 
@@ -121,6 +141,24 @@ class KBStore:
         self.save()
 
 
+def load_base(path: Path = KB_BASE_PATH) -> List[Entry]:
+    """Load prior tasks from the JSONL knowledge base."""
+    if not path.exists():
+        return []
+    entries: List[Entry] = []
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            continue
+        raw.setdefault("id", f"base-{lineno}")
+        entries.append(Entry.from_dict(raw))
+    return entries
+
+
 # --------------------------------------------------------------------------
 # Ranking
 # --------------------------------------------------------------------------
@@ -138,67 +176,17 @@ def _overlap_score(query_tokens: Sequence[str], entry: Entry) -> float:
     return round(0.7 * coverage + 0.3 * precision, 4)
 
 
-def rank(
-    store: KBStore,
-    query: str,
-    k: int = DEFAULT_K,
-    min_score: float = DEFAULT_MIN_SCORE,
-) -> List[Tuple[Entry, float]]:
-    q_tokens = _tokenize(query)
-    scored = [(e, _overlap_score(q_tokens, e)) for e in store.entries]
-    scored = [(e, s) for e, s in scored if s >= min_score]
-    scored.sort(key=lambda pair: (-pair[1], pair[0].uses, pair[0].created))
-    return scored[: max(0, k)]
-
-
-# --------------------------------------------------------------------------
-# Retrieval hook (used by prompts/assembler.py)
-# --------------------------------------------------------------------------
-
-
-def _load_hook_stats() -> Dict[str, int]:
-    if HOOK_STATS_PATH.exists():
-        try:
-            return json.loads(HOOK_STATS_PATH.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
-            pass
-    return {"calls": 0, "hits": 0}
-
-
-def _save_hook_stats(stats: Dict[str, int]) -> None:
-    HOOK_STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    HOOK_STATS_PATH.write_text(json.dumps(stats, indent=2, sort_keys=True), encoding="utf-8")
-
-
-def retrieval_hook(
-    prompt: str,
-    query: str,
-    k: int = DEFAULT_K,
-    min_score: float = DEFAULT_MIN_SCORE,
-    store: Optional[KBStore] = None,
-) -> str:
-    """Inject a ``## Prior successful approaches`` block when min-score is met."""
-    store = store or KBStore().load()
-    stats = _load_hook_stats()
-    stats["calls"] += 1
-
-    matches = rank(store, query, k=k, min_score=min_score)
-    if not matches:
-        _save_hook_stats(stats)
-        return prompt
-
-    stats["hits"] += 1
-    _save_hook_stats(stats)
-    store.touch([e.id for e, _ in matches])
-
-    lines = ["## Prior successful approaches", ""]
-    for entry, score in matches:
-        lines.append(f"- [{score:.2f}] {entry.approach.strip()}")
-        if entry.outcome:
-            lines.append(f"  - outcome: {entry.outcome.strip()}")
-    lines.append("")
-
-    block = "\n".join(lines)
-    if "## Prior successful approaches" in prompt:
-        return re.sub(
-            r"## Prior successful approaches\n.*?(?=\n## |\Z)",
+def _bm25(
+    query_tokens: Sequence[str],
+    docs: Sequence[List[str]],
+    index: int,
+) -> float:
+    if not query_tokens or not docs:
+        return 0.0
+    n = len(docs)
+    avgdl = sum(len(d) for d in docs) / n or 1.0
+    doc = docs[index]
+    dl = len(doc) or 1
+    freq: Dict[str, int] = {}
+    for t in doc:
+        freq[t] = freq.get(t

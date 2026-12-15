@@ -91,3 +91,9 @@ pipeline: after each successful task a JSONL record
 `{"id", "task_signature" (normalized task type + key params hash), "inputs", "tool_calls" (ordered), "output_hash", "latency_ms", "created_at"}`
 is appended to `knowledge/base.jsonl`, starting with a backfill over the last 7 days of traces and then appending on
 every task completion, with the store capped at 50k entries and evicted LRU by reuse count.
+
+The base is now bootstrapped as an auto-populating store: a post-task hook writes one JSONL record per completed task
+`{task_id, timestamp, task_type, tools_used, duration_ms, input_tokens, output_tokens, outcome, tags}` to
+`knowledge/base.jsonl`, the first 200 entries are seeded from today's 1293 tasks by replaying execution logs, and a
+dedup step merges records with identical `(task_type, tools_used, tags)` signatures into a single aggregate row
+carrying a `count` field.
