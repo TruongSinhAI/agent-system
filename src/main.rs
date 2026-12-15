@@ -6,6 +6,7 @@ mod agents;
 mod llm;
 mod utils;
 mod telegram;
+mod cli;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -13,10 +14,7 @@ fn main() -> Result<()> {
     if args.len() > 1 && args[1] == "telegram" {
         run_telegram_bot()?;
     } else {
-        println!("Agent System v0.3.0");
-        println!("Usage:");
-        println!("  agent_system telegram - Run Telegram bot mode");
-        println!("  agent_system <command> - Other commands (see --help)");
+        cli::commands::run_cli()?;
     }
     
     Ok(())

@@ -1,6 +1,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
+use crate::core;
+
 #[derive(Parser)]
 #[command(name = "agent_system")]
 #[command(about = "AI Agent System - Orchestrator for autonomous task execution")]
@@ -111,13 +113,13 @@ pub fn run_cli() -> Result<()> {
             Ok(())
         }
         Some(Commands::Approve { task_id }) => {
-            let mut store = core::task_store::TaskStore::new()?;
+            let mut store = core::task_store::TaskStore::new("logs/tasks.db")?;
             store.approve_task(task_id, "cli")?;
             println!("✅ Task {} approved", task_id);
             Ok(())
         }
         Some(Commands::Reject { task_id, reason }) => {
-            let mut store = core::task_store::TaskStore::new()?;
+            let mut store = core::task_store::TaskStore::new("logs/tasks.db")?;
             store.reject_task(task_id, &reason)?;
             println!("❌ Task {} rejected: {}", task_id, reason);
             Ok(())
@@ -164,13 +166,13 @@ pub fn run_cli_with_command(command: Commands) -> Result<()> {
             Ok(())
         }
         Commands::Approve { task_id } => {
-            let mut store = core::task_store::TaskStore::new()?;
+            let mut store = core::task_store::TaskStore::new("logs/tasks.db")?;
             store.approve_task(task_id, "cli")?;
             println!("✅ Task {} approved", task_id);
             Ok(())
         }
         Commands::Reject { task_id, reason } => {
-            let mut store = core::task_store::TaskStore::new()?;
+            let mut store = core::task_store::TaskStore::new("logs/tasks.db")?;
             store.reject_task(task_id, &reason)?;
             println!("❌ Task {} rejected: {}", task_id, reason);
             Ok(())
