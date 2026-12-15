@@ -1,0 +1,1 @@
+The current file content is empty, so there's nothing to edit. Please paste the file you want modified (and ideally its path/language) and I'll apply the four-state outcome classifier and telemetry changes.
