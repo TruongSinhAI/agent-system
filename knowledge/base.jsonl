@@ -93,3 +93,70 @@ Properties:
 1. Only `outcome: "success"` runs are captured; failures and near misses stay in
    `kb/insights.jsonl` only.
 2. Exactly one line per
+
+## Auto-capture pipeline
+
+`src/knowledge/autocapture.py` writes one JSONL record per **completed** task, appending to
+`kb/captures.jsonl`. It is wired into the executor's task-completion hook, so capture is automatic
+and requires no caller-side bookkeeping:
+
+```python
+try:
+    return executor.run(task)
+finally:
+    autocapture(task, result)   # one record per completed task
+```
+
+Record shape (one line per completed task):
+
+```json
+{
+  "task_id": "4c1e7a90-3b52-4f18-9d6c-2a7f0b8e5d13",
+  "ts": "2026-02-11T14:07:33Z",
+  "task_type": "refactor",
+  "prompt_hash": "sha256:1f9c…b42e",
+  "plan": ["read call site", "extract wrapper", "rewrite retry loop", "run tests"],
+  "tool_calls": ["read", "edit", "bash:test"],
+  "args": {"path": "src/http/client.py", "mode": "retry"},
+  "result_summary": "retry wrapper extracted; suite green in 41s",
+  "duration_ms": 10370,
+  "tokens": 18240,
+  "verification_score": 0.94
+}
+```
+
+Field notes:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `task_id` | uuid | run-scoped identifier; idempotency key for the append |
+| `ts` | iso8601 | write time, stamped at append; drives recency for eviction |
+| `task_type` | str | normalised task type, e.g. `refactor`, `fix`, `docs` |
+| `prompt_hash` | str | `sha256` of the normalised prompt; groups near-identical requests |
+| `plan` | [str] | ordered plan steps as executed |
+| `tool_calls` | [str] | tool invocations, in order, deduplicated |
+| `args` | obj | tool arguments, truncated per key to 2 KB |
+| `result_summary` | str | one-line outcome summary |
+| `duration_ms` | int | wall-clock duration of the run |
+| `tokens` | int | total tokens consumed |
+| `verification_score` | float | 0–1 confidence that the result was verified |
+
+Properties:
+
+1. Seeded today by backfilling the **617 tasks run today** via `scripts/backfill_captures.py`,
+   oldest-first so recency ordering matches wall-clock order.
+2. Appends on every task-completion hook in the executor; the hook is idempotent on `task_id`, so a
+   retried or re-entered completion cannot emit a duplicate line.
+3. Capture never blocks or fails the task: exceptions are caught, logged, and the record dropped.
+4. Cap of **5,000 records**; on overflow, LRU eviction by recency (`ts`) removes the oldest lines.
+   Eviction is a single rewrite performed off the hot path, never during an append.
+
+## Precedent retrieval
+
+`kb.search(query, k=5)` returns the top-`k` analogous past tasks and is injected into the prompt as
+`precedent` context before the model sees the new task:
+
+```python
+from knowledge import kb
+
+precedents = kb.search("flaky retry around http client", k=5)
