@@ -211,10 +211,15 @@ Respond with ONLY the new file content, nothing else."#,
     }
 
     fn apply_improvement(&self, proposal: &ProposedImprovement) -> Result<()> {
-        if !Path::new(&proposal.target_file).exists() {
-            return Err(anyhow::anyhow!("Target file does not exist: {}", proposal.target_file));
+        let target_path = Path::new(&proposal.target_file);
+        
+        // Create parent directories if needed
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent)
+                .context(format!("Failed to create directory {}", parent.display()))?;
         }
 
+        // Write the file (creates new or overwrites existing)
         fs::write(&proposal.target_file, &proposal.new_content)
             .context(format!("Failed to write to {}", proposal.target_file))?;
 
