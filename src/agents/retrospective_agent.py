@@ -27,6 +27,11 @@ A second, lighter **nightly metrics** agent runs at 03:00 (§9) over `metrics/hi
 last 24h of task logs, and publishes the five slowest and five highest-retry task types plus a KB
 growth delta and three ranked suggestions.
 
+A **daily** `RetrospectiveAgent` (§10) runs at 02:00 over `metrics/daily.jsonl` and the last 24h of
+task logs, emits `reports/retro-YYYY-MM-DD.md` with day-over-day deltas and signature-level retry /
+verification signals, and writes up to 3 proposed rule changes to `config/rules/proposed/` for human
+approval.
+
 It never mutates task records and never mutates prompt files. Its only writes are the report file,
 an append to the review queue, and — for accepted suggestions only — an append to
 `knowledge/base.jsonl` tagged `retro`. Nothing a retrospective proposes is ever applied
@@ -116,3 +121,33 @@ count explicitly.
 
 Group tasks by `task_type`, then sub-group each type by `input_signature` — a hash over the
 normalized argument schema and tool set of
+
+## 10. Daily RetrospectiveAgent (02:00)
+
+A lightweight companion to the weekly retrospective. It runs every night at 02:00, reads
+`metrics/daily.jsonl` plus the trailing 24h of task logs, and writes a same-day report to
+`reports/retro-YYYY-MM-DD.md`. It never mutates task records, never mutates `config/rules/` outside
+the `proposed/` directory, and never auto-applies a rule.
+
+### 10.1 Agent definition
+
+```yaml
+# agents/retro-daily.yaml
+name: RetrospectiveAgent
+kind: analysis
+schedule:
+  type: cron
+  expr: "0 2 * * *"           # 02:00 daily
+  timezone: local
+  catch_up: skip
+  lock: reports/.retro-daily.lock
+window:
+  hours: 24                   # [yesterday 02:00, today 02:00)
+  compare_against: previous   # prior 24h window, same anchor
+inputs:
+  daily_metrics: metrics/daily.jsonl   # one JSON object per day
+  tasks: task_store                    # last 24h of task logs
+outputs:
+  report: "reports/retro-{iso_date}.md"
+  proposed_rules: config/rules/proposed/   # one file per proposal, status: pending
+  decision_log: reports/retro-decisions

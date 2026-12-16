@@ -135,3 +135,10 @@ Knowledge-base CLI surface (add / search / list / prune / export):
         hit whose similarity falls below the threshold, so a weak match
         never reaches the prompt. Scoring uses embedding cosine similarity
         over `kb/base.jsonl`; when the embedding index
+
+Recurring-pattern distillation and the matching coverage census:
+
+    python -m src.cli kb distill [--days N] [--min-count 3]
+        Read the raw task logs for the trailing `--days N` window
+        (default 30), group the runs by task signature, and promote every
+        signature seen at
