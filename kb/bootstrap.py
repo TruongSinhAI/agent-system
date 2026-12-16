@@ -10,6 +10,9 @@ onboarding never lands on an empty KB:
   2. reference      — README.md, docs/**, and config files, chunked by heading.
   3. pitfalls       — 10-20 'known pitfall' entries derived from git commit
                       messages matching fix/patch/hotfix.
+  4. task traces    — last 7 days of *successful* task traces mined into
+                      structured entries at kb/entries.jsonl, seeded with the
+                      top 20 most frequent task signatures.
 
 Every entry carries source attribution and a deterministic retrieval
 embedding key. Idempotent: refuses to run against a non-empty KB unless
@@ -77,6 +80,17 @@ NOISE_TOKENS = re.compile(
     re.IGNORECASE,
 )
 
+# --------------------------------------------------------------------------
+# Task-trace mining configuration
+# --------------------------------------------------------------------------
+
+TRACE_LOOKBACK_DAYS = 7
+TRACE_KB_PATH = REPO_ROOT / "kb" / "entries.jsonl"
+TRACE_DIRS = ("traces", "var/traces", ".traces", "logs/traces")
+TRACE_GLOBS = ("*.jsonl", "*.ndjson", "*.json")
+TRACE_SUCCESS_OUTCOMES = frozenset({"success", "ok", "succeeded", "pass", "done"})
+TOP_SIGNATURES = 20
+
 SCHEMA_VERSION = 1
 
 
@@ -87,7 +101,7 @@ SCHEMA_VERSION = 1
 
 @dataclass
 class Entry:
-    kind: str  # task_pattern | reference | pitfall
+    kind: str  # task_pattern | reference | pitfall | task_trace
     title: str
     body: str
     source: str  # human-readable attribution
@@ -170,4 +184,36 @@ def harvest_task_patterns(root: Path, days: int) -> tuple[list[Entry], Counter]:
     for path in iter_log_files(root):
         files_seen += 1
         try:
-            with path.open("r", encoding="utf-8", errors="
+            with path.open("r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    raw = extract_task_type(line)
+                    if not raw:
+                        continue
+                    counts[canonicalize(raw)] += 1
+        except OSError:
+            continue
+
+    entries = [
+        make_entry(
+            kind="task_pattern",
+            title=f"task pattern: {pat}",
+            body=f"Observed {n}x in the last {days} days of task logs.",
+            source=f"task logs ({files_seen} files)",
+            source_ref=f"logs:{pat}",
+            tags=("task", "pattern"),
+            weight=min(n, 10),
+        )
+        for pat, n in counts.most_common(MAX_PATTERNS)
+        if n >= MIN_PATTERN_COUNT
+    ]
+    return entries, counts
+
+
+# --------------------------------------------------------------------------
+# 2. Reference docs -> heading-chunked entries
+# --------------------------------------------------------------------------
+
+
+def iter_reference_files(root: Path) -> Iterator[Path]:
+    seen: set[Path] = set()
+    for pattern in REFERENCE_GLOBS + CONFIG

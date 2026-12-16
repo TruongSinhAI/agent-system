@@ -2,7 +2,7 @@
 
 A `kb` CLI subcommand group is registered in the main argparse entrypoint
 (cli/main.py) alongside the existing command groups, and exposes the following
-eleven subcommands:
+thirteen subcommands:
 
 - `kb add --task-type T --resolution "..." [--tags a,b]` — manual capture:
   appends a new entry to `entries.jsonl`, recording the task type, the
@@ -16,6 +16,13 @@ eleven subcommands:
   `entries.jsonl`, optionally restricted to entries carrying `--tag`, and
   prints the top matches with their similarity score and resolution, most
   similar first, up to `--k` (default 5) results.
+- `kb query "<task description>" --top-k 5` — semantic retrieval over prior
+  successful traces: embeds the free-text task description and compares it
+  against the stored `task_signature` + `tool_sequence` of every successful
+  trace, returning the `--top-k` (default 5) most similar traces with their
+  similarity score, resolution and tool sequence. It is also wired into the
+  agent's task-planning step, which prepends up to 3 of the retrieved traces
+  as few-shot examples in the planning prompt.
 - `kb stats` — prints the entry count, the entry growth rate (entries added per
   day over the trailing window), the top task types by cluster size, the top
   tags by frequency, the top-10 most reused signatures by `use_count` together
@@ -53,6 +60,14 @@ eleven subcommands:
   records, clusters them by `task_type` + `prompt_hash`, and emits each cluster
   as a candidate rule with its supporting evidence counts into
   `kb/candidates.jsonl`; with `--dry-run` the candidates are only printed.
+- `kb ingest [--since 7d] [--limit N]` — runs the bootstrap/mining pipeline over
+  the trailing `--since` window (default `7d`) of collector records and
+  execution logs, mining candidate entries and rules, and de-duplicates them by
+  `task_signature` so that a signature is stored only once (the newest
+  occurrence wins, with the earlier evidence folded into its `use_count`);
+  `--limit` caps the number of records ingested per run (unlimited by default),
+  and the run reports how many entries were added, updated and skipped as
+  duplicates.
 - `kb prune --stale 90d` — drops entries (and their now-orphaned candidates in
   `kb/candidates.jsonl`) that have not been retrieved or reused for the given
   `--stale` window (default `90d`), reporting how many entries were removed.

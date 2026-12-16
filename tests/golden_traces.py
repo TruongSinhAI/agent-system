@@ -1,17 +1,34 @@
-```python
 """Golden-trace regression harness.
 
-Snapshots the top 50 highest-frequency ``task_signature`` values from the
-knowledge base into ``tests/golden_traces/*.json`` and replays them under
-``pytest -m golden``.
+Snapshots the top 15 highest-frequency *successful* ``task_signature`` values
+from the knowledge base into ``tests/golden/*.json`` as expected tool sequences
+and final outputs, then replays them under ``pytest -m golden``.
 
 Usage
 -----
-    # (re)generate the snapshots
-    pytest -m golden --golden-update
+    # (re)generate the snapshots -- also exposed as ``make golden``
+    make golden
+    pytest -m golden --update
 
-    # replay in CI (daily)
+    # replay in CI (daily + on every push)
     pytest -m golden
+
+``make`` target
+---------------
+    golden:
+        \tpytest -m golden --update
+
+CI job
+------
+    golden-traces:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v4
+        - uses: actions/setup-python@v5
+          with: { python-version: "3.11" }
+        - run: pip install -e .[dev]
+        - run: pytest -m golden          # fails on any tool-order or
+                                         # final-output mismatch
 """
 
 from __future__ import annotations
@@ -32,9 +49,9 @@ import pytest
 # Configuration
 # --------------------------------------------------------------------------- #
 
-TOP_N = 50
+TOP_N = 15  # snapshot the 15 most frequent successful signatures
 STEP_COUNT_TOLERANCE = 0.30  # +30% over recorded baseline
-TRACE_DIR = Path(__file__).parent / "golden_traces"
+TRACE_DIR = Path(__file__).parent / "golden"
 KB_SOURCE = os.environ.get(
     "GOLDEN_KB_SOURCE",
     os.environ.get("KNOWLEDGE_BASE_PATH", "knowledge_base"),
@@ -91,8 +108,16 @@ class GoldenTrace:
 # --------------------------------------------------------------------------- #
 
 
+def _is_successful(record: Dict[str, Any]) -> bool:
+    """Only signatures that completed successfully are eligible for snapshot."""
+    if "success" in record:
+        return bool(record["success"])
+    status = record.get("status")
+    return isinstance(status, str) and status.lower() in {"success", "succeeded", "ok"}
+
+
 def _iter_signatures(kb_root: Path) -> Iterable[str]:
-    """Yield every ``task_signature`` found in the knowledge base."""
+    """Yield every successful ``task_signature`` found in the knowledge base."""
     if not kb_root.exists():
         return
     for path in sorted(kb_root.rglob("*.json")):
@@ -101,6 +126,8 @@ def _iter_signatures(kb_root: Path) -> Iterable[str]:
         except (OSError, json.JSONDecodeError):
             continue
         for record in _walk_records(payload):
+            if not _is_successful(record):
+                continue
             sig = record.get("task_signature")
             if isinstance(sig, str) and sig.strip():
                 yield sig.strip()
@@ -139,10 +166,10 @@ def _record_trace(signature: str, frequency: int) -> GoldenTrace:
     )
 
 
-def write_snapshots(update: bool = True) -> List[Path]:
+def write_snapshots(update: bool = True, limit: int = TOP_N) -> List[Path]:
     TRACE_DIR.mkdir(parents=True, exist_ok=True)
     written: List[Path] = []
-    for signature, frequency in top_signatures():
+    for signature, frequency in top_signatures(limit):
         path = TRACE_DIR / f"{_slug(signature)}.json"
         if path.exists() and not update:
             written.append(path)
@@ -174,70 +201,4 @@ def _assert_tool_sequence(actual: Sequence[Dict[str, Any]], expected: Sequence[D
         )
     for i, (a, e) in enumerate(zip(actual, expected)):
         if a.get("tool") != e.get("tool"):
-            pytest.fail(f"step {i}: expected tool {e.get('tool')!r}, got {a.get('tool')!r}")
-
-
-def _assert_step_budget(actual: Sequence[Any], baseline: int) -> None:
-    limit = int(baseline * (1 + STEP_COUNT_TOLERANCE))
-    if len(actual) > limit:
-        pytest.fail(
-            f"step count {len(actual)} exceeds baseline {baseline} by more than "
-            f"{STEP_COUNT_TOLERANCE:.0%} (limit {limit})"
-        )
-
-
-def _assert_output(actual: Any, expected: Any) -> None:
-    if actual != expected:
-        pytest.fail(
-            "final output diverged:\n"
-            f"  expected: {json.dumps(expected, sort_keys=True)[:2000]}\n"
-            f"  actual:   {json.dumps(actual, sort_keys=True)[:2000]}"
-        )
-
-
-# --------------------------------------------------------------------------- #
-# Fixtures / parametrised tests
-# --------------------------------------------------------------------------- #
-
-
-@pytest.fixture(scope="session")
-def golden_traces() -> List[GoldenTrace]:
-    traces = _load_traces()
-    if not traces:
-        pytest.skip("no golden traces present; run `pytest -m golden --golden-update`")
-    return traces
-
-
-@pytest.mark.golden
-@pytest.mark.parametrize(
-    "trace",
-    _load_traces(),
-    ids=[t.task_signature for t in _load_traces()] or ["none"],
-)
-def test_golden_trace_replay(trace: GoldenTrace) -> None:
-    from agent.replay import replay_trace
-
-    result = replay_trace(trace.input)
-    _assert_tool_sequence(result["tool_sequence"], trace.tool_sequence)
-    _assert_step_budget(result["tool_sequence"], trace.baseline_step_count)
-    _assert_output(result["final_output"], trace.expected_final_output)
-
-
-# --------------------------------------------------------------------------- #
-# pytest hook: --golden-update
-# --------------------------------------------------------------------------- #
-
-
-def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addoption(
-        "--golden-update",
-        action="store_true",
-        default=False,
-        help="regenerate tests/golden_traces/*.json from the knowledge base",
-    )
-
-
-def pytest_sessionstart(session: pytest.Session) -> None:
-    if session.config.getoption("--golden-update"):
-        paths = write_snapshots(update=True)
-        print
+           

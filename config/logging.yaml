@@ -1,0 +1,59 @@
+# Trace & Knowledge-Base Promotion Spec
+
+## 1. Task trace emission
+
+Every task MUST emit exactly one structured JSONL record per run, appended to:
+
+```
+traces/{date}.jsonl
+```
+
+where `{date}` is the UTC date at run start, formatted `YYYY-MM-DD`.
+
+### 1.1 Record schema
+
+| field | type | required | notes |
+|---|---|---|---|
+| `task_id` | string | yes | unique per run |
+| `signature` | string | yes | canonical hash of the task definition |
+| `tool_calls` | array | yes | ordered list of `{tool, args_hash, ok, ms}` |
+| `retries` | integer | yes | total retry count, `0` when none |
+| `duration_ms` | integer | yes | wall-clock, milliseconds |
+| `tokens_in` | integer | yes | prompt tokens consumed |
+| `tokens_out` | integer | yes | completion tokens produced |
+| `overrides` | array | yes | list of applied override keys; `[]` when none |
+| `confidence` | number | yes | float in `[0.0, 1.0]` |
+
+### 1.2 Example line
+
+```json
+{"task_id":"t-2024-06-11-0007","signature":"sha256:9f2c…","tool_calls":[{"tool":"search","args_hash":"a1","ok":true,"ms":120}],"retries":0,"duration_ms":4310,"tokens_in":1820,"tokens_out":640,"overrides":[],"confidence":0.93}
+```
+
+## 2. Validation rule
+
+A trace record is REJECTED (discarded, not appended, and reported as
+`trace_invalid`) when either:
+
+- `signature` is absent, null, or the empty string; or
+- `duration_ms` is absent, null, or not a non-negative integer.
+
+Rejection is fatal for that record only; the task run itself is not rolled back.
+
+## 3. Daily promotion cron
+
+A cron job runs once per day at `00:15` UTC:
+
+```
+15 0 * * *  kb-promote
+```
+
+`kb-promote` scans the previous day's `traces/{date}.jsonl` and appends to
+`kb/entries.jsonl` ONLY for traces satisfying both:
+
+- `retries == 0`
+- `overrides` is empty (`[]`)
+
+All other traces are skipped silently. Appends preserve existing file
+contents; the job is idempotent per date and records its last promoted date
+in `kb/.last_promoted`.
