@@ -135,3 +135,5 @@ Knowledge-base CLI surface (add / search / list / prune / export):
     python -m src.cli kb prune --older-than 90d --min-reuse 0
         New CLI command group `kb` with four subcommands: `kb harvest
         --since 7
+
+    python -

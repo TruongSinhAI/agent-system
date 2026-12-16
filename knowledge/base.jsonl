@@ -99,3 +99,5 @@ The empty knowledge base is now seeded by an auto-populated task-outcome index: 
 `{task_id, timestamp, intent, tools_used[], input_hash, output_hash, duration_ms, retry_count, success}` is appended to
 `knowledge/base.jsonl`, and a `kb ingest` routine dedupes by `input_hash` and keeps the last 500 successful executions
 per intent cluster, so the KB goes from
+
+The empty knowledge base is now bootstrapped with a version

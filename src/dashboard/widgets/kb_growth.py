@@ -24,6 +24,12 @@ import React, { useEffect, useMemo, useState } from "react";
  *     tool_chains by seen_count, a coverage bar for the share of today's 96
  *     tasks whose tool_chain matched an existing KB entry, and the count of
  *     promoted playbooks. Refreshes on every task completion.
+ *  8. Knowledge Compounding (four-panel): (a) KB entry count as a 30-day
+ *     sparkline, (b) top 5 task signatures by hit count, (c) a compounding
+ *     score = (tasks executed with KB context) / (total tasks), and
+ *     (d) mean duration_ms for KB-assisted vs. cold-start tasks rendered as
+ *     a paired bar chart. Registered in `src/dashboard/registry.py` under the
+ *     'Learning' section (see KB_COMPOUNDING_REGISTRY_ENTRY).
  *
  * Routing: mounted at /dashboard#kb (see DASHBOARD_KB_ANCHOR).
  * Digest:  rendered into the daily digest email via buildKbDigestSection(),
@@ -124,11 +130,4 @@ export interface KbGrowthPoint {
 /** One task type in the volume bar chart. */
 export interface TaskTypeVolume {
   /** Task type slug, e.g. "refund_triage" */
-  taskType: string;
-  /** Number of tasks of this type in the window */
-  volume: number;
-  /** Share of those tasks that retrieved >=1 KB entry, in [0, 1] */
-  coverageRate: number;
-}
-
-export interface KbGrowth
+  task

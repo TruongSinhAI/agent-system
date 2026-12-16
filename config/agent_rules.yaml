@@ -183,5 +183,23 @@ novelty_capture:
         if novelty_score > 0.8:
             route note to the review queue for promotion into knowledge/base.jsonl
 
-on_empty_knowledge_base:
-  action: probe
+kb_preferred_path_inject:
+  before_task:
+    mandatory: true
+    call: kb search on task_signature
+    if promoted_entry exists AND promoted_entry.hits >= 3:
+        inject promoted_entry.steps[] and promoted_entry.tool_calls[] into the plan as preferred_execution_path
+        log kb_hit: true with promoted_entry.id
+        cap the injected block at kb_injection_max_tokens
+    else:
+        proceed without injection
+        log kb_hit: false
+    never gate execution on the injection: a miss is normal
+
+kb_writeback_always:
+  after_task:
+    mandatory: true
+    always call the KB write-back hook on completion
+    if run was a near-miss:   # retries OR used_fallback OR quality_score < 0.8
+        append deviation = <what diverged from the preferred path>
+       
