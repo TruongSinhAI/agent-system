@@ -94,3 +94,8 @@ An automatic post-task capture hook is now registered: after every completed tas
 task intent so repeated intents can be clustered. The hook backfills from today's 81 tasks when run logs exist.
 
 The empty knowledge base is now seeded by back-filling
+
+The empty knowledge base is now seeded by an auto-populated task-outcome index: after every completed task a record
+`{task_id, timestamp, intent, tools_used[], input_hash, output_hash, duration_ms, retry_count, success}` is appended to
+`knowledge/base.jsonl`, and a `kb ingest` routine dedupes by `input_hash` and keeps the last 500 successful executions
+per intent cluster, so the KB goes from

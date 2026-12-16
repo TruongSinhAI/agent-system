@@ -216,3 +216,28 @@ pre_flight:
       - source                       # inference | prior_task | heuristic
   route_post_flight:
     applies_when: flag == novel
+
+# -----------------------------------------------------------------------------
+# OPERATIONAL RULES
+# Post-run obligations that apply to every completed task regardless of
+# outcome. These are not outcome classifications: they do not change the
+# stamped outcome value, they only add side effects and reporting.
+# -----------------------------------------------------------------------------
+operational_rules:
+  # (1) knowledge write-back is unconditional. A task whose result was never
+  # persisted to the base knowledge store is not finished, whatever its outcome.
+  kb_writeback: always
+  kb_writeback_target: knowledge/base.jsonl
+  kb_writeback_on_incomplete: mark_incomplete
+  kb_writeback_note: >
+    Every task result must be written to knowledge/base.jsonl; if the write
+    does not land, the task is marked incomplete rather than closed.
+
+  # (2) soft failure alerting. Extreme quality or latency excursions are
+  # surfaced immediately but never flip the task's outcome or status.
+  soft_failure_alert:
+    applies_when: quality_score < 40 OR latency_ms > 2x_p50
+    log_to: alerts.jsonl
+    fail_task: false
+    note: >
+      Alerts are
