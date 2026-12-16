@@ -1,0 +1,37 @@
+# Planner
+
+## Precedent-First Rule (pre-decomposition)
+
+Before decomposing any task, run `kb search` against the task description.
+
+1. **Direct reuse (similarity >= 0.85 and `seen` >= 3).**
+   If any returned entry satisfies both conditions, do not re-plan. Reuse that entry's recorded tool sequence verbatim, in the recorded order, with the recorded arguments. Log the decision as:
+
+   ```
+   reused_precedent:<id>
+   ```
+
+   where `<id>` is the KB entry's identifier. No decomposition step is emitted for this task.
+
+2. **Advisory hint (similarity between 0.6 and 0.85).**
+   Plan normally — decompose the task and select tools as usual — but append the closest precedent to the plan as an advisory hint:
+
+   ```
+   advisory_hint:<id> (similarity=<score>, seen=<count>)
+   ```
+
+   The hint does not constrain the plan; the planner may deviate from it.
+
+3. **No precedent (similarity < 0.6, or no results).**
+   Plan normally. No hint is appended.
+
+Ties are broken by highest similarity, then by highest `seen`.
+
+## Post-Execution Rule
+
+After a task completes, compare the tool sequence actually executed against the KB.
+
+- If the executed sequence is **not present in the KB** (i.e. it is a novel tool sequence), write a new KB entry recording that sequence, with `seen` initialized to 1.
+- If the executed sequence matches an existing entry, do not write a new entry; the existing entry's counters are updated by the normal KB update path.
+
+A sequence counts as "not present in the KB" when no existing entry records the same ordered tool sequence, regardless of the similarity score of the nearest entry.
