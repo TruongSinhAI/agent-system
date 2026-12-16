@@ -127,4 +127,7 @@ a shell or cron.
   3. Top task types -- the top 5 ``task_type`` values by volume, each row
      labelled with its p50 and p95 latency so a single slow type cannot hide
      behind an aggregate mean.
- 
+
+Task health widget
+------------------
+

@@ -202,4 +202,11 @@ kb_writeback_always:
     always call the KB write-back hook on completion
     if run was a near-miss:   # retries OR used_fallback OR quality_score < 0.8
         append deviation = <what diverged from the preferred path>
-       
+
+mandatory_trace_record:
+  after_task:
+    mandatory: true
+    emit a structured trace record on every task completion, without exception:
+        task_signature = task.task_signature
+        tools_called   = <ordered list of tool calls in execution order>
+        retries        = task.retry

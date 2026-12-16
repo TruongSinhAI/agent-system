@@ -1,4 +1,3 @@
-```python
 #!/usr/bin/env python3
 """success_mining.py — nightly / every-100th-task success mining job.
 
@@ -12,6 +11,22 @@ Scheduling
 ----------
 * nightly cron  — 02:15 local  (``0 15 2 * * *``)
 * event hook    — fired on every 100th completed task (counter in state)
+
+Success extraction
+------------------
+In addition to the batch mining above, a distilled entry is written after
+*every* successful task by the task-completion hook in
+``src/core/executor.py``::
+
+    from knowledge.success_mining import on_task_success
+    ...
+    on_task_success(record)          # fire-and-forget, never raises
+
+Each distilled entry carries ``task_signature``, ``approach_taken``,
+``tools_used``, ``token_cost``, ``latency_ms`` and ``reusable_pattern``.
+Knowledge therefore accrues from successes, not only failures.  At most
+one entry is kept per unique ``task_signature``; when a signature repeats,
+the three highest-scoring variants are retained.
 """
 
 from __future__ import annotations
@@ -35,12 +50,15 @@ REPO_ROOT = Path(os.environ.get("KB_REPO_ROOT", Path.cwd()))
 KNOWLEDGE_DIR = REPO_ROOT / "knowledge"
 CANDIDATES_PATH = KNOWLEDGE_DIR / "candidates.jsonl"
 EVENTS_PATH = KNOWLEDGE_DIR / "task_events.jsonl"
+EXTRACTED_PATH = KNOWLEDGE_DIR / "extracted.jsonl"
 STATE_PATH = KNOWLEDGE_DIR / ".success_mining_state.json"
 
 MIN_REPEAT = 3          # a pattern must repeat >= 3 times to be a candidate
 BATCH_SIZE = 100        # run the job on every 100th completed task
 P95_QUANTILE = 0.95
 CONFIDENCE_FLOOR = 0.55
+
+MAX_VARIANTS_PER_SIGNATURE = 3   # top-3 scoring variants kept per signature
 
 
 # --------------------------------------------------------------------------
@@ -117,116 +135,3 @@ def read_events() -> List[Dict[str, Any]]:
             line = line.strip()
             if not line:
                 continue
-            try:
-                events.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return events
-
-
-# --------------------------------------------------------------------------
-# pattern mining
-# --------------------------------------------------------------------------
-
-def _p95(values: Iterable[float]) -> float:
-    vals = sorted(values)
-    if not vals:
-        return 0.0
-    if len(vals) == 1:
-        return vals[0]
-    idx = min(len(vals) - 1, int(round(P95_QUANTILE * (len(vals) - 1))))
-    return vals[idx]
-
-
-def tool_sequence(tools: Sequence[str]) -> str:
-    """Collapse a call list to the ordered, de-duplicated tool sequence."""
-    out: List[str] = []
-    for t in tools:
-        if not out or out[-1] != t:
-            out.append(t)
-    return " -> ".join(out) if out else "(none)"
-
-
-def _confidence(n: int, purity: float, stability: float) -> float:
-    """Blend repetition count, pattern purity and metric stability."""
-    count_factor = min(1.0, n / 10.0)
-    return round(0.5 * count_factor + 0.3 * purity + 0.2 * stability, 3)
-
-
-def mine(events: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Group events by task_type and emit candidate knowledge entries."""
-    by_type: Dict[str, List[Dict[str, Any]]] = {}
-    for ev in events:
-        by_type.setdefault(ev.get("task_type", "unknown"), []).append(ev)
-
-    candidates: List[Dict[str, Any]] = []
-
-    for task_type, rows in sorted(by_type.items()):
-        if len(rows) < MIN_REPEAT:
-            continue
-
-        # --- tool-sequence pattern -------------------------------------
-        seq_counts: Dict[str, int] = {}
-        for r in rows:
-            seq_counts[tool_sequence(r.get("tools_called", []))] = (
-                seq_counts.get(tool_sequence(r.get("tools_called", [])), 0) + 1
-            )
-        for seq, n in sorted(seq_counts.items(), key=lambda kv: -kv[1]):
-            if n < MIN_REPEAT:
-                continue
-            purity = n / len(rows)
-            candidates.append(
-                {
-                    "kind": "tool_sequence",
-                    "task_type": task_type,
-                    "claim": (
-                        f"{n} tasks of type '{task_type}' consistently use "
-                        f"tool sequence: {seq}"
-                    ),
-                    "evidence": {"n": n, "of": len(rows), "sequence": seq},
-                    "confidence": _confidence(n, purity, 1.0 - (1.0 - purity) / 2),
-                }
-            )
-
-        # --- duration pattern ------------------------------------------
-        durations = [float(r.get("duration_s", 0.0)) for r in rows]
-        p95 = _p95(durations)
-        mean = statistics.fmean(durations) if durations else 0.0
-        spread = (p95 - mean) / p95 if p95 else 0.0
-        candidates.append(
-            {
-                "kind": "duration_p95",
-                "task_type": task_type,
-                "claim": (
-                    f"p95 duration for type '{task_type}' is {p95:.1f}s "
-                    f"(mean {mean:.1f}s over {len(rows)} tasks)"
-                ),
-                "evidence": {
-                    "n": len(rows),
-                    "p95_s": round(p95, 3),
-                    "mean_s": round(mean, 3),
-                },
-                "confidence": _confidence(len(rows), 1.0, max(0.0, 1.0 - spread)),
-            }
-        )
-
-        # --- retry pattern ---------------------------------------------
-        retries = [int(r.get("retry_count", 0)) for r in rows]
-        if statistics.fmean(retries) >= 1.0:
-            candidates.append(
-                {
-                    "kind": "retry_heavy",
-                    "task_type": task_type,
-                    "claim": (
-                        f"type '{task_type}' retries on average "
-                        f"{statistics.fmean(retries):.1f}x across {len(rows)} tasks"
-                    ),
-                    "evidence": {
-                        "n": len(rows),
-                        "mean_retries": round(statistics.fmean(retries), 3),
-                    },
-                    "confidence": _confidence(len(rows), 0.8, 0.8),
-                }
-            )
-
-        # ---
