@@ -23,6 +23,19 @@ types through::
 
 Every run logs its proposed/applied counts so the agent's own adoption rate is
 trackable in ``proposals/automation_adoption.jsonl``.
+
+A third nightly agent, ``pattern_agent``, runs ``kb learn`` first so the
+knowledge base reflects the day's traces, then turns every promoted pattern
+into a reusable artifact: a prompt fragment for narrative patterns, or a helper
+function for mechanical ones. Each artifact is opened as a proposal in
+``proposals/`` rather than written straight into the tree, so promotion stays a
+human decision. The same run computes a coverage ratio -- tasks matching an
+existing KB pattern divided by total tasks -- and appends it to
+``metrics/history.jsonl``. Coverage below 40% for three consecutive days raises
+an alert::
+
+    pattern agent --run
+    pattern coverage --last 7
 """
 
 from __future__ import annotations
@@ -49,6 +62,11 @@ ADOPTION_LOG_PATH = Path("proposals/automation_adoption.jsonl")
 TASK_TYPES_DIR = Path("src/tasks")
 NIGHTLY_WINDOW_HOURS = 24
 MIN_CHAIN_OCCURRENCES = 20
+
+PATTERN_PROPOSALS_PATH = Path("proposals/pattern_fragments.jsonl")
+METRICS_HISTORY_PATH = Path("metrics/history.jsonl")
+COVERAGE_ALERT_THRESHOLD = 0.40
+COVERAGE_ALERT_STREAK = 3
 
 
 # --------------------------------------------------------------------------- #
@@ -124,3 +142,48 @@ class IntentCluster:
     def add(self, trace: Trace) -> None:
         self.seen_count += 1
         self
+
+# --------------------------------------------------------------------------- #
+# pattern_agent: KB learn -> reusable artifacts -> coverage metric
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class PatternProposal:
+    pattern_id: str
+    kind: str  # "prompt_fragment" | "helper_function"
+    name: str
+    body: str
+    source_pattern: str
+    created: str
+
+    def to_json(self) -> dict:
+        return {
+            "pattern_id": self.pattern_id,
+            "kind": self.kind,
+            "name": self.name,
+            "body": self.body,
+            "source_pattern": self.source_pattern,
+            "created": self.created,
+            "promote": False,
+        }
+
+
+def run_kb_learn(now: datetime | None = None) -> int:
+    """Invoke ``kb learn`` over the day's traces; return the count learned."""
+    import subprocess
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "kb", "learn", "--window-hours", str(NIGHTLY_WINDOW_HOURS)],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"kb learn failed: {proc.stderr.strip()}")
+    match = re.search(r"learned=(\d+)", proc.stdout)
+    return int(match.group(1)) if match else 0
+
+
+def _is_mechanical(pattern: dict) -> bool:
+    """A pattern is mechanical when its steps are all tool calls with no prose."""
+    steps = pattern.get("steps", [])
+    return bool(steps) and

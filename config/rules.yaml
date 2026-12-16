@@ -172,6 +172,7 @@ outcome_schema:
         - occurrences
         - first_seen
         - last_seen
+        - self_verification
       note: >
         Signatures already at hit_count >= 3 are considered established and are
         not re-queued; promotion out of the queue is handled by
@@ -215,22 +216,3 @@ pre_flight:
       - source                       # inference | prior_task | heuristic
   route_post_flight:
     applies_when: flag == novel
-    step: post_flight.reflection
-    mandatory: true
-
-# -----------------------------------------------------------------------------
-# POST-FLIGHT RULE
-# Reflection output is required for any task flagged as a near-miss by
-# telemetry, so the review stream always carries a written account rather than
-# only a metric.
-# -----------------------------------------------------------------------------
-post_flight:
-  applies_to: all_completed_tasks
-  order: after_verification
-  reflection:
-    applies_when: >
-      telemetry_flags near_miss OR flag == novel
-    required: true
-    write_to: knowledge/pending.jsonl
-    dedupe_key: task_signature
-    on_duplicate

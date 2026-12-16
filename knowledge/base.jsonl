@@ -87,3 +87,8 @@ that record, and a dedup step hashes (`task_type` + normalized prompt) so repeat
 entry
 
 The store is empty (0 entries) while the system executes ~12
+
+An automatic post-task capture hook is now registered: after every completed task a structured record
+`{task_id, timestamp, intent, tool_calls[], params, outcome, duration_ms, retry_count, tokens}` is appended to
+`knowledge/base.jsonl`, and each record is seeded with a `task_signature` field derived from a normalized hash of the
+task intent so repeated intents can be clustered. The hook backfills from today's 81 tasks when run logs exist.
