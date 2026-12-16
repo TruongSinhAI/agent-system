@@ -100,3 +100,5 @@ The empty base is now bootstrapped by an auto-capture pipeline: after every succ
 `{task_id, timestamp, intent, tools_used,
 
 The empty base is now seeded by an automatic post-task
+
+Bootstrap the empty knowledge base with an auto-extraction pipeline:

@@ -158,3 +158,24 @@ export interface WeeklyDigest {
   /** 95th percentile task latency, in milliseconds. */
   p95LatencyMs: number;
   totalCostUsd:
+  /** New KB entries created during the covered week. */
+  newKbEntries: number;
+  /** Top-3 playbooks by retrieval count. */
+  topPlaybooks: DigestPlaybook[];
+  repeatSavings: RepeatTaskSavings;
+  /** Pre-rendered markdown body, delivered to the weekly channel. */
+  markdown: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Learning Curve widget — four-panel surface                          */
+/* ------------------------------------------------------------------ */
+
+/** One day of the four-panel Learning Curve widget. */
+export interface LearningCurveWidgetPoint {
+  /** ISO day, YYYY-MM-DD. */
+  day: string;
+  /** verified_success / total_tasks for the day, in [0, 1]. */
+  successRate: number;
+  /** kb_hits / total_tasks for the day, in [0, 1]. */
+  kb

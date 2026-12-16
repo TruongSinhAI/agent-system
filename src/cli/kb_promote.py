@@ -12,6 +12,7 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote --min-seen 5 --min-days 3
     agent kb promote --min-seen 3 --sort seen_count [--dry-run]
     agent kb promote --min-count N [--task-type T] [--dry-run]
+    agent kb promote [--min-occurrences 3] [--min-success 1.0] [--dry-run]
     agent kb demote --stale-days 90
     agent kb prune --stale 90d
     agent kb prune --stale-days 90
@@ -137,11 +138,4 @@ on many distinct days go to the first, signatures whose normalized tool
 sequence is identical across their traces go to the second, and argument
 values that repeat verbatim across a signature go to the third.  Every
 promoted entry is rendered with its canonical plan (the most common plan
-steps across the supporting traces, with divergent steps dropped), its
-`seen_count`, and its median duration, so a reviewer can see at a glance how
-often a pattern repeats and how long it normally takes.
-
-    agent kb promote --min-seen 3 --sort seen_count
-    agent kb promote --min-seen 5 --sort seen_count --dry-run
-
-Supporting flags
+steps across the supporting traces, with divergent steps dropped),
