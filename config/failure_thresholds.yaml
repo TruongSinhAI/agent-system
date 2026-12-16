@@ -1,0 +1,37 @@
+# Task Outcome Classification
+
+## Outcome classes
+
+| class | condition |
+|---|---|
+| `success` | task completed, no soft_failure condition met |
+| `soft_failure` | task succeeded, but meets any condition below |
+| `failed` | task did not complete (hard failure) |
+
+`soft_failure` and `failed` are mutually exclusive: a task that did not complete is `failed`, never `soft_failure`. A task that completed may be both counted as a success and flagged `soft_failure`.
+
+## soft_failure conditions
+
+A completed task is flagged `soft_failure` if **any** of the following hold:
+
+1. **Retry pressure** — `retry_count >= 2`
+2. **Duration outlier** — `duration_ms > 3 * rolling_p50(task_type)`
+   - `rolling_p50` is the median `duration_ms` over the trailing 7 days of *successful* runs for that `task_type`, recomputed hourly. If fewer than 20 successful samples exist for the `task_type`, fall back to the global p50 and mark the flag `soft_failure:low_confidence`.
+3. **Fallback tool path** — the run used a fallback tool path (any tool invocation recorded with `path == "fallback"`).
+4. **Degenerate output** — `output_hash` matches a known-degenerate output. The degenerate set currently contains:
+   - the hash of the empty string
+   - hashes of truncated JSON (any output that fails to parse as JSON but was produced by a tool expected to emit JSON, or that ends mid-token)
+
+Record every triggered condition in `soft_failure_reasons[]` so a single task can carry multiple reasons.
+
+## Alerting
+
+- **Metric:** `soft_failure_rate = soft_failures / (soft_failures + successes + failures)` over a sliding window.
+- **Threshold:** alert when `soft_failure_rate > 5%` over any **6-hour** window.
+- **Grouping:** alert per `task_type`; also emit a global alert.
+- **Re-alert:** suppress repeats for 6 hours per `task_type` unless the rate doubles.
+
+## Daily digest
+
+- Soft failures are **always** included in the daily digest, even when hard failures are `0`.
+- Digest sections: total tasks, hard failures, soft failures, breakdown by `soft_failure_reasons`, top 5 `task_type`s by `soft_failure_rate`, and any 6-hour windows that breached the 5% threshold.

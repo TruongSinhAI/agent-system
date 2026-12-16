@@ -207,6 +207,4 @@ const KnowledgeVelocity: React.FC<KnowledgeVelocityProps> = ({
         </div>
 
         <div className="kv-metric">
-          <span className="kv-metric__label">Median task duration</span>
-          <span className="kv-metric__value">
-            reused {mins(last.medianReusedMs)} · cold {mins(last.medianColdStart
+          <span

@@ -7,8 +7,9 @@ table and commits before the hook returns, so a crash after the task never
 loses the record.  Unlike the previous JSONL + in-memory-index design, the
 store is durable and typed: every row carries a `kind`, a tag list, and a
 confidence that decays with age.  The store starts empty (0 entries) and is
-backfilled from the last 7 days of captured traces by `KBSeeder`, so rows only
-exist once a workflow has actually been observed.
+backfilled by replaying the last 7 days of execution logs through the same
+`capture_success()` hook, seeding ~3,600 entries, so rows only exist once a
+workflow has actually been observed.
 
 Auto-capture
 ------------
@@ -18,15 +19,32 @@ appended in completion order and committed with the same transaction as the
 derived KB entry:
 
     {
-        "task_id":     "<uuid4>",
-        "timestamp":   "<ISO-8601, task completion>",
-        "intent":      "<normalized task prompt / goal statement>",
-        "tool_calls":  ["<tool>", ...],          # ordered invocation sequence
-        "params":      { "<tool>": { ... } },    # per-call argument map
-        "duration_ms": <int>,
-        "outcome":     "success"|"failure"|"partial",
-        "retry_count": <int>
+        "task_id":         "<uuid4>",
+        "timestamp":       "<ISO-8601, task completion>",
+        "intent":          "<normalized task prompt / goal statement>",
+        "task_signature":  "<sha1 of normalized intent + ordered tool sequence>",
+        "task_type":       "<category, e.g. edit|search|build|test>",
+        "tool_calls":      ["<tool>", ...],          # ordered invocation sequence
+        "params":          { "<tool>": { ... } },    # per-call argument map
+        "duration_ms":     <int>,
+        "token_count":     <int>,
+        "output_hash":     "<sha1 of the task output>",
+        "outcome":         "success"|"failure"|"partial",
+        "retry_count":     <int>
     }
+
+`capture_success()`
+-------------------
+`capture_success()` is the post-hook that runs after **every** task completion,
+not only after failures.  It builds the record above from the finished task
+(`task_signature` is the SHA-1 of the normalized intent concatenated with the
+ordered tool sequence, `output_hash` is the SHA-1 of the task output), calls
+`KnowledgeBase.ingest()`, and awaits the commit before returning.  This closes
+the capture gap that left the KB at 0 entries despite 521 successful tasks in a
+single day: those tasks completed without ever reaching the hook, because only
+the failure path was wired up.  Backfill replays the last 7 days of execution
+logs through the same `capture_success()` hook, so replayed rows are
+indistinguishable from live ones and are deduplicated by `task_signature`.
 
 Raw records land in `task_records` (append-only, never mutated); `ingest()`
 then derives an `entries` row from them — `intent` is normalized into `key`, the
@@ -54,25 +72,30 @@ Schema
     CREATE INDEX entries_updated_at ON entries(updated_at);
 
     CREATE TABLE task_records (
-        task_id      TEXT PRIMARY KEY,        -- UUID4
-        timestamp    TEXT NOT NULL,           -- ISO-8601
-        intent       TEXT NOT NULL,
-        tool_calls   TEXT NOT NULL,           -- JSON array of strings
-        params       TEXT NOT NULL,           -- JSON object
-        duration_ms  INTEGER NOT NULL,
-        outcome      TEXT NOT NULL CHECK (outcome IN ('success','failure','partial')),
-        retry_count  INTEGER NOT NULL DEFAULT 0
+        task_id        TEXT PRIMARY KEY,      -- UUID4
+        timestamp      TEXT NOT NULL,         -- ISO-8601
+        intent         TEXT NOT NULL,
+        task_signature TEXT NOT NULL,         -- sha1(intent + tool sequence)
+        task_type      TEXT NOT NULL,
+        tool_calls     TEXT NOT NULL,         -- JSON array of strings
+        params         TEXT NOT NULL,         -- JSON object
+        duration_ms    INTEGER NOT NULL,
+        token_count    INTEGER NOT NULL,
+        output_hash    TEXT NOT NULL,         -- sha1 of task output
+        outcome        TEXT NOT NULL CHECK (outcome IN ('success','failure','partial')),
+        retry_count    INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX task_records_timestamp ON task_records(timestamp);
+    CREATE INDEX task_records_signature ON task_records(task_signature);
 
 `tags` is stored as a JSON array and (de)serialized at the boundary; callers
 always see `List[str]`.  `key` is the deduplication identity: it is the SHA-1
 of the normalized prompt plus the ordered tool sequence (lower-cased, absolute
 paths collapsed, UUID/hash/timestamp/number tokens replaced by placeholders,
-punctuation folded, whitespace collapsed).  Because the hash is deterministic,
-`put()` upserts on it: a repeated identical workflow does **not** create a
-second row, it increments `hit_count` and refreshes `updated_at` and
-`confidence` instead.
+punctuation folded, whitespace collapsed) — i.e. `task_signature`.  Because the
+hash is deterministic, `put()` upserts on it: a repeated identical workflow does
+**not** create a second row, it increments `hit_count` and refreshes
+`updated_at` and `confidence` instead.
 
 KnowledgeBase
 -------------
@@ -87,18 +110,7 @@ connection guarded by an asyncio lock; writes are committed per call.
     await kb.consolidate(threshold=0.85)    -> ConsolidationReport
     await kb.decay(stale_days=30)           -> int            # rows aged out, returns count decayed
     await kb.seed(min_occurrences=3)        -> SeedReport     # manual KBSeeder run
+    await kb.backfill(days=7)               -> BackfillReport # replays execution logs via capture_success()
     await kb.stats()                        -> Stats          # entry_count, by_kind, coverage, last_ingest
 
-`ingest(task_record)` accepts the auto-capture dict above, appends it to
-`task_records`, derives and upserts the matching `entries` row, and returns the
-entry.  `task_id`, `timestamp` and `retry_count` are filled in when omitted;
-`outcome` defaults to `success`.  It is idempotent per `task_id`: re-ingesting
-the same record updates the existing row instead of duplicating it.
-
-`put()` accepts a dict with any subset of the schema fields; `id`, `created_at`,
-`updated_at` and `hit_count` are filled in when omitted, `confidence` is seeded
-from the hit count, and `tags` defaults to `[]`.  `get()` is hybrid: a keyword
-pass over `key` tokens and `value` terms is fused with a dense-embedding cosine
-pass over `value`, weighted 0.4/0.6, filtered by optional `kind`/`tags`, and the
-top `k` (default 5) entries are returned.  Results are injected into the planner
-prompt as a `## Prior successful
+`ingest(task_record)` accepts the auto-c

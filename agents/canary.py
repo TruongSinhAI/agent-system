@@ -20,6 +20,14 @@ Results append to ``logs/canary.jsonl``.  Any ceiling breach opens an incident
 entry in ``logs/canary_incidents.jsonl`` and downgrades the reported success
 rate for the window to ``"degraded"``.  ``system canary --history`` renders a
 7-day sparkline of per-day pass rates.
+
+The canary agent additionally runs a **scheduled sweep** of eight
+representative tasks — one per major ``task_type`` — pinned to deterministic
+inputs with known expected outputs.  Every sweep records duration, token cost
+and output correctness to ``knowledge/canary_history.jsonl``; a run that is
+slower than 2x the historical p50 duration or whose output mismatches the
+known-good output emits a ``regression`` event carrying a diff against the last
+known-good run and auto-opens a triage entry.
 """
 
 from __future__ import annotations
@@ -58,165 +66,18 @@ SPARKLINE_RAMP = "▁▂▃▄▅▆▇█"
 DEGRADED = "degraded"
 HEALTHY = "healthy"
 
+# Canary agent scheduled sweep (one representative task per major task_type)
+CANARY_AGENT_CRON = CRON_SCHEDULE       # every 30 minutes
+CANARY_AGENT_TASK_COUNT = 8
+CANARY_HISTORY_PATH = Path(os.environ.get("CANARY_HISTORY", "knowledge/canary_history.jsonl"))
+TRIAGE_PATH = Path(os.environ.get("CANARY_TRIAGE", "logs/canary_triage.jsonl"))
+REGRESSION_RATIO = 2.0                  # >2x p50 duration == regression
+REGRESSION_EVENT = "regression"
+
 # --------------------------------------------------------------------------
 # Outcome classes (the contract each probe asserts against)
 # --------------------------------------------------------------------------
 
 
 class Outcome(str, Enum):
-    EMPTY_INPUT_ACK = "EMPTY_INPUT_ACK"
-    FILE_NOT_FOUND = "FILE_NOT_FOUND"
-    PARSE_ERROR = "PARSE_ERROR"
-    TIMEOUT = "TIMEOUT"
-    CLARIFICATION_REQUIRED = "CLARIFICATION_REQUIRED"
-    RETRY_EXHAUSTED = "RETRY_EXHAUSTED"
-    PERMISSION_DENIED = "PERMISSION_DENIED"
-    UNICODE_PASSTHROUGH = "UNICODE_PASSTHROUGH"
-    CONTEXT_FIT = "CONTEXT_FIT"
-    CHAIN_OK = "CHAIN_OK"
-    BINARY_DETECTED = "BINARY_DETECTED"
-    NESTING_GUARD = "NESTING_GUARD"
-
-
-class Capability(str, Enum):
-    """The five core capabilities each canary task exercises."""
-
-    TOOL_USE = "TOOL_USE"
-    REASONING = "REASONING"
-    RETRIEVAL = "RETRIEVAL"
-    FORMATTING = "FORMATTING"
-    RECOVERY = "RECOVERY"
-
-
-class Breach(str, Enum):
-    SCHEMA = "SCHEMA_INVALID"
-    LATENCY = "LATENCY_CEILING"
-    TOKEN = "TOKEN_CEILING"
-    EXIT_CODE = "EXIT_CODE"
-
-
-# --------------------------------------------------------------------------
-# Value objects
-# --------------------------------------------------------------------------
-
-
-@dataclass
-class Probe:
-    probe_id: str
-    description: str
-    expected: Outcome
-    build: Callable[["CanaryProbe"], "SyntheticTask"]
-    timeout_s: float = TIMEOUT_S
-
-
-@dataclass
-class SyntheticTask:
-    instruction: str
-    input_path: Optional[Path] = None
-    payload: Optional[str] = None
-    tools: List[str] = field(default_factory=list)
-    hang_s: float = 0.0
-
-
-@dataclass
-class ProbeResult:
-    probe_id: str
-    description: str
-    expected: str
-    actual: str
-    passed: bool
-    duration_ms: int
-    detail: Dict[str, Any]
-    ts: str
-
-    def to_jsonl(self) -> str:
-        return json.dumps(
-            {
-                "kind": "canary_result",
-                "ts": self.ts,
-                "probe_id": self.probe_id,
-                "description": self.description,
-                "expected": self.expected,
-                "actual": self.actual,
-                "passed": self.passed,
-                "duration_ms": self.duration_ms,
-                "detail": self.detail,
-            }
-        )
-
-
-@dataclass
-class CanaryTask:
-    """One fixed synthetic task bound to a single core capability."""
-
-    task_id: str
-    capability: Capability
-    instruction: str
-    schema: Dict[str, Any]              # required-keys / types contract
-    latency_ceiling_ms: int = LATENCY_CEILING_MS
-    token_ceiling: int = TOKEN_CEILING
-
-
-@dataclass
-class CanaryResult:
-    task_id: str
-    capability: str
-    ts: str
-    passed: bool
-    duration_ms: int
-    tokens: int
-    breaches: List[str]
-    detail: Dict[str, Any]
-
-    def to_jsonl(self) -> str:
-        return json.dumps(
-            {
-                "kind": "canary_result",
-                "ts": self.ts,
-                "task_id": self.task_id,
-                "capability": self.capability,
-                "passed": self.passed,
-                "duration_ms": self.duration_ms,
-                "tokens": self.tokens,
-                "breaches": self.breaches,
-                "detail": self.detail,
-            }
-        )
-
-
-@dataclass
-class Incident:
-    incident_id: str
-    ts: str
-    task_id: str
-    capability: str
-    breach: str
-    observed: Any
-    ceiling: Any
-
-    def to_jsonl(self) -> str:
-        return json.dumps(
-            {
-                "kind": "canary_incident",
-                "incident_id": self.incident_id,
-                "ts": self.ts,
-                "task_id": self.task_id,
-                "capability": self.capability,
-                "breach": self.breach,
-                "observed": self.observed,
-                "ceiling": self.ceiling,
-            }
-        )
-
-# --------------------------------------------------------------------------
-# Schema validation
-# --------------------------------------------------------------------------
-
-
-_TYPE_MAP: Dict[str, Tuple[type, ...]] = {
-    "string": (str,),
-    "integer": (int,),
-    "number": (int, float),
-    "boolean": (bool,),
-    "array": (list,),
-    "object
+    EMPTY_INPUT_ACK = "
