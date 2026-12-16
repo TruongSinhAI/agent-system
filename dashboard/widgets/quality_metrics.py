@@ -122,28 +122,48 @@ def _parse_ts(ts: Optional[str]) -> datetime:
 COLLECTOR = MetricsCollector()
 
 
-# ---- dashboard/app.py ----
-"""/metrics — Quality & Learning dashboard widget."""
+# ---- metrics/collector.py ----
+"""Per-task quality collector backing the 'System Quality' dashboard widget.
+
+Every completed task appends exactly one JSONL row to ``metrics/tasks.jsonl``
+containing latency, token/cost spend, retry+repair counts and knowledge-base
+provenance. The dashboard rebuilds four panels from that single stream:
+
+1. p50 / p95 latency per ``task_type``
+2. tokens + cost per *successful* task, with a 7-day trend
+3. retry / repair count per task (including retries on "successful" tasks)
+4. knowledge-base growth curve with hit-rate
+
+Warning badges are raised when ``p95 > 3 * p50`` for a task type or when the
+global ``retry_rate`` exceeds 5%.
+"""
 
 from __future__ import annotations
 
-import statistics
-from collections import Counter, defaultdict
+import json
+import os
+import threading
+from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from flask import Flask, jsonify, render_template_string
+TASKS_PATH = Path(os.environ.get("TASKS_METRICS_PATH", "metrics/tasks.jsonl"))
+LOCK = threading.Lock()
 
-from core.metrics import COLLECTOR, EVENT_KB_ADD, EVENT_KB_HIT, EVENT_RUN
+KIND_TASK = "task"
+KIND_KB_HIT = "kb_hit"
+KIND_KB_ADD = "kb_add"
 
-app = Flask(__name__)
+P95_P95_MULTIPLIER = 3.0
+RETRY_RATE_LIMIT = 0.05
 
-NEAR_MISS_THRESHOLD = 0.05
-KB_STALL_DAYS = 7
-TREND_DAYS = 30
 
-TEMPLATE = """
-<h1>Quality &amp; Learning</h1>
-{% if alerts %}<div class="banner">{% for a in alerts %}<p>{{ a }}</p>{% endfor %}</div>{% endif %}
-<section>
-  <h
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_ts(ts: Optional[str]) -> datetime:
+    if not ts:
+        return datetime.min.replace(tzinfo=timezone.utc)
