@@ -26,4 +26,31 @@ A task is counted as successful only when **all four** conditions hold. Exit cod
 Conditions 2–4 are folded into a single derived boolean, `output_validated`, so that legacy consumers reading one field get the full quality gate:
 
 ```
-output_validated
+output_validated = (output_bytes > 0) and output_schema_valid and task_predicate
+```
+
+## 16. Tracked dimensions (this revision)
+
+> **Vanity-metric notice:** `task_succeeded` is **self-reported by the task itself**, so a pipeline that never checks its own output reports `success_rate = 1.0` by construction. A 100% headline is therefore not evidence of quality — it is evidence that nothing was measured. This revision adds three **externally observed** dimensions that cannot saturate in that way, and alerts on them **independently of `success_rate`**.
+
+### 16.1 Dimension definitions
+
+| Dimension | Type | Definition | Source of truth |
+|---|---|---|---|
+| `first_attempt_success` | boolean | Task completed with **zero retries and zero self-corrections**: `retry_count == 0 and self_correction_count == 0`. A task that failed, corrected itself, and then passed is **not** a first-attempt success. | Runner event log, not the task |
+| `verification_passed` | boolean | An output check **actually executed** and passed — schema validation, a test run, or an explicit assertion. Distinct from `output_schema_valid`, which is vacuously `true` when no checker was invoked. | Verifier span, not the task |
+| `p50_duration_ms` / `p95_duration_ms` | integer | Median and 95th-percentile wall-clock duration, computed **per `task_type`** over the reporting window. | Runner timestamps |
+| `avg_tokens` | float | Mean `token_cost` per task over the reporting window, reported per `task_type` alongside the duration percentiles. | Token meter |
+
+`first_attempt_success` and `verification_passed` are rates over the same denominator as `success_rate` (all tasks in the window), so they are directly comparable to it.
+
+### 16.2 Alert rules
+
+Both rules fire **independently of `success_rate`** and are evaluated on the daily rollup (§13).
+
+| Rule | Condition | Severity | Rationale |
+|---|---|---|---|
+| `first_attempt_success_low` | `first_attempt_success < 0.85` | page | More than 15% of tasks needed a retry or self-correction; the headline rate is hiding rework. |
+| `verification_coverage_low` | `verification_passed < 0.50 × total_tasks` | page | Fewer than half of tasks were actually checked; `success_rate` is unverified above that line. |
+
+A window in which `success_rate == 1.0` while either rule is firing is reported as **unverified success**, not as a clean run. The duration and token dimensions are reported for trend and are not paged on directly; they feed the per-type thresholds in §12 and §15.
