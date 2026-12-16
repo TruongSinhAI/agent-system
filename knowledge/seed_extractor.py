@@ -7,8 +7,8 @@ final output) triple into a structured knowledge-base entry, and appends it
 to the KB store.  Designed to be cheap, idempotent and failure-isolated:
 an extractor error must never fail the task that triggered it.
 
-Entry schema
-------------
+Entry schema (legacy, per-task record)
+--------------------------------------
     {
       "id":              str,   # kb-<sha1[:16]> of source task id
       "task_type":       str,   # e.g. code_edit | search | shell | qa | ...
@@ -22,16 +22,38 @@ Entry schema
       "embedding":       [float] | None
     }
 
+Knowledge schema (distilled, retrieval-facing)
+----------------------------------------------
+    {
+      "id":               str,  # kn-<sha1[:16]> of trigger-hash
+      "kind":             str,  # procedure | fact | pitfall
+      "trigger":          str,  # normalised trigger phrase (dedupe key)
+      "content":          str,  # human/model readable distillation
+      "source_trace_id":  str,
+      "created_at":       str,  # ISO-8601 UTC
+      "hits":             int,
+      "last_used":        str | None
+    }
+
 Entry points
 ------------
     kb.on_task_success(task)      # hot path, called by the task runner
+    kb.extract_knowledge(trace)   # trace -> list[KnowledgeEntry]
     kb extract --last N           # CLI, manual backfill
     cron: 0 2 * * * kb extract --last 1   # nightly batch
+
+    python seed_extractor.py --date today --dedupe
+    cron: 55 23 * * * cd /srv/agent && python seed_extractor.py --date today --dedupe
 
 Backfill note: the KB currently holds 0 entries against ~495 tasks/day of
 history, so a 7-day backfill (~3,400 tasks) is required to seed retrieval.
 Run it in bounded chunks (`--last 500` x7, or `--since`) so that a single
 long-lived process does not hold the whole history in memory.
+
+Seeding note: ~105 task traces land per day.  `seed_extractor.py --date
+today --dedupe` parses those traces, upserts by trigger-hash into
+`knowledge/entries.jsonl`, and is safe to re-run: the 23:55 cron plus an
+immediate bootstrap run leaves the KB non-empty before the next day starts.
 """
 
 from __future__ import annotations
@@ -67,6 +89,20 @@ REDACT_KEYS = {"password", "passwd", "token", "secret", "api_key", "apikey",
 EMBED_BATCH = int(os.environ.get("KB_EMBED_BATCH", "256"))
 COMMIT_EVERY = int(os.environ.get("KB_COMMIT_EVERY", "100"))
 
+# --- distilled knowledge store -------------------------------------------
+
+KNOWLEDGE_DIR = Path(os.environ.get("KB_KNOWLEDGE_DIR", "knowledge")).expanduser()
+KNOWLEDGE_PATH = KNOWLEDGE_DIR / "entries.jsonl"
+TRACES_DIR = Path(os.environ.get("KB_TRACES_DIR",
+                                 "~/.local/share/kb/traces")).expanduser()
+
+KINDS = ("procedure", "fact", "pitfall")
+EXPECTED_DAILY_TRACES = 105
+MAX_CONTENT = int(os.environ.get("KB_MAX_CONTENT", "600"))
+MAX_TRIGGERS_PER_TRACE = int(os.environ.get("KB_MAX_TRIGGERS", "24"))
+
+SEED_CRON = "55 23 * * * cd /srv/agent && python seed_extractor.py --date today --dedupe"
+
 STOPWORDS = frozenset("""
 a an and are as at be but by for from had has have how i if in into is it its
 of on or so that the their then there these they this to was we were what when
@@ -83,63 +119,5 @@ SCHEMA_FIELDS: Sequence[str] = (
     "duration_ms", "tokens", "outcome", "created_at", "embedding",
 )
 
-
-def validate(entry: Dict[str, Any]) -> Dict[str, Any]:
-    """Force an entry into the canonical schema (fills gaps, drops extras)."""
-    out = {k: entry.get(k) for k in SCHEMA_FIELDS}
-    if not out["id"]:
-        raise ValueError("entry has no id")
-    out["task_type"] = out["task_type"] or "unknown"
-    out["intent_keywords"] = list(out["intent_keywords"] or [])
-    out["tool_sequence"] = list(out["tool_sequence"] or [])
-    out["params_used"] = dict(out["params_used"] or {})
-    out["duration_ms"] = int(out["duration_ms"] or 0)
-    out["tokens"] = int(out["tokens"] or 0)
-    out["outcome"] = out["outcome"] or "unknown"
-    out["created_at"] = out["created_at"] or _now()
-    out["embedding"] = out["embedding"]
-    return out
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-# --------------------------------------------------------------------------
-# prompt parsing
-# --------------------------------------------------------------------------
-
-_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_\-]{1,}")
-
-
-def tokenize(text: str) -> List[str]:
-    return [t for t in _TOKEN_RE.findall((text or "").lower()) if t not in STOPWORDS]
-
-
-def intent_keywords(prompt: str, limit: int = MAX_KEYWORDS) -> List[str]:
-    """Salient terms from the prompt: rare-token bias, order preserved."""
-    terms = tokenize(prompt)
-    if not terms:
-        return []
-    freq: Dict[str, int] = {}
-    for t in terms:
-        freq[t] = freq.get(t, 0) + 1
-    # Prefer informative tokens: longer, non-numeric, not repeated to death.
-    def score(t: str) -> float:
-        s = min(len(t), 12) / 12.0
-        if t.isdigit():
-            s *= 0.25
-        s *= 1.0 / (1.0 + 0.35 * (freq[t] - 1))
-        return s
-
-    ranked = sorted(set(terms), key=score, reverse=True)[:limit]
-    seen = set(terms)
-    return [t for t in ranked if t in seen]
-
-
-# --------------------------------------------------------------------------
-# task_type classification
-# --------------------------------------------------------------------------
-
-_TOOL_HINTS = {
-    "code_edit": {"edit", "
+KNOWLEDGE_FIELDS: Sequence[str] = (
+    "id", "kind", "trigger", "content", "source

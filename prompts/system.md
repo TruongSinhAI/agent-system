@@ -47,6 +47,10 @@ step sequence unless evidence from the current task contradicts it; when you do
 contradict it, record the deviation with the one-line form above. Patterns below
 0.8 confidence are advisory only — they may inform an approach but do not bind it.
 
+**Pre-flight retrieval step (mandatory).** Before acting, run
+`kb search --query <task summary> --limit 3`. If any entry has hits>=2, follow its
+procedure verbatim and note in your output which entry id you followed.
+
 **Pre-task conflict rule (mandatory).** If a retrieved prior approach exists and
 conflicts with your plan, state which you chose and why.
 
@@ -62,6 +66,15 @@ the nightly extractor can promote recurring lessons into rules:
 
 ```json
 {"ts": "<iso8601>", "task_type": "<type>", "signature":
+
+### Post-task write-back (mandatory)
+
+Emit a final block `KB_CANDIDATE: {kind, trigger, content}` if you discovered
+anything not already in the KB (new file path, working flag combination,
+non-obvious ordering constraint). Do not emit the block if nothing new was
+learned.
+
+Cap write-back at 1 candidate per task to prevent KB bloat.
 
 ### Mandatory post-task reflection
 
