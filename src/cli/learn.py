@@ -15,6 +15,10 @@ learn stats [--min-entries 3]
     Prints entry count, coverage (% of task_types with >= N entries) and the
     retrieval hit-rate observed by the retriever.
 
+learn stats [--top 10]
+    Prints the top 10 most-repeated task patterns with hit counts and avg
+    duration.
+
 learn digest [--window 7d] [--top 20]
     Clusters ``knowledge/base.jsonl`` by ``task_type`` and then by
     ``prompt_hash``, and writes a markdown digest containing: the top 20
@@ -41,13 +45,39 @@ learn promote <signature_id>
     registers the resulting skill in the router so it can be selected on the
     next matching task.
 
+learn promote <entry_id>
+    Writes a promoted pattern into ``rules/learned_rules.yaml`` as a preferred
+    execution template.  The entry is recorded with its source id, hit count and
+    avg duration, and is placed ahead of generic rules when the router selects
+    an execution template.  Promoting the same ``entry_id`` twice replaces the
+    previous template in place.
+
 learn prune [--below-confidence 0.6] [--stale-days 30] [--json]
     Demotes entries whose confidence falls below the threshold and archives
     entries that have not been touched for ``--stale-days`` days.  Demoted
     entries stay in the live index but are excluded from injection; archived
     entries are moved to ``.learn/archive.jsonl``.
 
+learn prune [--older-than 30d]
+    Archives low-hit entries: every pattern whose hit count is below the
+    promotion threshold and whose last use is older than ``--older-than`` is
+    moved out of the live index into ``.learn/archive.jsonl`` and dropped from
+    injection.
+
+learn export --format md
+    Renders ``knowledge/compiled.yaml`` into ``docs/playbook.md`` as a
+    human-readable playbook (grouped by task type, with the promoted execution
+    templates first).  Other ``--format`` values (``yaml``, ``json``) write the
+    same document in the corresponding syntax.
+
 learn [--since 7d] [--min-frequency 3] [--dry-run] [--report] [--json]
     Scans the raw task traces (``.learn/traces.jsonl``), groups them by
     ``task_signature`` and, for every signature occurring at least
     ``--min-frequency``
+
+Registration
+------------
+The whole group is registered in the main argparse/click entrypoint alongside
+the existing commands as the ``learn`` sub-command, so that ``learn stats``,
+``learn promote <entry_id>``, ``learn prune --older-than 30d`` and
+``learn export --format md`` are all reachable from the top-level CLI.

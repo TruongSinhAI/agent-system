@@ -161,3 +161,6 @@ Nine responsibilities live in this module:
 11. **Automatic post-task reflection hook** -- ``reflect(task_record)`` is
     registered in the task executor's ``finally`` block and therefore fires on
     **every** completed task, on success as well as on failure.  It writes
+
+12. **Automatic task-to-knowledge capture pipeline** -- after every
+    *successful* task the runner serializes one
