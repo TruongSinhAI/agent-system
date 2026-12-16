@@ -1,27 +1,27 @@
 ## Mandatory Pre-Completion Reflection
 
-Before marking any task complete, the model MUST emit a structured reflection block, exactly once, as the final output of the task:
+Before marking any task complete, the model MUST emit a structured completion block, exactly once, as the final output of the task:
 
 ```json
-{"learning": {"what_worked": "...", "what_cost_retries": "...", "reusable_recipe": "...", "novelty": "high|low"}}
+{"status": "success|partial|failed", "verified": true|false, "verification_method": "...", "retries": 0, "confidence": 0.0, "notes": "..."}
 ```
 
 ### Field requirements
 
 | Field | Requirement |
 |---|---|
-| `what_worked` | The specific approach, tool, or sequence that produced the accepted result. |
-| `what_cost_retries` | Failed attempts, dead ends, wasted turns, or corrections that forced retries. State `"none"` if genuinely none. |
-| `reusable_recipe` | A condensed, transferable procedure another agent could follow to accomplish this class of task. |
-| `novelty` | Exactly `"high"` or `"low"` — no other values, no free text. |
+| `status` | Exactly `"success"`, `"partial"`, or `"failed"` — no other values, no free text. |
+| `verified` | `true` only if a check was actually run against the result; otherwise `false`. |
+| `verification_method` | The name of the check that was run (e.g. `"test-suite"`, `"diff-review"`), or `"none"` if no check was run. |
+| `retries` | Integer count of tool calls or steps that had to be retried. |
+| `confidence` | Number from `0` to `1`, inclusive. |
+| `notes` | Free text. List every retried tool call and every skipped step; `"none"` if there are none. |
 
-### `novelty` semantics
+### Rules
 
-- **`novelty: "low"`** — The task matched an existing knowledge base entry. The reflection MUST cite that entry's id (e.g. `"kb-0142"`) inside `reusable_recipe`.
-- **`novelty: "high"`** — The task did not match any existing KB entry. No id may be cited.
+- `status=success` requires `verified=true`; if you did not run a check, emit `status=partial` with `verification_method=none`.
+- If any tool call was retried or any step was skipped, list it in `notes` even when `status=success`.
 
 ### Routing
 
-- Only records with `novelty: "high"` are forwarded to the knowledge extractor for ingestion as new KB entries.
-- Records with `novelty: "low"` are logged and discarded by the extractor; they are never ingested.
-- A task is not considered complete until the reflection block has been emitted with a valid `novelty` value.
+- A task is not considered complete until the completion block has been emitted with a valid `status`, a boolean `verified`, and a numeric `confidence`.

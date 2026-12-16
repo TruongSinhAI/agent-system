@@ -101,3 +101,6 @@ The empty knowledge base is now seeded by an auto-populated task-outcome index: 
 per intent cluster, so the KB goes from
 
 The empty knowledge base is now bootstrapped with a version
+
+The knowledge base store now exists with a fixed per-line schema
+`{id, created_at, task_type, trigger, inputs
