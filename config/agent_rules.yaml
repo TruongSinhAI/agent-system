@@ -197,18 +197,10 @@ pre_execution_kb_inject:
     if matches:
         inject the top-3 matching
 
-require_post_task_telemetry:
-  after_task:
+pre_execution_procedure_load:
+  before_task:
     mandatory: true
-    before marking the task done, emit a telemetry record to metrics/telemetry.jsonl:
-        task_type   = task.task_type
-        tools_used  = [task.tool_call_sequence]
-        duration_ms = task.duration_ms
-        tokens      = task.tokens_used
-        retries     = task.retry_count
-        outcome     = task.graded_outcome
-    if the telemetry record cannot be written:
-        log telemetry_missing: true with the missing field names
-        # non-blocking: do not fail the task, do not drop the result, but the task is not 'done' until emitted
-
-no_s
+    query knowledge base for entries matching task.task_type
+    if a 'procedure' entry exists AND entry.confidence >= 0.7:
+        load the entry
+        use entry

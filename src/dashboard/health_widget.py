@@ -128,6 +128,17 @@ a shell or cron.
      labelled with its p50 and p95 latency so a single slow type cannot hide
      behind an aggregate mean.
 
-Task health widget
-------------------
+Dashboard (single-screen health panel)
+--------------------------------------
 
+``dashboard`` renders a single-screen terminal widget of four panels, sized to
+fit an 80x24 terminal without scrolling, built on the same integrity signals:
+
+  1. Volume + success rate sparkline -- tasks per day and the success rate per
+     day for the trailing 7 days, drawn as two stacked braille sparklines
+     sharing one x-axis, with the 7-day totals labelled so a saturated or
+     collapsing run is visible at a glance.
+  2. Top task types -- the top 5 ``task_type`` values by frequency, each row
+     showing its count, its p95 latency, and a drift arrow (``^`` / ``v`` /
+     ``=``) comparing that p95 against the stored per-type baseline, so a
+     single
