@@ -78,21 +78,4 @@ The empty base is now bootstrapped as a JSONL-backed store at `knowledge/base.js
 ingestion hook in the task runner (`core/runner.py`, `post_execute()`) that appends exactly one entry per completed
 task, and read back by `kb.query(task_type, top_k=3)` which injects the top matching entries into the system prompt as
 a `Relevant prior executions` block — with the store backfilled from the last 7 days of execution logs so the 1179
-tasks/day volume starts producing retrievable signal immediately.
-
-The empty base is now bootstrapped by an auto-capture pipeline: after every completed task a structured record
-`{task_id, timestamp, task_type, prompt_hash, tools_invoked, duration_ms, tokens_used, outcome, extracted_pattern}` is
-appended to `knowledge/base.jsonl`, a `kb capture --task <id>` hook is invoked from the task-completion handler to write
-that record, and a dedup step hashes (`task_type` + normalized prompt) so repeat occurrences are merged into a single
-entry
-
-The empty base is now bootstrapped by an auto-ingestion pipeline: after every completed task a structured record
-`{task_id, timestamp, task_type, prompt_hash, tools_used, input_signature, output_signature, duration_ms, success}` is
-appended to `knowledge/base.jsonl`, a `kb ingest --since 24h` CLI command dedupes by `prompt_hash` and promotes
-recurring task signatures (seen >= 3 times) into reusable `playbook` entries carrying a canonical solution template,
-and the store is seeded today by backfilling from the 379 tasks run today.
-
-The store is empty (0 entries) while the system executes ~1
-
-The knowledge base is now initialized by an auto-capture pipeline: after every task completes, a structured record
-`{task_id, timestamp, task_type, normalized_intent, tool_sequence, params, duration_ms
+tasks/day volume starts producing retrie

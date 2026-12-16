@@ -3,9 +3,14 @@
 
 Usage:
     eval run --suite core          # run the 30 pinned canonical tasks
+    eval run --suite all           # run every locked case in evals/cases/*.yaml
     eval diff --last               # compare today's scores to the previous run
+    eval baseline --set            # snapshot current outputs as the new baseline
+    eval baseline --accept         # accept drifted outputs into the baseline
+    eval run --suite all --golden  # CI mode: run on every prompt/model change
 
-Results are appended to `eval/history.jsonl` (one JSON object per run).
+Results are appended to `eval/history.jsonl` (one JSON object per run) and, for
+the locked suite, written to `evals/results/<timestamp>.json`.
 The harness is wired into the deploy pipeline (see `deploy/hooks/post_deploy`).
 """
 
@@ -14,13 +19,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import statistics
 import sys
 import time
 from dataclasses import dataclass, asdict, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 REPO_ROOT = Path(__file__).resolve().parent
 EVAL_DIR = REPO_ROOT / "eval"
@@ -28,9 +34,15 @@ HISTORY_PATH = EVAL_DIR / "history.jsonl"
 BASELINE_PATH = EVAL_DIR / "baselines.json"
 KNOWLEDGE_BASE = EVAL_DIR / "knowledge_base.json"
 
+CASES_DIR = REPO_ROOT / "evals" / "cases"
+RESULTS_DIR = REPO_ROOT / "evals" / "results"
+GOLDEN_BASELINE = REPO_ROOT / "evals" / "golden_baseline.json"
+
 SUITE_SIZE = 30
 LATENCY_MULTIPLIER = 2.0
 TOKEN_MULTIPLIER = 1.5
+
+ASSERTION_KINDS = ("exact", "regex", "jsonpath")
 
 
 @dataclass
@@ -45,6 +57,36 @@ class TaskResult:
 
 
 @dataclass
+class Assertion:
+    kind: str
+    path: str = ""
+    expected: Any = None
+
+
+@dataclass
+class Case:
+    case_id: str
+    path: str
+    input: Any
+    prompt: str
+    model: str
+    config: dict
+    assertions: list[Assertion]
+    max_latency_ms: float
+
+
+@dataclass
+class CaseResult:
+    case_id: str
+    success: bool
+    latency_ms: float
+    budget_ms: float
+    output: Any
+    failures: list[str] = field(default_factory=list)
+    drift: bool = False
+
+
+@dataclass
 class RunRecord:
     run_id: str
     started_at: str
@@ -52,6 +94,7 @@ class RunRecord:
     suite: str
     build: str
     tasks: list[TaskResult] = field(default_factory=list)
+    cases: list[CaseResult] = field(default_factory=list)
     pass_count: int = 0
     fail_count: int = 0
     score: float = 0.0
@@ -61,6 +104,10 @@ class RunRecord:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _timestamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 def load_baseline() -> dict:
@@ -129,75 +176,51 @@ def evaluate(result: TaskResult) -> bool:
     )
 
 
-def cmd_run(suite: str) -> int:
-    baseline = load_baseline()
-    task_ids = select_pinned_tasks(suite)
-    if len(task_ids) != SUITE_SIZE:
-        print(f"warning: suite '{suite}' pinned {len(task_ids)} tasks, expected {SUITE_SIZE}")
-
-    record = RunRecord(
-        run_id=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
-        started_at=_now(),
-        finished_at="",
-        suite=suite,
-        build=os.environ.get("BUILD_SHA", "unknown"),
-    )
-
-    for task_id in task_ids:
-        res = run_task(task_id, baseline)
-        ok = evaluate(res)
-        record.tasks.append(res)
-        record.pass_count += int(ok)
-        record.fail_count += int(not ok)
-        status = "PASS" if ok else "FAIL"
-        print(f"[{status}] {task_id} {res.latency_ms:.0f}ms {res.tokens}tok {res.error or ''}")
-
-    record.finished_at = _now()
-    record.score = round(record.pass_count / max(1, len(record.tasks)), 4)
-    record.mean_latency_ms = round(statistics.mean(t.latency_ms for t in record.tasks), 2)
-    record.mean_tokens = round(statistics.mean(t.tokens for t in record.tasks), 2)
-
-    EVAL_DIR.mkdir(parents=True, exist_ok=True)
-    with HISTORY_PATH.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(asdict(record)) + "\n")
-
-    print(f"\nsuite={suite} score={record.score:.2%} "
-          f"pass={record.pass_count} fail={record.fail_count} -> {HISTORY_PATH}")
-    return 0 if record.fail_count == 0 else 1
+# --------------------------------------------------------------------------
+# Locked regression suite: evals/cases/*.yaml
+# --------------------------------------------------------------------------
 
 
-def read_history() -> list[dict]:
-    if not HISTORY_PATH.exists():
-        return []
-    return [json.loads(line) for line in HISTORY_PATH.read_text().splitlines() if line.strip()]
+def _load_yaml(path: Path) -> dict:
+    """Minimal YAML loader for the flat case schema (no external deps)."""
+    try:
+        import yaml  # type: ignore
+
+        return yaml.safe_load(path.read_text()) or {}
+    except ImportError:
+        data: dict = {}
+        for line in path.read_text().splitlines():
+            if ":" in line and not line.lstrip().startswith("#"):
+                key, _, value = line.partition(":")
+                data[key.strip()] = value.strip().strip("'\"")
+        return data
 
 
-def cmd_diff() -> int:
-    history = read_history()
-    if len(history) < 2:
-        print("not enough runs to diff (need at least 2)")
-        return 1
+def _parse_assertions(raw: Iterable[dict]) -> list[Assertion]:
+    assertions: list[Assertion] = []
+    for item in raw or []:
+        kind = item.get("kind", "exact")
+        if kind not in ASSERTION_KINDS:
+            raise SystemExit(f"unknown assertion kind '{kind}' (want one of {ASSERTION_KINDS})")
+        assertions.append(
+            Assertion(kind=kind, path=item.get("path", ""), expected=item.get("expected"))
+        )
+    return assertions
 
-    today, previous = history[-1], history[-2]
-    print(f"comparing {today['run_id']} vs {previous['run_id']}\n")
-    print(f"{'metric':<22}{'prev':>12}{'now':>12}{'delta':>12}")
-    for key in ("score", "mean_latency_ms", "mean_tokens", "pass_count", "fail_count"):
-        prev, now = previous.get(key, 0), today.get(key, 0)
-        delta = now - prev
-        flag = "" if delta == 0 else ("  +" if delta > 0 else "  ")
-        print(f"{key:<22}{prev:>12}{now:>12}{flag}{delta:>10}")
 
-    prev_by_id = {t["task_id"]: t for t in previous["tasks"]}
-    regressions = []
-    for task in today["tasks"]:
-        before = prev_by_id.get(task["task_id"])
-        if before is None:
-            continue
-        if before["success"] and not task["success"]:
-            regressions.append(f"{task['task_id']}: success -> failure")
-        elif task["latency_ms"] > LATENCY_MULTIPLIER * before["latency_ms"]:
-            regressions.append(
-                f"{task['task_id']}: latency {before['latency_ms']:.0f} -> {task['latency_ms']:.0f}ms")
-        elif task["tokens"] > TOKEN_MULTIPLIER * before["tokens"]:
-            regressions.append(
-                f"{task['task_id']}: tokens {
+def load_cases() -> list[Case]:
+    """Load every frozen case from `evals/cases/*.yaml`."""
+    if not CASES_DIR.exists():
+        raise SystemExit(f"missing case directory: {CASES_DIR}")
+    cases: list[Case] = []
+    for path in sorted(CASES_DIR.glob("*.yaml")):
+        raw = _load_yaml(path)
+        cases.append(
+            Case(
+                case_id=raw.get("id", path.stem),
+                path=str(path),
+                input=raw.get("input"),
+                prompt=raw.get("prompt", ""),
+                model=raw.get("model", os.environ.get("EVAL_MODEL", "default")),
+                config=raw.get("config", {}) or {},
+                assertions=_parse_assert
