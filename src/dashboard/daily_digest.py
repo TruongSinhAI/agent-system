@@ -52,6 +52,23 @@ and prints a 5-line summary to stdout.  ``--schedule`` installs the same
 The report is written to ``reports/digest/<date>.md`` and a one-line
 summary is appended to ``reports/history.log`` for trend tracking.
 
+``report digest --md`` (the cron-scheduled generator) writes the
+operations digest to ``reports/YYYY-MM-DD.md`` containing:
+
+  1. an hourly throughput sparkline (tasks per hour, 00..23)
+  2. a task-type breakdown table -- count, p50 / p95 latency and token
+     cost per type
+  3. the verified vs. unverified success split
+  4. the knowledge-base growth curve and the top-retrieved rules
+  5. the top 5 most expensive task types by tokens-per-outcome
+  6. an auto-generated "candidates for automation" section listing every
+     task_type with count >= 20/day and p95 latency above the global
+     median
+
+A 5-line summary is printed to stdout and the same summary line is
+appended to the digest file.  ``--schedule`` installs the 23:59 crontab
+entry that regenerates it nightly.
+
 The same digest is exposed as a standalone dashboard module so it can be
 run directly::
 
@@ -80,6 +97,7 @@ Usage
     report digest --format json          # JSON digest on stdout
     report digest --today --out reports/ # write file + append to log
     report digest --html                 # five-panel HTML widget
+    report digest --md                   # reports/YYYY-MM-DD.md digest
     report digest --date today           # four-panel markdown report
     report digest --schedule             # install 23:59 cron job
     report digest --schedule-status
@@ -116,35 +134,4 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tupl
 
 APP = "report"
 CRON_MARKER = "# agent-daily-report"
-SPARK_RAMP = " \u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"
-QUALITY_BINS = 10
-
-# --------------------------------------------------------------------------
-# Digest configuration
-# --------------------------------------------------------------------------
-
-DIGEST_MARKER = "# agent-daily-digest"
-DIGEST_CRON = "59 23 * * *"          # 23:59 every day
-DIGEST_LOG = "reports/digest.log"
-DIGEST_TREND_DAYS = 7
-DIGEST_TOP_INTENTS = 10
-
-# Five-panel HTML widget knobs.
-DIGEST_PANEL_COUNT = 5
-DIGEST_TOP_KB_SIGNATURES = 5
-DIGEST_BLIND_SPOT_COUNT = 10
-DIGEST_WOW_DAYS = 7
-DIGEST_SUMMARY_LINES = 5
-DIGEST_HTML_NAME = "digest-{day}.html"
-
-DIGEST_TOP_SLOW = 5
-DIGEST_TOP_RETRIED
-
-# Four-panel `digest --date today` report knobs.
-DIGEST_TODAY_PANELS = 4
-DIGEST_REPORT_DIR = "reports/digest"
-DIGEST_REPORT_NAME = "{day}.md"
-DIGEST_HISTORY_LOG = "reports/history.log"
-DIGEST_IDLE_FAIL_DAYS = 7            # warn after 7+ days with zero failures
-DIGEST_CANARY_CONFIRMED = False      # failure path not yet confirmed
-DIGEST_REGRESSION_PCT = 20.0         # flag p50 / p95 / cost regressions
+SPARK_RAMP = " \u2581\u2582\u2583\u2584\u2585\u

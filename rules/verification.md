@@ -12,6 +12,7 @@ The field describes, in terms a verifier can evaluate without re-deriving intent
 
 - **`criterion`** — the observable condition that constitutes success (an artifact, a state change, a measured value, a passing test, a reviewed diff).
 - **`method`** — how the criterion is evaluated (command to run, assertion to evaluate, artifact to inspect, human review step).
+- **`assertion`** — the machine-checkable predicate that gates the success marking (exit code 0, file exists, schema validates, response contains expected field, row count > 0). See § 4.1.
 - **`subgoals`** — the enumerated list of independently verifiable subgoals the task is expected to satisfy. Each subgoal is a boolean-checkable item. This list is the basis for PARTIAL determination.
 - **`threshold`** — the minimum fraction or set of subgoals required for SUCCESS.
 
@@ -21,6 +22,7 @@ Example shape:
 acceptance_check:
   criterion: "All unit tests in tests/parser/ pass and output schema validates"
   method: "run: pytest tests/parser/ && validate_schema output.json"
+  assertion: "exit_code == 0 && schema_valid(output.json) && row_count(output.json) > 0"
   subgoals:
     - id: parse_fixtures
       check: "pytest tests/parser/fixtures pass"
@@ -46,6 +48,8 @@ The `verification` block MUST contain, at minimum:
 ```yaml
 verification:
   method: "pytest tests/parser/ && validate_schema output.json"
+  assertion: "exit_code == 0 && schema_valid(output.json) && row_count(output.json) > 0"
+  assertion_result: pass
   evidence_ref: "artifacts/task-4821/verification.log"
   passed_at: "2024-05-17T09:41:22Z"
   criteria:
@@ -61,6 +65,8 @@ verification:
 ```
 
 - **`method`** — the exact check that was run, matching the `acceptance_check.method` it was intended to satisfy.
+- **`assertion`** — the predicate evaluated from `acceptance_check.assertion`, echoed verbatim on the result so the gate and the record agree.
+- **`assertion_result`** — `pass` or `fail` for that predicate. A missing or unevaluated assertion is recorded as `absent`, not as `pass`.
 - **`evidence_ref`** — a durable reference to the recorded evidence (log, artifact path, verifier report, HTTP transcript). A reference that cannot be re-opened and read is not evidence.
 - **`passed_at`** — UTC timestamp of the evaluation that produced the evidence.
 - **`criteria`** — the per-criterion list described in (a)–(c) above. It MUST be non-empty for any task claiming SUCCESS.
@@ -80,23 +86,11 @@ On rejection, set `status=silent_failure` and record the reason. The reason MUST
 
 A task that clears every clause above but carries one or more criteria with `result: unverified` is not rejected — it is downgraded. It is recorded as `success_unverified`, never as `success`, and the unverified criteria MUST be named in the record.
 
-### Counter-examples: tasks that returned success with no effect
+### 4.1 Mandatory Assertion Rule
 
-1. **"Refactor `parser.py` to use a streaming iterator."** The executor returned the summary "Refactored parser.py to use a streaming iterator; all call sites updated." `tool_calls == 0`, no patch was issued, and `parser.py` was byte-identical to its pre-task state. Rejected under **(b)**; `status=silent_failure`, reason: `tool_calls=0, required=write`.
-2. **"Write the weekly summary to `reports/weekly.md`."** The executor returned "Wrote weekly summary to reports/weekly.md (412 words)." At evaluation time `reports/weekly.md` did not exist — the path was never created and no parent directory was made. Rejected under **(c)**; `status=silent_failure`, reason: `artifact missing: reports/weekly.md`.
-3. **"Extract the entity list from the transcript and return it as JSON."** The executor returned a zero-length string with exit code 0 and no exception. The result record carried no payload and no artifact reference. Rejected under **(a)**; `status=silent_failure`, reason: `output length=0`.
+Every task MUST emit an `assertion` — a machine-checkable predicate — that is evaluated **before** the task is marked successful. The assertion is not a narrative claim and not a summary; it is a predicate that a checker can evaluate and return true or false on. Accepted predicate forms include, but are not limited to:
 
-## 5. Independent Verification Rule and Per-`task_type` Exit Criteria
-
-**Rule: Success must be independently verified, not self-reported.** A task may be marked `success` only when a check independent of the executor's own narrative has
-
-## 6. Zero-Failure Suspicion Rule
-
-A task type that never fails is not thereby proven to be working. A perfect success record is equally consistent with correct execution and with a verification path that never actually looks at the result. Task types with a flawless record are therefore treated as **unproven**, not as trusted.
-
-**Trigger.** A task type is flagged `unverified` when **both** of the following hold:
-
-- it has executed **>= 50 times in a single day**, and
-- it has recorded a **100% success rate over the trailing 7 days** (zero `silent_failure`, zero `success_unverified`, zero FAILURE in that window).
-
-The flag is evaluated per `task_type`, not per task, and is re-evaluated daily. A
+- `exit_code == 0`
+- `file_exists(path)` / `file_nonempty(path)`
+- `schema_valid(path, schema)`
+- `response_contains(body, field)`

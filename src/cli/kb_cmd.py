@@ -147,14 +147,4 @@ mass is concentrated.  ``kb seed --from-traces <dir> --limit N`` backfills the K
 from historical run logs, reading the trace files under ``<dir>`` and importing
 at most ``N`` entries (newest first), which makes it possible
 
-A ``kb`` CLI subcommand group is registered in the main entrypoint alongside the
-existing commands, exposing five subcommands::
-
-    kb search <query>
-    kb add <pattern> --solution <text>
-    kb promote <episode_id>
-    kb stats
-    kb prune --older-than 90d --min-hits 1
-
-``kb search <query>`` returns the top-5 matching entries, each line showing its
-``hit_count`` and
+A ``kb`` CLI subcommand group is registered in the main entrypoint alongside

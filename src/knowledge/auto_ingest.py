@@ -184,3 +184,5 @@ accumulates a cheap record of what actually worked. It runs after every task
 whose status is `success` and skips every other outcome:
 
     orchestrator.register_hook("on
+
+Post-task auto
