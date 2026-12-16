@@ -1,0 +1,246 @@
+"""kb-curate: cluster knowledge base entries, promote distilled playbooks, demote stale entries.
+
+Usage:
+    kb-curate [--since 7d] [--min-cluster 3] [--dry-run|--apply]
+
+Default mode is --dry-run; nothing is committed unless --apply is passed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+STALE_AFTER_DAYS = 30
+DEFAULT_SINCE = "7d"
+DEFAULT_MIN_CLUSTER = 3
+PLAYBOOK_TYPE = "playbook"
+CONFIDENCE_FLOOR = 0.0
+CONFIDENCE_CEILING = 1.0
+
+# ---------------------------------------------------------------------------
+# Model helpers
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class KBEntry:
+    entry_id: str
+    task_type: str
+    tags: List[str] = field(default_factory=list)
+    body: str = ""
+    entry_type: str = "note"
+    confidence: float = 0.5
+    source_entry_ids: List[str] = field(default_factory=list)
+    last_touched: Optional[datetime] = None
+
+
+@dataclass
+class Cluster:
+    task_type: str
+    tags: Tuple[str, ...]
+    entry_ids: List[str] = field(default_factory=list)
+
+    @property
+    def size(self) -> int:
+        return len(self.entry_ids)
+
+
+@dataclass
+class CurateResult:
+    promoted: List[KBEntry] = field(default_factory=list)
+    demoted: List[str] = field(default_factory=list)
+    clusters: List[Cluster] = field(default_factory=list)
+    applied: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Parsing helpers
+# ---------------------------------------------------------------------------
+
+_DURATION_UNITS = {"d": 1, "w": 7, "h": 1 / 24, "m": 1 / 1440}
+
+
+def parse_since(value: str) -> timedelta:
+    """Parse a relative duration such as '7d', '2w', '48h' or a bare day count."""
+    text = (value or "").strip().lower()
+    if not text:
+        return timedelta(days=7)
+    unit = text[-1]
+    if unit in _DURATION_UNITS:
+        try:
+            magnitude = float(text[:-1])
+        except ValueError:
+            magnitude = 1.0
+        return timedelta(days=magnitude * _DURATION_UNITS[unit])
+    try:
+        return timedelta(days=float(text))
+    except ValueError:
+        raise ValueError(f"unrecognised --since value: {value!r}")
+
+
+def parse_timestamp(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+# ---------------------------------------------------------------------------
+# Clustering
+# ---------------------------------------------------------------------------
+
+
+def cluster_entries(entries: Iterable[KBEntry]) -> List[Cluster]:
+    """Group entries by (task_type, sorted tag set)."""
+    buckets: Dict[Tuple[str, Tuple[str, ...]], Cluster] = {}
+    for entry in entries:
+        key = (entry.task_type, tuple(sorted(set(entry.tags))))
+        cluster = buckets.get(key)
+        if cluster is None:
+            cluster = Cluster(task_type=entry.task_type, tags=key[1])
+            buckets[key] = cluster
+        cluster.entry_ids.append(entry.entry_id)
+    return sorted(buckets.values(), key=lambda c: (-c.size, c.task_type, c.tags))
+
+
+def cluster_confidence(cluster: Cluster, entries_by_id: Dict[str, KBEntry]) -> float:
+    """Blend cluster size against a saturation point, then average member confidence."""
+    saturation = max(DEFAULT_MIN_CLUSTER, DEFAULT_MIN_CLUSTER * 4)
+    size_score = min(1.0, cluster.size / saturation)
+    members = [entries_by_id[e] for e in cluster.entry_ids if e in entries_by_id]
+    base = sum(m.confidence for m in members) / len(members) if members else 0.5
+    score = CONFIDENCE_FLOOR + (CONFIDENCE_CEILING - CONFIDENCE_FLOOR) * (
+        0.5 * size_score + 0.5 * base
+    )
+    return round(min(CONFIDENCE_CEILING, max(CONFIDENCE_FLOOR, score)), 3)
+
+
+# ---------------------------------------------------------------------------
+# Promotion / demotion
+# ---------------------------------------------------------------------------
+
+
+def build_playbook(cluster: Cluster, entries_by_id: Dict[str, KBEntry]) -> KBEntry:
+    return KBEntry(
+        entry_id=f"playbook::{cluster.task_type}::{'|'.join(cluster.tags) or 'untagged'}",
+        task_type=cluster.task_type,
+        tags=list(cluster.tags),
+        body=f"Distilled from {cluster.size} entries for task_type={cluster.task_type}.",
+        entry_type=PLAYBOOK_TYPE,
+        confidence=cluster_confidence(cluster, entries_by_id),
+        source_entry_ids=list(cluster.entry_ids),
+        last_touched=datetime.now(timezone.utc),
+    )
+
+
+def select_demotions(
+    entries: Iterable[KBEntry], now: datetime, cutoff: datetime
+) -> List[str]:
+    demoted = []
+    for entry in entries:
+        if entry.entry_type == PLAYBOOK_TYPE:
+            continue
+        touched = entry.last_touched
+        if touched is None:
+            continue
+        if touched.tzinfo is None:
+            touched = touched.replace(tzinfo=timezone.utc)
+        if touched < cutoff and (now - touched) > timedelta(days=STALE_AFTER_DAYS):
+            demoted.append(entry.entry_id)
+    return demoted
+
+
+def curate(
+    entries: Sequence[KBEntry],
+    since: timedelta = timedelta(days=7),
+    min_cluster: int = DEFAULT_MIN_CLUSTER,
+) -> CurateResult:
+    now = datetime.now(timezone.utc)
+    entries_by_id = {e.entry_id: e for e in entries}
+    recent = [e for e in entries if e.last_touched and (now - e.last_touched) <= since]
+    clusters = [c for c in cluster_entries(recent) if c.size >= min_cluster]
+
+    result = CurateResult(clusters=clusters)
+    result.promoted = [build_playbook(c, entries_by_id) for c in clusters]
+    result.demoted = select_demotions(entries, now, now - timedelta(days=STALE_AFTER_DAYS))
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Diff rendering
+# ---------------------------------------------------------------------------
+
+
+def render_diff(result: CurateResult) -> str:
+    lines: List[str] = []
+    lines.append(f"clusters: {len(result.clusters)}")
+    for cluster in result.clusters:
+        lines.append(
+            f"  ~ cluster task_type={cluster.task_type} tags={list(cluster.tags)} "
+            f"size={cluster.size}"
+        )
+    for entry in result.promoted:
+        lines.append(
+            f"+ promote {entry.entry_id} type={entry.entry_type} "
+            f"confidence={entry.confidence:.2f} sources={len(entry.source_entry_ids)}"
+        )
+    for entry_id in result.demoted:
+        lines.append(f"- demote {entry_id}")
+    if not result.promoted and not result.demoted:
+        lines.append("  (no changes)")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="kb-curate",
+        description="Cluster KB entries, promote distilled playbooks, demote stale entries.",
+    )
+    parser.add_argument(
+        "--since",
+        default=DEFAULT_SINCE,
+        help=f"Only cluster entries touched within this window (default: {DEFAULT_SINCE}).",
+    )
+    parser.add_argument(
+        "--min-cluster",
+        type=int,
+        default=DEFAULT_MIN_CLUSTER,
+        help=f"Minimum cluster size to promote (default: {DEFAULT_MIN_CLUSTER}).",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dry-run",
+        dest="apply",
+        action="store_false",
+        help="Print the diff without committing (default).",
+    )
+    mode.add_argument(
+        "--apply",
+        dest="apply",
+        action="store_true",
+        help="Commit promotions and demotions.",
+    )
+    parser.set_defaults(apply=False)
+    return parser
+
+
+def run(argv: Optional

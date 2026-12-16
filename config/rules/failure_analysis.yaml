@@ -1,0 +1,34 @@
+# Failure Analysis Rule
+
+## Trigger
+Runs on the daily reliability pass, after task collection for the trailing 7-day window.
+
+## Inputs
+- `failed_tasks_7d` — count of tasks with `status == "failed"` in the last 7 days
+- `task_logs_7d` — full task log records for the last 7 days
+- `task_type` — per-task type label used for duration baselining
+
+## Branch: failures present
+If `failed_tasks_7d > 0`:
+1. Perform root-cause analysis over the failed task set.
+2. Route resulting findings to the triage queue used for failures.
+3. Write the analysis result to telemetry.
+
+## Branch: no-failure
+If `failed_tasks_7d == 0`:
+1. **Skip root-cause analysis entirely.** Do not emit root-cause findings and do not open failure-classified triage items.
+2. **Run a near-miss scan** over the last 7 days of task logs (`task_logs_7d`).
+3. Flag a task as a near miss if **any** of the following hold:
+   - `duration > 2x p95` for that task's `task_type`
+     - p95 is computed per `task_type` from `task_logs_7d`; if a `task_type` has fewer than 20 samples in the window, fall back to the global p95 and mark the flag `baseline: global`.
+   - `retry_count >= 1`
+   - output is empty or short — `output` is null/empty, or trimmed length is below the per-`task_type` short-output threshold (default 32 characters when no threshold is configured).
+4. **Route flagged tasks** to the same triage queue used for failures, tagged `kind: near_miss` so they are distinguishable from failure items but handled by the same queue and triage flow.
+5. **Log the scan result** to `telemetry/daily.jsonl` as `near_misses`, one JSON object per day, e.g.:
+   ```json
+   {"date":"YYYY-MM-DD","near_misses":{"scanned":N,"flagged":M,"by_reason":{"duration":n1,"retry":n2,"short_output":n3}}}
+   ```
+
+## Notes
+- The two branches are mutually exclusive: exactly one of root-cause analysis or near-miss scan runs per pass.
+- The near-miss scan is read-only with respect to task state; it only creates triage items and telemetry records.

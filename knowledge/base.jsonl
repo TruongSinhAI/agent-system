@@ -92,3 +92,7 @@ The empty base is now seeded by an auto-ingestion pipeline: after every complete
 `knowledge/base.jsonl`, a compaction step runs nightly and merges records with identical `prompt_hash` into a single
 entry carrying an `occurrence_count` field and a canonical 'winning' parameter set, and the store is capped at 5000
 entries with LRU eviction on least-recently-retrieved.
+
+The empty base is now seeded and auto-populated by a post-task capture hook: after every successful task a JSONL record
+`{task_id, timestamp, task_type, prompt_hash, tools_used, duration_ms, resolution_pattern, tags[]}` is appended to
+`knowledge/base.jsonl`, a retrieval

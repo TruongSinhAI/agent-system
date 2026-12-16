@@ -1,0 +1,201 @@
+"""
+metrics.py — daily metrics collection, persistence, and dashboard reporting.
+
+Adds:
+  * MetricsCollector      — accumulates task events and persists daily snapshots
+                            {date, total_tasks, success_rate, mean_duration_ms,
+                             p95_duration_ms, tokens_used, cost_usd,
+                             top_5_task_types} to telemetry/daily.jsonl
+  * DashboardWidget       — renders a 30-day sparkline of task volume and
+                            p95 latency, each with a 7-day moving average
+  * metrics-report CLI    — `metrics-report --days 30`
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import statistics
+import sys
+from dataclasses import dataclass, field, asdict
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+DEFAULT_TELEMETRY_PATH = Path("telemetry") / "daily.jsonl"
+SPARKLINE_RAMP = " .:-=+*#%@"
+MOVING_WINDOW = 7
+DEFAULT_DAYS = 30
+
+
+# --------------------------------------------------------------------------- #
+# Snapshot model
+# --------------------------------------------------------------------------- #
+@dataclass
+class DailySnapshot:
+    date: str
+    total_tasks: int = 0
+    success_rate: float = 0.0
+    mean_duration_ms: float = 0.0
+    p95_duration_ms: float = 0.0
+    tokens_used: int = 0
+    cost_usd: float = 0.0
+    top_5_task_types: List[Tuple[str, int]] = field(default_factory=list)
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "date": self.date,
+                "total_tasks": self.total_tasks,
+                "success_rate": round(self.success_rate, 6),
+                "mean_duration_ms": round(self.mean_duration_ms, 3),
+                "p95_duration_ms": round(self.p95_duration_ms, 3),
+                "tokens_used": self.tokens_used,
+                "cost_usd": round(self.cost_usd, 6),
+                "top_5_task_types": [
+                    {"task_type": t, "count": c} for t, c in self.top_5_task_types
+                ],
+            },
+            separators=(",", ":"),
+        )
+
+    @classmethod
+    def from_json(cls, raw: str) -> "DailySnapshot":
+        obj = json.loads(raw)
+        return cls(
+            date=obj["date"],
+            total_tasks=int(obj.get("total_tasks", 0)),
+            success_rate=float(obj.get("success_rate", 0.0)),
+            mean_duration_ms=float(obj.get("mean_duration_ms", 0.0)),
+            p95_duration_ms=float(obj.get("p95_duration_ms", 0.0)),
+            tokens_used=int(obj.get("tokens_used", 0)),
+            cost_usd=float(obj.get("cost_usd", 0.0)),
+            top_5_task_types=[
+                (row["task_type"], int(row["count"]))
+                for row in obj.get("top_5_task_types", [])
+            ],
+        )
+
+
+# --------------------------------------------------------------------------- #
+# Collector
+# --------------------------------------------------------------------------- #
+class MetricsCollector:
+    """Accumulates task events per day and persists snapshots to JSONL.
+
+    Snapshots are keyed by ISO date; re-recording a day overwrites that day's
+    line in place so the file always holds exactly one row per date.
+    """
+
+    def __init__(self, path: Path | str = DEFAULT_TELEMETRY_PATH) -> None:
+        self.path = Path(path)
+        self._events: Dict[str, List[dict]] = {}
+
+    # -- ingestion --------------------------------------------------------- #
+    def record(
+        self,
+        task_type: str,
+        duration_ms: float,
+        success: bool,
+        tokens_used: int = 0,
+        cost_usd: float = 0.0,
+        when: Optional[datetime] = None,
+    ) -> None:
+        day = (when or datetime.now(timezone.utc)).date().isoformat()
+        self._events.setdefault(day, []).append(
+            {
+                "task_type": task_type,
+                "duration_ms": float(duration_ms),
+                "success": bool(success),
+                "tokens_used": int(tokens_used),
+                "cost_usd": float(cost_usd),
+            }
+        )
+
+    def record_many(self, events: Iterable[dict]) -> None:
+        for ev in events:
+            self.record(
+                task_type=ev["task_type"],
+                duration_ms=ev.get("duration_ms", 0.0),
+                success=ev.get("success", True),
+                tokens_used=ev.get("tokens_used", 0),
+                cost_usd=ev.get("cost_usd", 0.0),
+                when=ev.get("when"),
+            )
+
+    # -- aggregation ------------------------------------------------------- #
+    def snapshot_for(self, day: str) -> DailySnapshot:
+        events = self._events.get(day, [])
+        if not events:
+            return DailySnapshot(date=day)
+
+        durations = sorted(e["duration_ms"] for e in events)
+        successes = sum(1 for e in events if e["success"])
+        counts: Dict[str, int] = {}
+        for e in events:
+            counts[e["task_type"]] = counts.get(e["task_type"], 0) + 1
+        top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+
+        return DailySnapshot(
+            date=day,
+            total_tasks=len(events),
+            success_rate=successes / len(events),
+            mean_duration_ms=statistics.fmean(durations),
+            p95_duration_ms=_percentile(durations, 95),
+            tokens_used=sum(e["tokens_used"] for e in events),
+            cost_usd=round(sum(e["cost_usd"] for e in events), 6),
+            top_5_task_types=top,
+        )
+
+    def flush(self) -> List[DailySnapshot]:
+        """Persist every buffered day, then clear the buffer."""
+        if not self._events:
+            return []
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        existing = _read_jsonl(self.path)
+        merged = {s.date: s for s in existing}
+        for day in self._events:
+            merged[day] = self.snapshot_for(day)
+        rows = [merged[d].to_json() for d in sorted(merged)]
+        tmp = self.path.with_suffix(".jsonl.tmp")
+        tmp.write_text("\n".join(rows) + ("\n" if rows else ""), encoding="utf-8")
+        os.replace(tmp, self.path)
+        self._events.clear()
+        return [merged[d] for d in sorted(merged)]
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+def _percentile(sorted_values: Sequence[float], pct: float) -> float:
+    if not sorted_values:
+        return 0.0
+    if len(sorted_values) == 1:
+        return float(sorted_values[0])
+    rank = (len(sorted_values) - 1) * (pct / 100.0)
+    low = math.floor(rank)
+    high = math.ceil(rank)
+    if low == high:
+        return float(sorted_values[low])
+    frac = rank - low
+    return float(sorted_values[low] * (1 - frac) + sorted_values[high] * frac)
+
+
+def _read_jsonl(path: Path) -> List[DailySnapshot]:
+    if not path.exists():
+        return []
+    out: List[DailySnapshot] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(DailySnapshot.from_json(line))
+        except (json.JSONDecodeError, KeyError):
+            continue
+    return out
+
+
+def moving_average

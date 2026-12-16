@@ -15,3 +15,5 @@ Prefer the shortest recorded tool sequence among retrieved entries unless the ta
 {% endfor %}{% endif %}
 If you use a prior solution above, cite its key in the output as `ref:<key>`; if none apply, say so.
 Populate knowledge_entries by calling `knowledge.retrieve(task_type, query, k=5)` before rendering. Log the cited keys back into the trace so retrieval quality can be measured.
+{% if kb_top_k %}Relevant prior resolutions: {{ kb_top_k }} — if one applies, reuse its approach and cite the entry id in your output; otherwise proceed normally and append a new entry.
+Always finish with a structured block exactly in the form {"applied_entry_id": <entry_id or null>, "new_entry": <object or null>} so the capture hook in knowledge_integration can parse it deterministically: set applied_entry_id to the cited id and new_entry to null when an existing entry was reused, or applied_entry_id to null and new_entry to the recorded trajectory when none applied.{% endif %}
