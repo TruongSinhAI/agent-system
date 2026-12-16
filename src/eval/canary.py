@@ -28,10 +28,29 @@ one JSONL record per task plus one run-summary record to
 broken task types surface immediately: any task that passed yesterday and fails
 today is a *regression*, and the run exits non-zero with a loud banner.
 
+SCHEDULED SUITE
+---------------
+``canary run --suite config/eval/canaries.yaml`` injects 5-10 known-answer
+synthetic tasks into the *real* pipeline each hour.  The suite is deliberately
+built so that every task has a guaranteed outcome, including the ones that are
+supposed to go wrong:
+
+  * a task that must return a specific string,
+  * a task guaranteed to hit a missing tool,
+  * a task with a malformed input.
+
+Results append to ``metrics/canary_log.jsonl`` -- one JSONL record per task per
+hour, keyed by suite, task id, timestamp, and observed outcome.  Any canary that
+reports *success* when it should fail raises an alert: the record is tagged
+``alert: true``, the alert is emitted on stderr, and the run exits non-zero.  A
+canary that fails when it should pass is recorded as a plain failure and only
+counts toward the regression banner in ``canary diff``.
+
 USAGE
 -----
     canary run                      # one-shot run of the whole suite
     canary run --per-day 12         # sample N tasks for today
+    canary run --suite config/eval/canaries.yaml   # scheduled suite, hourly
     canary run --schedule           # blocking daemon loop (see --interval)
     canary run --interval 900       # used with --schedule
     canary run --no-matrix          # suppress the pass/fail matrix
@@ -39,8 +58,10 @@ USAGE
     canary diff --against 3         # newest run vs. 3 runs back
     canary list                     # registry dump of config/canary_tasks.yaml
     canary report --days 14         # trend over the results file
+    canary report --hours 24        # pass/fail per canary over the last 24h
     canary report --days 30 --json  # machine readable trend
 
 Environment
 -----------
     CANARY_ROOT            repo root override (default
+```

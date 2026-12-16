@@ -197,3 +197,11 @@ post_task_verification:
 ## 7. Canary Verification
 
 Every 20th task is a synthetic known-answer probe injected into the normal
+
+## 8. Verified Success Requirement
+
+A task is marked `success: true` only when a post-condition check passes. The check may be a non-empty output check, a schema validation for structured outputs, or an explicit assertion callback registered per `task_type`. A task that completes with no registered check is recorded as `success: unverified` in a separate counter and is never silently folded into the success count. `unverified_rate` is exposed in the metrics payload alongside `success_rate` and `failure_rate`.
+
+```yaml
+require_verified_success:
+  version:

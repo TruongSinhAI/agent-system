@@ -28,3 +28,35 @@
     The job is wired into the existing **task-completion hook**, so the currently
     empty knowledge base (0 entries) begins accumulating from today's 391 tasks
     with no manual curation.
+
+14. **``capture_success_trace(task)`` hook** -- a second hook on the same
+    task-completion path fires on **every completed task** and appends a
+    structured record to ``knowledge/base.jsonl``::
+
+        {
+          task_id, task_type, prompt_hash, tool_calls[], params,
+          duration_ms, tokens, output_signature, verified: bool
+        }
+
+    ``tool_calls[]`` is the ordered list of invoked tool names, ``params`` the
+    merged argument object, ``prompt_hash`` a stable digest of the prompt, and
+    ``output_signature`` a digest of the final artifact; ``verified`` is set from
+    the task's own verification result.
+
+    **Deduplication** is keyed on ``task_type`` + the tool-call signature, so
+    repeated identical workflows collapse into a single entry that carries a
+    ``count`` and a ``last_seen`` timestamp instead of growing a new line::
+
+        {
+          task_type, tool_call_signature, count, last_seen,
+          task_id, prompt_hash, tool_calls[], params,
+          duration_ms, tokens, output_signature, verified
+        }
+
+    On each capture the hook looks up the key: a hit increments ``count`` and
+    refreshes ``last_seen`` (rewriting the line in place), a miss appends a new
+    entry with ``count: 1``.
+
+    The file is **capped at 50,000 entries**; when an append would exceed the cap,
+    entries are evicted LRU-style by ``count`` -- lowest ``count`` first, ties
+    broken by oldest ``last_seen`` -- until the file is back under the limit.

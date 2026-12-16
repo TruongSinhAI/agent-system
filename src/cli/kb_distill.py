@@ -112,4 +112,42 @@ With ``--apply``, promote inbox entries into
 Flags:
 
 * ``--days 30`` — window of execution history to mine;
-* ``--min-support
+* ``--min-support``
+
+``kb distill`` — per-task-type playbooks
+----------------------------------------
+
+``kb distill [--min-count 3] [--window 7d]``
+
+New CLI command that distills recurring execution patterns into
+per-task-type playbooks.
+
+Behavior:
+
+1. read ``knowledge/base.jsonl``;
+2. restrict the input to entries inside the ``--window`` (default
+   ``7d``);
+3. group the remaining entries by ``task_type``;
+4. for each group with ``>= --min-count`` occurrences (default 3), emit
+   a markdown playbook to ``knowledge/playbooks/<task_type>.md``
+   containing:
+
+   * the most common tool-call sequence for that task type;
+   * the median duration across the group's runs;
+   * the median token cost across the group's runs;
+   * the parameter values that appeared in more than 80% of the runs.
+
+5. print a summary of the playbooks written (task type, occurrence
+   count, output path).
+
+Flags:
+
+* ``--min-count 3`` — minimum number of occurrences a task-type group
+  must have before a playbook is emitted;
+* ``--window 7d`` — window of base records to consider when grouping;
+* ``--dry-run`` — preview: compute the groups and print the playbook
+  contents (or the summary table) without writing anything to
+  ``knowledge/playbooks/``.
+
+Registration: the command is registered in the main argparse/typer
+entrypoint (``src/cli/__main__.py``) alongside the existing commands.
