@@ -1,4 +1,3 @@
-```python
 """Nightly knowledge curator agent.
 
 Runs nightly (``python -m src.agents.knowledge_curator --run``) and performs
@@ -13,6 +12,10 @@ five steps against the knowledge base:
      unproven / stale entries plus the top 10 knowledge gaps from
      ``knowledge/gaps.jsonl``,
   5. appends a one-line summary to the daily ops log.
+
+It also hosts the weekly knowledge digest agent (cron: Sunday 02:00) which
+distils mature clusters into ``procedure`` entries and writes
+``reports/kb_digest_<date>.md``.
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -117,6 +120,11 @@ def jaccard(left: Iterable[str], right: Iterable[str]) -> float:
 
 def cluster_by_task_type(entries: Sequence[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """Step 1 -- group knowledge entries by their ``task_type``."""
+    clusters: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for entry in entries:
+        task_type = str(entry.get("task_type") or "unclassified").strip() or "unclassified"
+        clusters[task_type].append(entry)
+    return clusters
 
 
 # --------------------------------------------------------------------------- #
@@ -155,30 +163,4 @@ def _signature(entry: dict[str, Any]) -> list[str]:
     return tokens
 
 
-def cosine_similarity(left: Iterable[str], right: Iterable[str]) -> float:
-    """Cosine similarity over term-frequency vectors."""
-    left_counts, right_counts = Counter(left), Counter(right)
-    if not left_counts or not right_counts:
-        return 0.0
-    shared = set(left_counts) & set(right_counts)
-    dot = sum(left_counts[t] * right_counts[t] for t in shared)
-    if not dot:
-        return 0.0
-    norm_left = sum(v * v for v in left_counts.values()) ** 0.5
-    norm_right = sum(v * v for v in right_counts.values()) ** 0.5
-    return dot / (norm_left * norm_right)
-
-
-def _merge_pair(kept: dict[str, Any], absorbed: dict[str, Any]) -> dict[str, Any]:
-    """Fold ``absorbed`` into ``kept`` summing use counts."""
-    merged = dict(kept)
-    merged["use_count"] = _as_int(kept.get("use_count")) + _as_int(absorbed.get("use_count"))
-    merged["success_count"] = (
-        _as_int(kept.get("success_count")) + _as_int(absorbed.get("success_count"))
-    )
-    merged["near_misses"] = _as_int(kept.get("near_misses")) + _as_int(absorbed.get("near_misses"))
-    merged["tags"] = sorted(set(_as_tags(kept.get("tags"))) | set(_as_tags(absorbed.get("tags"))))
-    merged["merged_from"] = sorted(
-        set(kept.get("merged_from", [])) | {absorbed.get("id")} - {None}
-    )
-    merged["updated_at"] = _utcnow().
+def cosine_similarity(left
