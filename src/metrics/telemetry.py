@@ -27,6 +27,38 @@ persisted. Per-task records are appended, one JSON object per line, to
     its output, recorded verbatim; it is a self-report, not a verifier result,
     and is never averaged into a quality score
 
+Task result record
+------------------
+The task result record is extended beyond a boolean success flag. In addition
+to ``success`` (bool), every task appends one JSON object per line to
+``metrics/tasks.jsonl`` carrying the following raw fields:
+
+  * ``duration_ms`` -- wall-clock duration of the task, one raw sample per task
+  * ``token_cost`` -- raw token cost for the task, in the same raw form as the
+    cost dimension above
+  * ``tool_calls_count`` -- raw tool-call counter for the task
+  * ``retries`` -- raw retry counter for the task
+  * ``cache_hit`` (bool) -- whether the task was served from cache
+  * ``output_bytes`` (int) -- raw size of the task output
+
+A derived ``quality_score`` (float 0.0-1.0) is computed at write time from a
+**pluggable scorer list**. The default scorers are ``schema_valid``,
+``non_empty_output``, ``no_truncation``, and ``no_retry``; each scorer returns a
+pass/fail verdict for the task and the score is the share of scorers that pass.
+Scorers are supplied as a list, so callers can add or remove scorers without
+changing the record schema, and the individual verdicts are retained so the
+score can be decomposed after the fact.
+
+``soft_failure`` (bool) is set when ``quality_score < 0.6`` even though
+``success == true``. It is a flag on the same record, never a rewrite of
+``success``: a task can be both ``success == true`` and ``soft_failure == true``,
+and consumers that only read ``success`` will not see the degraded quality.
+
+Aggregate percentiles are exposed per ``task_type``: reading
+``metrics/tasks.jsonl`` over the requested window yields p50 and p95 of
+``duration_ms`` grouped by ``task_type``, computed from the raw per-task
+samples rather than from any stored summary.
+
 Telemetry collector
 -------------------
 A telemetry collector records, per task, the fields above and appends one JSON

@@ -22,4 +22,22 @@ no negative signal, no memory
 - **(c) Zero-knowledge hotspots.** Flag task types whose volume exceeds 10% of total task volume while having zero knowledge entries. High-volume, zero-memory task types indicate the knowledge pipeline is not covering the dominant work.
 
 **Output:** append all findings to `reports/self_audit_<date>.md`, where `<date>` is the audit date in `YYYY-MM-DD` form.
+
+## Rule: Metric Plausibility
+
+**Schedule:** daily.
+
+**Trigger condition (all must hold):**
+
+- `success_rate == 1.0`
+- `failed_tasks_7d == 0`
+- `tasks_total > 100`
+
+**Action on trigger:** run the built-in canary suite of 3 deliberately-failing tasks and assert that each one is recorded as failed:
+
+1. **bad schema** — task emits a payload that violates the output schema.
+2. **missing tool** — task requires a tool that is not registered.
+3. **timeout** — task exceeds its time budget.
+
+**Escalation:** if any canary reports success instead of failure, emit a `telemetry_false_positive` alert and mark the success rate as `UNVERIFIED` in the dashboard rather than `100.0%`.
 ```
