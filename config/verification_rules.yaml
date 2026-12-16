@@ -107,6 +107,4 @@ Success is **asserted, never assumed**. Every task type declares an explicit **o
 
 1. `
 
-### 2.10.10 `success_definition` predicate per task class and nightly `canary_probe`
-
-Absence of an exception is **not** a success criterion. Every task class must declare an explicit **`success_definition`** — a verification predicate that is evaluated against the run's output and observed world state — and a class with no declared predicate may not
+### 2.10.10 `success_definition`

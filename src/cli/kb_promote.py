@@ -27,10 +27,12 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote --min-seen 3 [--dry-run]
     agent kb promote --list
     agent kb promote --reject <id>
+    agent kb promote --window 24h --min-count 3
     agent kb demote --stale-days 90
     agent kb demote --stale-days 30
     agent kb prune --stale 90d
     agent kb prune --stale-days 90
+    agent kb prune --stale 30d
     agent kb export --format json
     agent kb retire <entry_id> --reason <text>
     agent kb promote [--min-occurrences 3] [--min-confidence 0.7]
@@ -131,14 +133,4 @@ into a single reusable runbook.  It reads `knowledge/base.jsonl`, groups
 entries by `task_type`, takes the top 20 groups by frequency, and runs an LLM
 pass over each group to synthesize one runbook per group.  Every runbook has
 the fields `intent`, `required_tools`, `ordered_steps`, `validation_checks`,
-and `common_pitfalls`.  Runbooks are written to
-`knowledge/runbooks/<task_type>.md` and registered in the index file
-`knowledge/runbooks/index.json`, which maps each task type to its runbook
-path, entry count, and last-distilled timestamp.
-
-    agent kb promote --runbooks
-    agent kb promote --runbooks --min-count 5
-    agent kb promote --runbooks --since 30d
-    agent kb promote --runbooks --dry-run
-    agent kb promote --runbooks --diff
-    agent kb promote --runbooks --diff --dry-run
+and `common
