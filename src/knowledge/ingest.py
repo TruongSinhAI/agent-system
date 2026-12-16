@@ -60,3 +60,33 @@
     The file is **capped at 50,000 entries**; when an append would exceed the cap,
     entries are evicted LRU-style by ``count`` -- lowest ``count`` first, ties
     broken by oldest ``last_seen`` -- until the file is back under the limit.
+
+15. **``SuccessTraceIngestor``** -- a third hook on the same task-completion path
+    runs **after every completed task** and writes a structured record to the
+    knowledge base::
+
+        {
+          task_signature, tools_invoked, prompt_variant,
+          duration_ms, token_cost, retry_count, output_hash
+        }
+
+    ``task_signature`` is the normalized task text (lowercased, whitespace- and
+    punctuation-stripped) combined with the task type, so semantically identical
+    work collapses onto one key regardless of phrasing; ``tools_invoked`` is the
+    ordered tool list, ``prompt_variant`` identifies the prompt template/branch
+    used, and ``retry_count`` records how many times the task was retried before
+    success.
+
+    Today the KB has **0 entries despite 497 successful tasks**, so 100% of the
+    system's experience is being discarded; this ingestor closes that gap by
+    persisting every trace from the first completed task onward.
+
+    Records are **deduped by ``task_signature``**: a repeat of an existing
+    signature updates the stored entry (merging ``tools_invoked``, refreshing
+    ``duration_ms``/``token_cost``/``retry_count`` aggregates and ``last_seen``)
+    rather than appending a new line, and a new signature is appended.
+
+    The KB is **capped at the 50 highest-reuse signatures per week** -- reuse
+    being the deduped occurrence count within the rolling 7-day window; when a
+    51st distinct signature appears, the least-reused entry is evicted (ties
+    broken by oldest ``last_seen``) so the weekly working set stays bounded.

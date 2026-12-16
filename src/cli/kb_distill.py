@@ -77,3 +77,50 @@ Exit status: the command exits non-zero and prints a summary table
 (task type, patterns promoted, outliers flagged, contradictions found,
 output paths) whenever ``knowledge/patterns.md`` changes as a result of
 the run, so that the nightly job surfaces new recurring patterns.
+
+``kb distill`` — clustered playbook candidates and ``kb stats``
+---------------------------------------------------------------
+
+``kb distill [--window 7d] [--min-count 3] [--apply]``
+
+New CLI command that clusters stored success traces by
+``task_signature`` and, for any cluster with ``>= --min-count``
+occurrences (default 3), emits a candidate playbook entry containing:
+
+* a canonical step sequence for the cluster;
+* the tool order that succeeded most often in that cluster;
+* the median duration across the cluster's runs;
+* the median token cost across the cluster's runs.
+
+Behavior:
+
+1. read the stored success traces from ``knowledge/base.jsonl``;
+2. restrict the input to records inside the ``--window`` (default
+   ``7d``);
+3. cluster the remaining records by ``task_signature``;
+4. for every cluster with ``>= --min-count`` occurrences, build the
+   candidate playbook entry described above;
+5. write the candidates to ``knowledge/playbooks.md`` and print a diff
+   of the file for human approval;
+6. with ``--apply``, commit the printed candidates into
+   ``knowledge/playbooks.md`` instead of only proposing them.
+
+Flags:
+
+* ``--window 7d`` — window of stored traces to consider when
+  clustering;
+* ``--min-count 3`` — minimum number of occurrences a cluster must have
+  before a candidate playbook entry is emitted;
+* ``--apply`` — commit the proposed playbook entries to
+  ``knowledge/playbooks.md``.
+
+``kb stats`` — knowledge-base statistics
+----------------------------------------
+
+``kb stats``
+
+Reports, for the current knowledge base:
+
+* the entry count in ``knowledge/base.jsonl``;
+* the hit rate (entries retrieved and used over entries retrieved);
+* the top playbooks, ranked by occurrence count.

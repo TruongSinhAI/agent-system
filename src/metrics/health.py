@@ -1,15 +1,18 @@
-```python
 """health.py -- `status --health` dashboard widget.
 
-Tracks four signals beyond the plain success rate:
+Tracks leading indicators that stay informative while success_rate is saturated
+at 100.0% and failed_tasks is 0:
 
-  1. task duration          (p50 and p95, milliseconds)
-  2. retry count per task   (mean and max, attempts - 1)
-  3. cost per task          (USD, mean and p95)
-  4. silent failures        (success == True but empty output or zero tool calls)
+  1. task latency          (p50 and p95, milliseconds)
+  2. tokens per task       (mean)
+  3. tool calls per task   (mean)
+  4. retry / near-fail     (tasks that succeeded only after a retry, rate)
+  5. human intervention    (rate of tasks that needed a human hand-off)
+  6. knowledge-base hits   (rate of tasks that consulted the KB)
 
-Each signal is rendered as a 7-day sparkline. An anomaly flag is raised for a
-metric when the current p95 exceeds the trailing median p95 by more than 40%.
+Each signal is rendered as a 7-day sparkline. Alerts fire when the current p95
+latency exceeds the trailing 7-day median by more than 25%, or when the retry
+rate exceeds 5%.
 """
 
 from __future__ import annotations
@@ -25,8 +28,9 @@ from typing import Iterable, Protocol, Sequence
 # ---------------------------------------------------------------------------
 
 SPARKLINE_DAYS = 7
-ANOMALY_RATIO = 1.40  # p95 > 140% of trailing median -> anomaly
-MIN_DAYS_FOR_ANOMALY = 3  # need a trailing window before flagging
+LATENCY_ANOMALY_RATIO = 1.25  # p95 > 125% of trailing median -> alert
+RETRY_RATE_THRESHOLD = 0.05   # retry rate > 5% -> alert
+MIN_DAYS_FOR_ANOMALY = 3      # need a trailing window before flagging
 
 
 # ---------------------------------------------------------------------------
@@ -39,9 +43,10 @@ class TaskRecord:
     day: date
     duration_ms: float
     attempts: int
-    cost_usd: float
+    tokens: int
     tool_calls: int
-    output: str
+    human_intervened: bool
+    kb_hit: bool
     success: bool
 
 
@@ -54,19 +59,19 @@ class DayMetrics:
     day: date
     p50_ms: float | None
     p95_ms: float | None
-    retries_mean: float | None
-    retries_max: int | None
-    cost_mean: float | None
-    cost_p95: float | None
-    silent_failures: int | None
-    silent_rate: float | None
+    tokens_mean: float | None
+    tool_calls_mean: float | None
+    retries: int | None
+    retry_rate: float | None
+    human_rate: float | None
+    kb_hit_rate: float | None
     n: int
 
 
 @dataclass
 class HealthReport:
     days: list[DayMetrics] = field(default_factory=list)
-    anomalies: list[str] = field(default_factory=list)
+    alerts: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -87,33 +92,34 @@ def _percentile(values: Sequence[float], q: float) -> float:
     return ordered[low] * (1 - frac) + ordered[high] * frac
 
 
-def is_silent_failure(rec: TaskRecord) -> bool:
-    """Success reported, but nothing observable happened."""
-    if not rec.success:
-        return False
-    return (not rec.output.strip()) or rec.tool_calls == 0
+def is_near_fail(rec: TaskRecord) -> bool:
+    """Succeeded, but only after at least one retry."""
+    return rec.success and rec.attempts > 1
 
 
 def compute_day_metrics(day: date, recs: Sequence[TaskRecord]) -> DayMetrics:
     if not recs:
-        return DayMetrics(day, None, None, None, None, None, None, 0, None, 0)
+        return DayMetrics(day, None, None, None, None, 0, None, None, None, 0)
 
     durations = [r.duration_ms for r in recs]
-    retries = [max(0, r.attempts - 1) for r in recs]
-    costs = [r.cost_usd for r in recs]
-    silent = sum(1 for r in recs if is_silent_failure(r))
+    tokens = [float(r.tokens) for r in recs]
+    tool_calls = [float(r.tool_calls) for r in recs]
+    retries = sum(1 for r in recs if is_near_fail(r))
+    humans = sum(1 for r in recs if r.human_intervened)
+    kb_hits = sum(1 for r in recs if r.kb_hit)
+    n = len(recs)
 
     return DayMetrics(
         day=day,
         p50_ms=_percentile(durations, 0.50),
         p95_ms=_percentile(durations, 0.95),
-        retries_mean=statistics.fmean(retries),
-        retries_max=max(retries),
-        cost_mean=statistics.fmean(costs),
-        cost_p95=_percentile(costs, 0.95),
-        silent_failures=silent,
-        silent_rate=silent / len(recs),
-        n=len(recs),
+        tokens_mean=statistics.fmean(tokens),
+        tool_calls_mean=statistics.fmean(tool_calls),
+        retries=retries,
+        retry_rate=retries / n,
+        human_rate=humans / n,
+        kb_hit_rate=kb_hits / n,
+        n=n,
     )
 
 
@@ -126,29 +132,33 @@ def build_report(store: TaskStore, today: date) -> HealthReport:
             by_day[rec.day].append(rec)
 
     report = HealthReport(days=[compute_day_metrics(d, by_day[d]) for d in days])
-    report.anomalies = detect_anomalies(report.days)
+    report.alerts = detect_alerts(report.days)
     return report
 
 
-def detect_anomalies(days: Sequence[DayMetrics]) -> list[str]:
-    """Flag metrics whose p95 rose >40% over the trailing median."""
-    flags: list[str] = []
-    for metric, getter in (
-        ("duration p95", lambda d: d.p95_ms),
-        ("cost p95", lambda d: d.cost_p95),
-    ):
-        series = [v for v in (getter(d) for d in days) if v is not None]
-        if len(series) < MIN_DAYS_FOR_ANOMALY:
-            continue
+def detect_alerts(days: Sequence[DayMetrics]) -> list[str]:
+    """Flag p95 latency spikes and elevated retry rates."""
+    alerts: list[str] = []
+
+    series = [d.p95_ms for d in days if d.p95_ms is not None]
+    if len(series) >= MIN_DAYS_FOR_ANOMALY:
         current = series[-1]
         trailing = series[:-1]
         median = statistics.median(trailing)
-        if median > 0 and current > median * ANOMALY_RATIO:
-            flags.append(
-                f"{metric}: {current:.2f} vs trailing median {median:.2f} "
+        if median > 0 and current > median * LATENCY_ANOMALY_RATIO:
+            alerts.append(
+                f"latency p95: {current:.0f}ms vs 7-day median {median:.0f}ms "
                 f"(+{(current / median - 1) * 100:.0f}%)"
             )
-    return flags
+
+    rates = [d.retry_rate for d in days if d.retry_rate is not None]
+    if rates and rates[-1] > RETRY_RATE_THRESHOLD:
+        alerts.append(
+            f"retry rate: {rates[-1] * 100:.1f}% exceeds "
+            f"{RETRY_RATE_THRESHOLD * 100:.0f}% threshold"
+        )
+
+    return alerts
 
 
 # ---------------------------------------------------------------------------
@@ -181,26 +191,9 @@ def render(report: HealthReport) -> str:
     def col(getter):
         return [getter(d) for d in days]
 
+    last = days[-1]
     lines = [
         f"health  (last {len(days)} days, {sum(d.n for d in days)} tasks)",
         "-" * 62,
-        f"  duration p50   {sparkline(col(lambda d: d.p50_ms))}  "
-        f"now {_fmt(days[-1].p50_ms, '.0f', 'ms')}",
-        f"  duration p95   {sparkline(col(lambda d: d.p95_ms))}  "
-        f"now {_fmt(days[-1].p95_ms, '.0f', 'ms')}",
-        f"  retries/task   {sparkline(col(lambda d: d.retries_mean))}  "
-        f"now {_fmt(days[-1].retries_mean, '.2f')} (max {days[-1].retries_max})",
-        f"  cost/task      {sparkline(col(lambda d: d.cost_mean))}  "
-        f"now {_fmt(days[-1].cost_mean, '$.4f')} (p95 {_fmt(days[-1].cost_p95, '$.4f')})",
-        f"  silent fails   {sparkline([float(d.silent_failures or 0) for d in days])}  "
-        f"now {days[-1].silent_failures} "
-        f"({_fmt(days[-1].silent_rate, '.1%', '') if days[-1].silent_rate is not None else 'n/a'})",
-    ]
-
-    if report.anomalies:
-        lines.append("")
-        lines.append("  ! ANOMALY")
-        lines.extend(f"    - {a}" for a in report.anomalies)
-    else:
-        lines.append("")
-        lines.append(f" 
+        f"  latency p50     {sparkline(col(lambda d: d.p50_ms))}  "
+        f"now {_fmt(last.p50_ms, '.0f', 'ms')}",
