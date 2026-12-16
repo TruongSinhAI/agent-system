@@ -43,3 +43,20 @@ Response:
 ```lesson
 {"signature": "bulk-column-backfill-then-downstream-job", "what_worked": "reusing the 500-row batched join from kb:2f81c avoided a lock timeout and the pre/post null count made the backfill verifiable", "what_was_suboptimal": "the digest re-run was scheduled inside the same transaction as the last batch, which delayed it by ~40s for no benefit"}
 ```
+
+## Mandatory Closing Summary (mandatory)
+
+After completing any task, emit a fenced ```summary block as the final thing in the response. It must contain exactly four keys:
+
+- `task_type` — the compact task type string.
+- `outcome` — a one-line outcome.
+- `tools_used` — the ordered list of tools actually invoked.
+- `reusable` — `yes` or `no`.
+
+Rules:
+
+1. If `task_type` is unrecognized (no known task type matches), call `kb search` before starting work and use the results to classify it.
+2. Include any retrieved playbook id in the summary block, under `reusable`-adjacent key `playbook_id` when one was retrieved, and `none` when none was.
+3. The ```summary block is the last thing in the response; no text follows it.
+
+Validation: `src/hooks/post_task.py` flags any run whose response is missing the ```summary block, so coverage gaps are visible in the dashboard.

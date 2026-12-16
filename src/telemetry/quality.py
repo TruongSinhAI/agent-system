@@ -85,39 +85,13 @@ persists these records to ``data/metrics/near_miss.jsonl`` and
 :func:`near_misses_command` implements ``telemetry near-misses --window 7d``,
 which ranks tasks by ``quality_score`` even though they "succeeded".
 
-Only the standard library is used.
-"""
+Near-miss scorer (``score_run``)
+--------------------------------
 
-from __future__ import annotations
+The scorer above is axis-driven; :func:`score_run` is the single entry point
+callers use at the end of a task. It takes the task description and the produced
+output and returns a single float in ``[0, 1]`` built from four *weighted*
+signals:
 
-import argparse
-import json
-import math
-import os
-import re
-import threading
-import time
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
-
-__all__ = [
-    "RubricWeights",
-    "RubricScores",
-    "LightweightJudge",
-    "TaskMetrics",
-    "TaskRecord",
-    "QualityAggregator",
-    "TelemetryCollector",
-    "record",
-    "write_daily_report",
-    "health_quality_payload",
-    "percentile",
-    "SILENT_FAILURE_TOOL_ERROR_THRESHOLD",
-    "SILENT_FAILURE_QUALITY_THRESHOLD",
-    "USER_CORRECTION_WINDOW_SECONDS",
-    "DAILY_METRICS_PATH",
-    "HEALTH_WINDOW_DAYS",
-    "SelfScore
+    * ``retry_count``                        weight 0.3
+    * ``tool_error_count
