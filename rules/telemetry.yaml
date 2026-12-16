@@ -15,6 +15,13 @@ the exact same record schema as hard failures (`logs/hard_failures.jsonl`), so
 both files can be replayed by the same tooling.  The daily report no longer
 leads with a bare success rate; it reports
 `hard failures: N, soft failures: M`.
+
+Completion records are mandatory.  Every task must emit a structured
+completion record -- task_type, duration_ms, tokens_in, tokens_out,
+retry_count, tools_used, outcome -- *before* it may be marked success.  A task
+whose record is missing any of those fields is never silently counted as a
+success: the validation step classifies it as `unmeasured` and reports it
+alongside hard and soft failures.
 """
 
 from __future__ import annotations
@@ -45,6 +52,20 @@ RETRY_REASON = "retried"
 LATENCY_REASON = "p95_latency_exceeded"
 CONFIDENCE_REASON = "low_self_confidence"
 CLARIFICATION_REASON = "human_clarification"
+
+# A task may only be marked success once it has emitted a complete
+# completion record; anything else is reported as `unmeasured`.
+COMPLETION_REQUIRED_BEFORE_SUCCESS = True
+UNMEASURED_REASON = "unmeasured"
+COMPLETION_FIELDS: Sequence[str] = (
+    "task_type",
+    "duration_ms",
+    "tokens_in",
+    "tokens_out",
+    "retry_count",
+    "tools_used",
+    "outcome",
+)
 
 
 @dataclass
@@ -77,4 +98,76 @@ class TaskRecord:
     window_failed_tasks: int = 0
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self
+        return json.dumps(asdict(self))
+
+
+@dataclass
+class CompletionRecord:
+    """Structured record every task must emit before it can be a success."""
+
+    task_id: str
+    task_type: str
+    duration_ms: float
+    tokens_in: int
+    tokens_out: int
+    retry_count: int
+    tools_used: List[str] = field(default_factory=list)
+    outcome: str = ""
+
+    def missing_fields(self) -> List[str]:
+        """Return the completion fields that are absent or unusable."""
+
+        missing: List[str] = []
+        for name in COMPLETION_FIELDS:
+            value = getattr(self, name, None)
+            if value is None:
+                missing.append(name)
+            elif isinstance(value, str) and not value.strip():
+                missing.append(name)
+            elif isinstance(value, (list, tuple, dict)) and len(value) == 0 and name == "tools_used":
+                # tools_used may legitimately be empty; only its absence counts.
+                continue
+        return missing
+
+    def is_complete(self) -> bool:
+        return not self.missing_fields()
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self))
+
+
+def validate_completion(record: Optional[CompletionRecord]) -> str:
+    """Classify a task from its completion record.
+
+    Returns ``"success"`` when the record is complete and its outcome is a
+    success, ``"failure"`` when the outcome reports failure, and
+    ``"unmeasured"`` when the record is missing or omits any required field.
+    """
+
+    if record is None:
+        return UNMEASURED_REASON
+    if record.missing_fields():
+        return UNMEASURED_REASON
+    return "success" if record.outcome == "success" else "failure"
+
+
+def classify_task(
+    record: Optional[CompletionRecord],
+    *,
+    hard_failure: bool = False,
+    soft_reasons: Sequence[str] = (),
+) -> str:
+    """Decide how a task is counted in the daily report.
+
+    A task is only a success when it emitted a complete completion record;
+    incomplete records are flagged ``unmeasured`` instead of being counted as
+    successes.
+    """
+
+    if hard_failure:
+        return "hard_failure"
+    if COMPLETION_REQUIRED_BEFORE_SUCCESS and validate_completion(record) == UNMEASURED_REASON:
+        return UNMEASURED_REASON
+    if soft_reasons:
+        return "soft_failure"
+    return "success"

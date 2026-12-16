@@ -88,12 +88,3 @@ job (`src/knowledge/compact.py`) dedupes by `prompt_hash`, keeping the highest-s
 pattern.
 
 The empty base is now seeded by an auto-ingestion pipeline: after every completed task a JSONL record
-`{task_id, timestamp, task_type, prompt_hash, tools_used, params, duration_ms, outcome, notes}` is appended to
-`knowledge/base.jsonl`, a compaction step runs nightly and merges records with identical `prompt_hash` into a single
-entry carrying an `occurrence_count` field
-
-The empty base is now bootstrapped by an auto-extraction pipeline: after each successful task a trace record
-`{task_id, intent, tool_sequence, args_hash, duration_ms, tokens, outcome}` is written to `logs/traces.jsonl`, and a
-nightly distillation job clusters those traces by intent and emits
-
-The empty base is now bootstr
