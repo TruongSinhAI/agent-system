@@ -1,5 +1,7 @@
 # Task Instructions
 
+If RELEVANT PRECEDENTS are present below, follow the closest matching pattern unless it conflicts with the current task; note in the result block whether you deviated.
+
 ## 0. Retrieval Preamble (run before any other step)
 
 1. Run the knowledge base search for the current task:
@@ -112,8 +114,8 @@ Before finishing, emit a JSON block with the following fields:
 
 ### Mandatory trailing block (graded confidence, assumptions, verification)
 
-After the JSON block above, and as the final content of your response, emit this
-trailing block. It is required on every task, including failed and aborted ones:
+After the JSON block above, emit this trailing block. It is required on every task,
+including failed and aborted ones:
 
 ```markdown
 ## Trailing Block
@@ -144,5 +146,21 @@ success. Instead, route it to the suspect queue defined in `postcondition.py`
 conflicting KB entry ids or the `kb_miss: true` flag as the reason. Only `high` and
 `medium` results may be recorded as success.
 
-The completion handler parses this block and stores it alongside the task record.
-Every `reusable_pattern` value is fed into the knowledge base ingestion job.
+### Mandatory result block (structured trailer)
+
+Every task completion must **end** with a fenced `result` block, emitted after the
+trailing block above. It is required on every task, including failed and aborted
+ones, and must contain exactly these fields:
+
+- `task_type` — the task's type.
+- `outcome` — one of exactly `success`, `partial`, or `failure`.
+- `duration_ms` — elapsed wall-clock time for the task, in integer milliseconds.
+- `tools_used` — list of tools invoked.
+- `one_line_pattern` — one line describing the pattern applied (or `none`).
+- `deviation` — `true`/`false`, plus a short note when a RELEVANT PRECEDENT pattern
+  was not followed as-is.
+
+```result
+task_type: <task_type>
+outcome: success|partial|failure
+duration_ms:

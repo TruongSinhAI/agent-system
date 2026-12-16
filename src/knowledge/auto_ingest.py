@@ -173,3 +173,6 @@ both the success and the failure path and cannot be skipped by an early
 return or a raised exception:
 
     try:
+        result = run(task)
+    finally:
+        reflect_on_task(task,

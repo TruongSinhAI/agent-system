@@ -156,3 +156,12 @@ A ``kb`` CLI subcommand group is added for pattern inspection and promotion::
     kb promote <pattern_id> --to prompts/
     kb stats
 
+A ``kb`` command group with four subcommands is registered in the main
+argparse/click entrypoint alongside the existing commands::
+
+    kb add <text> [--tag TAG] [--source TASK_ID]
+    kb search <query> [--k N]
+    kb stats
+    kb prune --dry-run
+
+``kb add <text> [--tag TAG] [--source TASK
