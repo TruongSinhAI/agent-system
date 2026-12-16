@@ -99,4 +99,70 @@ def composite_score(
 
 `latency_percentile` and `cost_percentile` are computed against the trailing window's own
 distribution, so a fast task on a fast day still ranks well. `latency_percentile` is the fraction of
-window tasks that were **slower**; `cost_percentile` is the fraction that were **more expensive
+window tasks that were **slower**; `cost_percentile` is the fraction that were **more expensive**.
+
+## 4. Shadow-evaluation agent
+
+The per-task log is cheap and exhaustive but only measures counters and shape. A second, **shadow**
+layer adds judgement: a separate agent samples **10% of completed tasks, stratified by
+`task_type`**, and scores each on a 4-axis rubric through one cheap model call. It is shadow — it
+never gates the runner's exit path, never writes to `quality_log.jsonl`, and a judge failure is
+logged and dropped rather than retried into the record path.
+
+### 4.1 Sampling
+
+Stratification is by `task_type`, so a rare class is not crowded out by a high-volume one. Within
+each stratum the draw is a deterministic hash of `task_id` against the 10% threshold, which keeps the
+sample reproducible across re-runs and avoids a per-process RNG.
+
+```python
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+SCORES_LOG = Path("knowledge/scores.jsonl")
+SHADOW_SAMPLE_RATE = 0.10
+RUBRIC_AXES = ("correctness", "completeness", "efficiency", "instruction_following")
+
+
+@dataclass(frozen=True)
+class ShadowScore:
+    ts: str
+    task_id: str
+    task_type: str
+    correctness: int          # 1-5
+    completeness: int         # 1-5
+    efficiency: int           # 1-5
+    instruction_following: int  # 1-5
+    mean: float               # mean of the four axes, [1, 5]
+    judge_model: str
+    duration_ms: float
+    tokens: int
+```
+
+### 4.2 Rubric
+
+Each axis is scored 1-5 by the judge model. `efficiency` is not a free judgement: the judge is given
+the task's duration and token count against the **cluster median** for that `task_type`, and scores 5
+when both are at or below the median, 1 when both are at or above twice the median, with 2-4 in
+between. The other three axes are read off the artifact and the task's instruction text.
+
+```python
+def _efficiency_axis(duration_ms: float, tokens: int, median_ms: float, median_tokens: int) -> int:
+    """5 at/below cluster median, 1 at/above 2x median on both axes, linear between."""
+    def ratio(value: float, median: float) -> float:
+        return value / median if median > 0 else 1.0
+
+    r = max(ratio(duration_ms, median_ms), ratio(tokens, median_tokens))
+    if r <= 1.0:
+        return 5
+    if r >= 2.0:
+        return 1
+    return max(1, min(5, round(5 - 4 * (r - 1.0))))
+```
+
+### 4.3 Output
+
+One JSON line per

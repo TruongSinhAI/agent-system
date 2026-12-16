@@ -130,38 +130,4 @@ alongside the existing commands, exposing four subcommands::
 the run logs for the last ``N`` days and appending every qualifying run as a new
 entry.  ``kb stats`` prints the entry count, the top-10 entries by
 ``hit_count`` and the coverage percentage of task types (the share of task types
-that have at least one matching KB entry).  ``kb promote --min-hits 3`` moves
-every entry whose ``hit_count`` is at least ``3`` into the playbook, promoting
-frequently reused guidance into the standing procedure set.
-``kb export --format markdown --out docs/playbook.md`` serialises the KB as a
-Markdown playbook and writes it to the given path, producing a reviewable
-document of the current curated guidance.
-
-A ``kb`` subcommand group with four verbs is registered in the main
-argparse/click entrypoint alongside the existing commands::
-
-    kb seed [--days 30]
-    kb query <text> [--top-k 5]
-    kb stats
-    kb prune --stale-days 90
-
-``kb seed`` backfills entries from the last ``30`` days of task logs using the
-new extractor, so a fresh install starts
-
-A ``kb`` CLI subcommand group is added for pattern inspection and promotion::
-
-    kb list [--type T] [--limit N]
-    kb show <pattern_id>
-    kb search <query>
-    kb promote <pattern_id> --to prompts/
-    kb stats
-
-A ``kb`` command group with four subcommands is registered in the main
-argparse/click entrypoint alongside the existing commands::
-
-    kb add <text> [--tag TAG] [--source TASK_ID]
-    kb search <query> [--k N]
-    kb stats
-    kb prune --dry-run
-
-``kb add <text> [--tag TAG] [--source TASK
+that have at least one matching KB entry).  ``kb promote
