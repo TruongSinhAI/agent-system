@@ -72,3 +72,24 @@ The store is seeded once at bootstrap so it is never empty again. Five starter e
 
 - Source: today's `1167` successful tasks, clustered by `task_type` + `tool_call_signature`.
 - Store one entry per cluster, written with the seeded schema in section 3, alongside the five starter
+
+## 7. Successful-task seed store
+
+The empty knowledge base is seeded with an auto-populated store of successful tasks. Each seed entry records the signature of a task that already succeeded, so the first retrieval pre-flight has real, verified material to inject.
+
+### 7.1 Seed entry schema
+
+```json
+{
+  "id": "string — stable seed id derived from the signature, e.g. seed-8f3c1a",
+  "task_signature": "string — normalized signature: intent + tool chain, e.g. 'edit_file:read|edit|verify'",
+  "intent": "string — normalized intent of the task, e.g. refactor, document, debug, deploy",
+  "tool_chain": ["string — tools invoked in order, e.g. [\"read\", \"edit\", \"verify\"]"],
+  "params_hash": "string — hash of the normalized call parameters, so near-identical calls collapse to one entry",
+  "duration_ms": 0,
+  "tokens": 0,
+  "created_at": "ISO-8601 timestamp of the seed write",
+  "times_reused": 1,
+  "success_count": 1
+}
+```

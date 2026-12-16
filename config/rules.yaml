@@ -195,3 +195,7 @@ outcome_schema:
     success_capture:
       applies_when: >
         outcome == success AND
+
+    # (6) post-task capture: a success that missed the knowledge base is a
+    # candidate, not a fait accompli. The signature is appended to base.json in
+    # a pending

@@ -45,3 +45,42 @@ A derived ``quality_score`` (float 0.0-1.0) is computed at write time from a
 **pluggable scorer list**. The default scorers are ``schema_valid``,
 ``non_empty_output``, ``no_truncation``, and ``no_retry``; each scorer returns a
 pass/fail verdict for the task and the score is
+
+Telemetry collector
+-------------------
+A per-task telemetry collector records, for every task, the raw fields
+``duration_ms``, ``token_in``, ``token_out``, ``tool_calls``, ``retry_count``,
+and ``cost_estimate``, and flushes them to ``metrics/runs.jsonl``. The collector
+buffers records in memory and flushes on task completion, on process exit, and
+at most once per flush interval, so that a crash loses at most one interval of
+samples. ``cost_estimate`` is stored as a raw currency-denominated value derived
+from the recorded token counts and the active pricing table; it is never
+normalized, averaged, or folded into any other field at write time. All
+aggregation -- percentiles, per-task cost, distributions -- is performed by the
+readers below over the raw lines, never by the collector.
+
+CLI: ``kb stats``
+-----------------
+``kb stats --window 7d`` reads ``metrics/runs.jsonl``, restricts to records
+whose ``ts`` falls inside the trailing window, and prints:
+
+  * p50 and p95 latency, computed over the raw ``duration_ms`` samples
+  * cost per task, computed as total ``cost_estimate`` over the number of tasks
+    in the window
+  * the tool-call distribution, as raw per-task ``tool_calls`` counts bucketed
+    by count
+  * the top-10 slowest task signatures, ranked by ``duration_ms``, where a
+    signature is the ``task_type`` plus its argument-shape key
+
+The window is a raw slice of the log; no percentile, rate, or average is
+persisted by the command.
+
+CLI: ``kb regress``
+-------------------
+``kb regress --threshold 1.2`` compares the current window against the
+immediately prior window of equal length and exits non-zero when p95 latency or
+cost per task rises by more than 20% versus the prior window. The threshold is
+a raw multiplicative ratio applied to the two window aggregates; a ratio of
+``1.2`` therefore trips on any increase above 20%. The command prints the
+current and prior p95 latency and cost per task alongside the observed ratios,
+and writes nothing to ``metrics/runs.jsonl``.
