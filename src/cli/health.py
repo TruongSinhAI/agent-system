@@ -4,12 +4,21 @@
 
 Usage:
     agent health [--window 24h|7d|30d] [--json] [--dashboard] [--config PATH]
+    agent system health [--window 24h|7d|30d] [--json] [--config PATH]
 
 Dashboard panels (red / amber / green):
     1. success rate        success vs. failure vs. silent failure
     2. latency by type     p50 / p95 latency per task type
     3. cost & burn         tokens + cost per task, daily burn rate
     4. retry & rework      retries and rework loops per task type
+
+`system health` (subcommand of `system`, also reachable as `agent health`)
+reads logs/near_misses.jsonl, telemetry blocks and task records over the
+requested --window and prints a table with: tasks/day trend, success rate,
+p50/p95 duration per top-5 task types, retry rate, near-miss rate with a
+breakdown by trigger reason, knowledge base growth (entries added/week) and
+a 'blind spots' section listing task types with < 10 samples.  Exit code 1
+if the near-miss rate > 15% or any task type p95 exceeds 2x its baseline.
 
 HTTP:
     GET /api/health?window=24h|7d|30d  -> JSON report from the trace store
@@ -47,6 +56,15 @@ RISK_TOP_N = 5
 
 API_PATH = "/api/health"
 ALLOWED_WINDOWS = ("24h", "7d", "30d")
+
+NEAR_MISS_FILE = "logs/near_misses.jsonl"
+TELEMETRY_DIR = "telemetry"
+TASK_RECORD_GLOB = "records/tasks"
+KB_INDEX = "knowledge/index.jsonl"
+
+NEAR_MISS_RATE_RED = 0.15
+P95_BASELINE_MULTIPLE = 2.0
+BLIND_SPOT_MIN_SAMPLES = 10
 
 THRESHOLDS = {
     "min_tasks_per_day": 1.0,
@@ -105,4 +123,22 @@ panels:
     max_p50_s: 120.0
   cost_burn:
     green:  { max_cost_per_task_usd: 0.05, max_daily_burn_usd: 25.0 }
-    amber:  { max_cost_per_task_usd: 0.
+    amber:  { max_cost_per_task_usd: 0.15, max_daily_burn_usd: 60.0 }
+    red:    { min_cost_per_task_usd: 0.15, min_daily_burn_usd: 60.0 }
+    max_tokens_per_task: 24000
+  retry_rework:
+    green:  { max_retry_rate: 0.05, max_rework_per_task: 0.25 }
+    amber:  { max_retry_rate: 0.15, max_rework_per_task: 0.75 }
+    red:    { min_retry_rate: 0.15, min_rework_per_task: 0.75 }
+"""
+
+
+# --------------------------------------------------------------------------
+# Window helpers
+# --------------------------------------------------------------------------
+
+
+def window_days(window: str) -> float:
+    """Return the length of *window* in days."""
+    if window in ALLOWED_WINDOWS:
+        return {"24h": 1.0, "7d": 7.0, "30d":

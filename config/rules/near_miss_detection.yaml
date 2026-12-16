@@ -1,0 +1,57 @@
+```yaml
+# rules.yaml
+
+near_miss:
+  description: >
+    Captures tasks that completed (or ended) without a hard failure but
+    showed at least one signal of trouble. Evaluated after every task.
+  evaluate_after: task_completion
+  conditions:
+    - retry_count >= 1
+    - duration_ms > 3 * p50_duration_ms_30d[task_type]
+    - confidence_score < 0.8
+    - fallback_used == true
+    - manual_intervention == true
+  logic: OR
+  baseline:
+    metric: p50_duration_ms
+    window_days: 30
+    scope: task_type
+    multiplier: 3
+  action:
+    write:
+      path: logs/near_misses.jsonl
+      format: jsonl
+      append: true
+      fields:
+        - task_id
+        - task_type
+        - trigger_reason        # one or more of the conditions above that fired
+        - note                  # NEAR_MISS free-text note
+  notes:
+    - trigger_reason must record every condition that fired, not just the first.
+    - note is the verbatim NEAR_MISS free-text note from the task record.
+
+near_miss_weekly_promotion:
+  description: >
+    Weekly aggregation over near-miss records; promotes recurring trigger
+    reasons into candidate knowledge base entries.
+  schedule: weekly
+  source: logs/near_misses.jsonl
+  group_by: trigger_reason
+  threshold:
+    count: 3
+    comparison: ">="
+  action:
+    promote:
+      target: knowledge_base/candidates
+      entry:
+        trigger_reason: "{{trigger_reason}}"
+        occurrences: "{{count}}"
+        window: "7d"
+        sample_task_ids: "{{task_ids}}"
+        status: candidate
+  notes:
+    - Promotion is idempotent per trigger_reason per week; re-promotion updates
+      the existing candidate rather than creating a duplicate.
+```

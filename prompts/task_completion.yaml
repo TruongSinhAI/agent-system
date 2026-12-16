@@ -1,0 +1,5 @@
+Complete the task fully, then append a structured telemetry block to every run:
+
+{task_type, duration_ms, retry_count, tool_calls, tokens_used, confidence_score (0-1), fallback_used (bool), manual_intervention (bool)}
+
+Before marking complete, emit a TELEMETRY block; if confidence_score < 0.8 or retry_count > 0 or fallback_used is true, add one line: NEAR_MISS: <what nearly broke and why>.
