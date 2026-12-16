@@ -119,29 +119,4 @@ the knowledge base::
       "avg_duration_ms":   2914,
       "times_used":        1,
       "last_used":         "2024-05-14T09:12:44Z",
-      "confidence":        0.55
-    }
-
-``category`` is the task type; ``trigger_pattern`` is the normalized intent that would have selected
-this plan; ``winning_strategy`` is the plan that won selection, kept as one line; ``tool_chain`` is
-the ordered tool sequence; ``avg_duration_ms`` is the running mean of ``duration`` over the entries
-merged into this row; ``times_used`` and ``last_used`` track how often and how recently the pattern
-fired; ``confidence`` starts at 0.55 and rises with repetition.
-
-Deduplication is by ``trigger_pattern`` similarity, not by exact key. A new capture is embedded and
-
-Success capture hook
-^^^^^^^^^^^^^^^^^^^^
-
-A fifth hook, ``capture_success(task)``, is invoked at the end of every successful task and writes a
-structured entry to the knowledge base. Unlike the distilled captures above it records the run as it
-happened, so the raw shape of successful work is retained even when no reusable pattern is inferred::
-
-    {
-      "task_type":        "apply_edit",
-      "tool_sequence":    ["read_file", "apply_edit", "run_shell"],
-      "args_hash":        "sha1:7c41b0...",
-      "duration_ms":      2914,
-      "tokens_used":      5994,
-      "retry_count":      1,
-      "output_signature": "sha
+      "

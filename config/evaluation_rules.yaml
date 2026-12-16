@@ -53,6 +53,58 @@ success_criteria:
     required: true
     description: End-to-end task latency is at or below the p95 latency target.
 
+# Verifiable-artifact requirement: a task may only be marked successful when
+# it emits at least one assertion that can be checked independently of the
+# agent's own report. Self-reported completion is not sufficient evidence.
+success_definition:
+  required_artifact_assertions_min: 1
+  description: >
+    Each task must emit at least one verifiable artifact assertion before it
+    can be marked successful. The assertion is evaluated by the harness, not
+    by the agent, and must be recorded in the task record.
+  assertion_types:
+    file_written:
+      type: boolean
+      description: >
+        A declared output path exists after the task completes and is
+        non-empty.
+    http_2xx:
+      type: boolean
+      description: >
+        A declared request returned a 2xx status code.
+    non_empty_parse:
+      type: boolean
+      description: >
+        A declared deliverable parses as its declared format and yields a
+        non-empty result.
+    schema_valid_output:
+      type: boolean
+      description: >
+        A declared deliverable validates against its declared output schema.
+  enforcement: >
+    Zero emitted assertions means the task is recorded as unverified and is
+    never counted as a success, regardless of quality_score.
+  unverified_outcome: unverified
+  unverified_excluded_from: headline_success_rate
+
+# Trivial-task threshold: tasks below both limits are not meaningful samples
+# of success behaviour and would otherwise inflate the headline rate.
+trivial_task_threshold:
+  max_duration_ms: 200
+  max_tokens: 500
+  condition: duration_ms < 200 and tokens < 500
+  tag: trivial
+  tag_field: trivial
+  tag_value: true
+  affects_headline_success_rate: false
+  description: >
+    Tasks under 200ms and 500 tokens are tagged 'trivial: true' and excluded
+    from the headline success-rate metric; they are reported separately as a
+    trivial_task_count so the signal is not silently dropped.
+  reporting:
+    separate_metric: trivial_task_count
+    report_alongside: headline_success_rate
+
 # Soft-failure detection: a task can be a hard success (quality_score >=
 # threshold, no guard failure) and still carry one or more soft-failure
 # flags. Soft failures do not demote the task to 'degraded', but they remove
@@ -140,53 +192,3 @@ soft_failure_class:
     format: jsonl
     one_record_per_task: true
     append_only: true
-    fields:
-      - task_id
-      - date
-      - quality_score
-      - hard_success
-      - soft_failure_flags
-      - retry_count
-      - re_plan_count
-      - output_truncated
-      - output_regenerated
-      - self_reported_confidence
-  retention: same window as quality_score
-
-grading_rules:
-  partial_success_threshold: 0.7
-  partial_success_description: >
-    Tasks with quality_score >= 0.7 are reported as 'success'; tasks scoring
-    below 0.7 are logged as 'degraded' rather than as successes.
-  alert_if_mean_quality_below: 0.85
-  alert_window: 24h
-  alert_description: >
-    Raise an alert when the mean quality_score over the trailing 24h rolling
-    window falls below 0.85.
-  clean_success_rate_threshold: 0.95
-  clean_success_rate_alert_window: 24h
-  clean_success_rate_alert_description: >
-    Raise an alert when clean_success_rate over the trailing 24h rolling
-    window drops below 0.95, even if hard success rate remains at 100%.
-    A 100% hard success rate must never be reported on its own as evidence
-    that no regression occurred.
-
-composite_metrics:
-  clean_success_rate:
-    type: float
-    range: [0.0, 1.0]
-    definition: >
-      Tasks with zero soft-failure flags divided by all tasks in the window.
-      A task counts in the numerator only when it is a hard success and every
-      soft_failure_detection rule is false.
-    numerator: tasks_with_no_soft_failure_flags
-    denominator: all_tasks_in_window
-    report_alongside: hard_success_rate
-    reporting_note: >
-      Always report clean_success_rate next to hard_success_rate; the two can
-      diverge, and divergence is the signal the metric exists to surface.
-  near_miss_count:
-    type: integer
-    min: 0
-    definition: >
-      Number of tasks carrying at least one

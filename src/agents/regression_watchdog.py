@@ -118,4 +118,71 @@ observability:
     - watchdog_alerts_total{rule_id,task_type,severity}
     - watchdog_baseline_days
   lastRunState: agents/state/regression-watchdog.json
-```
+
+---
+# agents/watchdog/hourly-cost-latency-watchdog.yaml
+# Background watchdog agent: hourly p95-latency / token-cost drift detection.
+
+apiVersion: agents/v1
+kind: BackgroundAgent
+metadata:
+  name: hourly-cost-latency-watchdog
+  description: >
+    Reads the last 24h of data/metrics.jsonl and compares p95 latency and token
+    cost per task category against the trailing 7-day baseline. When either
+    measure exceeds its baseline by 40% for two consecutive windows, an anomaly
+    entry is written to the KB and a line is appended to alerts/regressions.log.
+  owner: platform-reliability
+  tags: [watchdog, background, latency, token-cost, anomalies]
+
+schedule:
+  interval: 1h                # runs hourly
+  timezone: UTC
+  concurrencyPolicy: Forbid
+  catchUp: skip
+  timeoutSeconds: 300
+  retry:
+    maxAttempts: 2
+    backoffSeconds: 30
+
+source:
+  file: data/metrics.jsonl
+  format: jsonl
+  window: 24h                 # read the last 24h of records each run
+  dimensions: [task_category]
+  measures:
+    - p95_latency_ms          # milliseconds, 95th percentile per category
+    - token_cost              # cost units per category
+
+lookback:
+  baselineDays: 7             # trailing 7-day baseline window
+  excludeCurrentWindow: true
+  minBaselineDays: 3          # degrade to warn-only if baseline is thinner than this
+
+evaluation:
+  scope: per_task_category
+  baseline:
+    p95_latency_ms: mean
+    token_cost: mean
+  rules:
+    - id: p95-latency-drift
+      metric: p95_latency_ms
+      direction: above
+      thresholdRatio: 1.40    # >40% above the 7-day baseline mean
+      label: "p95 latency up >40% vs 7-day baseline"
+      severity: high
+
+    - id: token-cost-drift
+      metric: token_cost
+      direction: above
+      thresholdRatio: 1.40    # >40% above the 7-day baseline mean
+      label: "token cost up >40% vs 7-day baseline"
+      severity: high
+
+  persistence:
+    consecutiveWindows: 2     # only fire after two hourly windows both breach
+    stateKey: [rule_id, task_category]
+    resetOnPass: true
+  suppress:
+    dedupeKey: [rule_id, task_category]
+    reopenAfter
