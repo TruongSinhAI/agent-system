@@ -28,6 +28,15 @@ for cron/CI consumption (exit code 2 when an alert fires, so CI can gate).
 
 The exact same learning-loop payload is served by ``GET /metrics/learning_loop``
 so external alerting can poll it without scraping the dashboard.
+
+Metrics digest
+--------------
+``MetricsDigest`` covers the dimensions the daily report omits: p50/p95
+latency per task type, tokens and cost per task, retry count, and a 7-day
+trend sparkline for each. It renders a weekly markdown digest to
+``reports/weekly_digest_<date>.md`` and appends a *blind spots* section that
+names every tracked metric with no data in the window. Pass
+``--compare-week`` to add week-over-week deltas.
 """
 
 from __future__ import annotations
@@ -65,4 +74,67 @@ UNRETRIEVED_WINDOW_DAYS = 30  # panel 4: "never surfaced in the last 30 days"
 
 SUCCESS_RATE_ALERT = 0.55  # panel 1 alert floor
 CONCENTRATION_ALERT = 0.60  # panel 2: top category share of all tasks
-UN
+UNRETRIEVED_ALERT = 0.25  # panel 4: share of entries never surfaced
+
+# Metrics digest tunables
+DIGEST_TREND_DAYS = 7
+DIGEST_REPORT_DIR = Path(os.environ.get("DIGEST_REPORT_DIR", "reports"))
+DIGEST_FILENAME_FMT = "weekly_digest_{date}.md"
+COST_PER_1K_TOKENS = float(os.environ.get("DIGEST_COST_PER_1K_TOKENS", "0.002"))
+SPARK_RAMP = " .:-=+*#%@"
+
+# --------------------------------------------------------------------------
+# Digest helpers
+# --------------------------------------------------------------------------
+
+
+def _as_float(value: Any, default: float = 0.0) -> float:
+    try:
+        if value is None:
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_int(value: Any, default: int = 0) -> int:
+    try:
+        if value is None:
+            return default
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_ts(value: Any) -> Optional[dt.datetime]:
+    if isinstance(value, dt.datetime):
+        return value
+    if isinstance(value, (int, float)):
+        return dt.datetime.fromtimestamp(float(value), tz=dt.timezone.utc)
+    if isinstance(value, str) and value:
+        try:
+            return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
+def percentile(values: Sequence[float], pct: float) -> Optional[float]:
+    """Nearest-rank percentile; ``None`` when the sample is empty."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(0, min(len(ordered) - 1, int(round((pct / 100.0) * (len(ordered) - 1)))))
+    return ordered[rank]
+
+
+def sparkline(values: Sequence[float]) -> str:
+    """Bucket-free unicode sparkline over ``values``."""
+    if not values:
+        return ""
+    lo, hi = min(values), max(values)
+    if hi == lo:
+        return SPARK_RAMP[len(SPARK_RAMP) // 2] * len(values)
+    span = hi - lo
+    return "".join(
+        SPARK_RAMP[max(0, min(len(SPARK_RAMP) - 1, int((v

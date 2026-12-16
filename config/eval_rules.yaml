@@ -1,0 +1,182 @@
+```yaml
+# success_detector_audit.yaml
+# Audit rules for the automated success detector.
+# Purpose: make "did the task succeed?" falsifiable per task_type, and prove the
+# detector itself is still working via a daily canary.
+
+success_detector_audit:
+  version: 1
+  enabled: true
+
+  # ---------------------------------------------------------------------------
+  # 1. Explicit pass criterion, per task_type
+  #    A task is PASS only if ALL of the following hold:
+  #      a) output is non-empty
+  #      b) every expected schema key is present (and non-null)
+  #      c) output does not match any known error string
+  # ---------------------------------------------------------------------------
+  pass_criteria:
+    defaults:
+      require_non_empty_output: true
+      empty_output_means: fail
+      require_schema_keys: true
+      missing_key_means: fail
+      error_string_match_means: fail
+      error_strings:
+        - "Traceback (most recent call last)"
+        - "ERROR:"
+        - "FATAL:"
+        - "Exception:"
+        - "TODO: implement"
+        - "not implemented"
+        - "N/A"
+        - "<no output>"
+        - "rate limit exceeded"
+        - "timed out"
+      schema_key_check: present_and_non_null
+
+    task_types:
+      code_generation:
+        require_non_empty_output: true
+        expected_schema_keys: [code, language, tests_passed]
+        error_strings:
+          - "SyntaxError"
+          - "NameError"
+          - "Traceback (most recent call last)"
+          - "not implemented"
+        extra:
+          require_compiles: true
+
+      data_extraction:
+        require_non_empty_output: true
+        expected_schema_keys: [records, record_count, source]
+        error_strings:
+          - "no rows returned"
+          - "parse error"
+          - "JSONDecodeError"
+        extra:
+          require_record_count_matches: true
+
+      summarization:
+        require_non_empty_output: true
+        expected_schema_keys: [summary, source_refs]
+        error_strings:
+          - "TODO"
+          - "lorem ipsum"
+        extra:
+          min_output_chars: 40
+
+      classification:
+        require_non_empty_output: true
+        expected_schema_keys: [label, confidence]
+        error_strings:
+          - "unknown"
+          - "uncertain"
+        extra:
+          label_must_be_in_enum: true
+
+      tool_or_api_call:
+        require_non_empty_output: true
+        expected_schema_keys: [status_code, response_body]
+        error_strings:
+          - "5xx"
+          - "connection refused"
+          - "timed out"
+        extra:
+          status_code_must_be: "< 400"
+
+      retrieval:
+        require_non_empty_output: true
+        expected_schema_keys: [hits, top_document_id]
+        error_strings:
+          - "no results"
+        extra:
+          min_hits: 1
+
+  # ---------------------------------------------------------------------------
+  # 2. Daily canary job
+  #    5 known-hard synthetic tasks, one per hard case class, asserted to pass.
+  # ---------------------------------------------------------------------------
+  canary:
+    schedule: "0 6 * * *"          # daily 06:00 UTC
+    timezone: UTC
+    task_count: 5
+    dataset: canary/known_hard_v1
+    selection: fixed_seed
+    seed: 1337
+    timeout_per_task: 120s
+    retry: 0                       # retries would mask detector drift
+    tasks:
+      - id: canary-01
+        task_type: code_generation
+        hard_case: deep_nesting_with_off_by_one
+      - id: canary-02
+        task_type: data_extraction
+        hard_case: malformed_json_with_unicode_bom
+      - id: canary-03
+        task_type: summarization
+        hard_case: contradictory_source_documents
+      - id: canary-04
+        task_type: classification
+        hard_case: out_of_enum_label_boundary
+      - id: canary-05
+        task_type: tool_or_api_call
+        hard_case: paginated_response_page_three
+    assert:
+      all_must_pass: true
+      pass_rate_required: 1.0
+      on_any_failure:
+        action: alert
+        severity: high
+        include: [task_id, task_type, detector_verdict, raw_output, expected_schema_keys]
+
+  # ---------------------------------------------------------------------------
+  # 3. Alerting thresholds
+  # ---------------------------------------------------------------------------
+  alerts:
+    canary_pass_rate:
+      metric: canary.pass_rate
+      window: 1d
+      threshold: 1.0
+      condition: below
+      severity: high
+      message: "Canary pass rate dropped below 100% ({value} over {window})."
+
+    detector_overconfidence:
+      metric: detector.pass_rate
+      window: 1d
+      threshold: 0.995
+      condition: above
+      consecutive_days: 3
+      and_condition:
+        metric: tasks.avg_complexity
+        window: 7d
+        condition: rising
+        compare_to: previous_7d
+      severity: medium
+      message: >
+        Detector pass rate exceeded 99.5% for 3 consecutive days while average
+        task complexity rose — detector may be under-strict.
+
+    detector_underconfidence:
+      metric: detector.pass_rate
+      window: 1d
+      threshold: 0.50
+      condition: below
+      consecutive_days: 2
+      severity: low
+      message: "Detector pass rate abnormally low ({value}); possible regression."
+
+  # ---------------------------------------------------------------------------
+  # 4. Storage / reporting
+  # ---------------------------------------------------------------------------
+  reporting:
+    emit_metrics: true
+    metrics:
+      - detector.pass_rate
+      - detector.fail_rate
+      - canary.pass_rate
+      - tasks.avg_complexity
+    daily_snapshot: success_detector_audit/daily
+    retention_days: 90
+```
