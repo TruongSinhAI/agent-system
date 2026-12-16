@@ -78,3 +78,26 @@ The same `kb` group carries five verbs over the base knowledge store held in
 `knowledge/base.jsonl`:
 
 - `kb search <query> [--k 5] [--no-embeddings]` — hybrid
+
+### Knowledge-base inspection and seeding verbs
+
+A `kb` CLI subcommand group with four verbs is registered in cli/main.py under
+the existing argparse subparsers, alongside the other command groups:
+
+- `kb list [--task-type X] [--sort hits]` — tabular dump of entries: prints one
+  row per entry (key, task type, hit count, last-used date), optionally
+  restricted to a single `--task-type` cluster and ordered by `--sort` key,
+  where `hits` orders by descending retrieval count (default order is by key).
+- `kb get <key>` — pretty-print a single entry: resolves `<key>` against the
+  store and dumps the full record as indented JSON, including its resolution,
+  tags, provenance and retrieval history, or exits non-zero when the key is
+  unknown.
+- `kb seed --from telemetry/scores.jsonl --top 20` — bulk-import the
+  highest-scoring task traces as entries: reads the scored traces from
+  `--from` (default `telemetry/scores.jsonl`), keeps the `--top` (default 20)
+  by score, and writes each one as a new knowledge entry, skipping traces whose
+  signature is already present.
+- `kb prune --stale 30d` — delete entries unused for 30 days: removes every
+  entry whose last retrieval is older than the `--stale` window (default `30d`),
+  printing what was removed (one line per deleted entry: key, task type and
+  last-used date) and the total count pruned.

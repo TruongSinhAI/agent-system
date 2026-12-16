@@ -169,6 +169,14 @@ Then apply the following in order:
 4. **Tag uncovered intents.** If the KB returns no match for a recurring intent,
    tag the task with `kb_gap:<intent>` so `kb stats` surfaces uncovered clusters.
 
+## Retrieval Contract
+
+Before planning a task, query the knowledge base for task_type=<type>. If a
+matching entry exists, adopt its tool_sequence unless you have concrete evidence
+it is stale (last_used older than 30 days). If no entry exists, proceed normally
+and append the tag [kb_miss:<task_type>] to your final output so the miss is
+logged. Never invent a KB entry that was not returned by retrieval.
+
 ## Learned Playbooks
 
 <!--
