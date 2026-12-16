@@ -92,3 +92,5 @@ The empty base is now seeded by an auto-ingestion pipeline: after every complete
 Seed the empty knowledge base with an auto-capture pipeline: add `src/knowledge/capture.py` exposing `capture_success(task)` which, on every task completion, writes a JSONL record {id, ts, task_type, input_hash, prompt_template, tool_calls, duration_ms, tokens, output_signature, tags[]} to knowledge/base.jsonl. Cap at 5,000 entries with LRU eviction by recency+frequency
 
 The empty knowledge base is now initialized with a typed record schema and a bootstrap of 16 seed entries
+
+Bootstrap the empty knowledge base by auto-ingesting the last 7 days of successful task trajectories: for each of the 566 tasks write one JSONL record {task_type, prompt_hash, tool_sequence, params

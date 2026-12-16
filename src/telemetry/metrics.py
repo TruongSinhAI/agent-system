@@ -41,6 +41,17 @@ per invocation, including failed ones.  ``human_edited_output`` is a boolean set
 a human revises the task's output after completion; it is the only post-hoc field and
 is written by the edit hook, not by the task runner.
 
+## Run log
+
+In addition to the daily shard, every completed task appends the same record to the
+append-only run log at ``metrics/runs.jsonl`` (override with
+``$TASK_TELEMETRY_RUNS_PATH``), so that per-task performance — ``duration_ms``,
+``token_in``, ``token_out``, ``tool_calls_count`` and ``retry_count`` — is available
+without waiting for the daily roll-up.  The run log is write-only for the task runner;
+readers reconstruct windows by scanning it backwards from the tail and are never
+allowed to rewrite it.  Rows are keyed by ``task_id``, so a re-run of the same task
+appends a second line rather than replacing the first.
+
 ## Self-critique score
 
 ``critique_score`` is an integer in ``1..5`` produced by a cheap second-pass LLM call
@@ -89,17 +100,4 @@ snapshot records:
   (``"0"``, ``"1"``, ``"2"``, ``"3+"``), so the share of clean runs is readable
   directly.
 - **critique distribution** — a histogram of ``critique_score`` over ``"1"``..``"5"``,
-  plus the mean, computed over the sampled rows only; days with no sampled rows report
-  ``critique_score_mean: null``.
-- **confidence distribution** — the mean and p10 of ``confidence`` per task domain,
-  so a domain whose signature matches have drifted shows up as a falling mean.
-- **tool-error rate by tool name** — failed invocations over total invocations,
-  keyed by tool name; tools with zero invocations are omitted.
-- **novelty ratio** — the fraction of tasks whose signature has no matching
-  knowledge entry, i.e. those written with ``confidence`` of ``0.0``.  A signature
-  is a task's ``task_type`` plus its normalized intent string; a
-
-## Reporting
-
-The snapshot is exposed by ``metrics report --window 7d``, which reads the last seven
-daily snapshots and prints, per task type and
+  plus the mean, computed over the sampled rows only; days with no
