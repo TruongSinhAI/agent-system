@@ -84,6 +84,21 @@ success is true -- and appended to metrics/near_misses.jsonl.  The medians
 themselves are readable through
 
     metrics p50 --metric latency|tokens|tool_calls
+
+The final layer is the continuous quality dimension.  success is binary and
+has saturated at 100% for every mature task_type, so it no longer carries any
+information; four continuous signals are recorded per task instead:
+
+    latency_ms      wall-clock cost of the task
+    token_cost      spend attributable to the task
+    retry_count     tool retries -- not task failures, so a task that
+                    ultimately succeeds still shows its churn
+    edit_distance   character-level diff between the agent's output and the
+                    final accepted output, 0 when nobody touches it
+
+They are published as p50/p95 per task_type by the existing report, and any
+task_type whose p95 latency or p95 token_cost exceeds 2x its own trailing
+30-day median is flagged as a spike.
 """
 
 from __future__ import annotations
@@ -94,70 +109,4 @@ import os
 import re
 import sys
 import time
-from dataclasses import dataclass, field, asdict
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
-
-# --------------------------------------------------------------------------- #
-# Scoring model
-# --------------------------------------------------------------------------- #
-
-WEIGHTS = {
-    "completeness": 50,       # expected outputs present
-    "rework": 25,             # retries / re-prompts
-    "human_correction": 25,   # user edited the result
-}
-
-# Points retained for a given number of retries / re-prompts.
-REWORK_TABLE = {0: 1.00, 1: 0.72, 2: 0.40, 3: 0.16}
-REWORK_FLOOR = 0.04
-
-# Points retained for a given fraction of the result that a human rewrote.
-EDIT_TABLE = [(0.00, 1.00), (0.10, 0.72), (0.35, 0.40), (0.70, 0.16)]
-EDIT_FLOOR = 0.04
-
-# --------------------------------------------------------------------------- #
-# Quality + latency layer
-# --------------------------------------------------------------------------- #
-
-# A task is a near miss when it needed an invisible retry or when the
-# validator / self-critique was not confident enough.
-NEAR_MISS_QUALITY_THRESHOLD = 0.7
-
-# Latency percentiles published by the daily report.
-LATENCY_PERCENTILES = (50, 95, 99)
-
-# near_miss is the leading indicator; failed_tasks no longer triggers it.
-INVESTIGATION_TRIGGER = "near_miss"
-
-# --------------------------------------------------------------------------- #
-# Near-miss detector
-# --------------------------------------------------------------------------- #
-
-# A task is a near miss when it retried at least this many times.
-NEAR_MISS_RETRY_THRESHOLD = 1
-
-# Duration / token counts above this multiple of the rolling p95 for the
-# task_type are near misses.
-NEAR_MISS_P95_MULTIPLIER = 3.0
-
-# An agent self-reported confidence below this is a near miss.
-NEAR_MISS_CONFIDENCE_THRESHOLD = 0.6
-
-# Rolling window (in days) used to compute per-task_type p95 baselines.
-P95_WINDOW_DAYS = 14
-
-# Sparkline window rendered by the dashboard widget.
-DASHBOARD_WINDOW_DAYS = 7
-
-NEAR_MISSES_TABLE = "near_misses"
-
-SPARKLINE_BARS = " .:-=+*#%@"
-
-# --------------------------------------------------------------------------- #
-# Composite quality-scoring layer
-# --------------------------------------------------------------------------- #
-
-# Weights of the composite quality score.  They must sum to 1.0.
-QUAL
+from dataclasses import dataclass, field, as

@@ -193,14 +193,14 @@ outcome_schema:
       on_missing: block_close           # task cannot be closed without the field
 
 # -----------------------------------------------------------------------------
-# PRE-FLIGHT / POST-TASK RULES
-# Runs before the first tool call and after completion respectively. The
-# pre-flight lookup short-circuits exploration when a high-confidence recipe
-# already exists; the post-task rule flags tail-latency outliers per task_type.
+# TEMPLATE PROMOTION
+# A signature that has succeeded repeatedly with zero retries is stable enough
+# to stop being planned free-form. Once such a signature reaches the promotion
+# threshold, its winning prompt is frozen into a template file under
+# templates/, and the dispatcher short-circuits planning for any task that
+# matches it. Every match is flagged on the task record so reuse is measurable
+# rather than inferred from the success rate alone.
 # -----------------------------------------------------------------------------
-preflight_rules:
-  on_task_start:
-    lookup:
-      pattern: task.type + ':' + hash(args.schema)
-      source: knowledge_base
-    on_hit:
+template_promotion:
+  threshold:
+    count_gte: 5                       # promotions are counted per signature

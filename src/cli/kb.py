@@ -15,15 +15,22 @@ subcommands:
         file it under. The entry is appended to `knowledge/base.jsonl`
         with a freshly minted id and `ingested_at` stamped to now.
 
-    python -m src.cli kb search <query> --top-k 5
-        Retrieve against `<query>` using BM25 over the store, falling back
-        to embedding cosine when an embedding is available for the corpus.
-        Each hit is printed as its score followed by its entry id,
-        highest score first; `--top-k 5` caps the result set.
+    python -m src.cli kb search <query>
+        Retrieve against `<query>` using BM25 over the concatenation of
+        each entry's `task_signature` and `prompt_used` fields, returning
+        the top 5 hits. Each hit is printed as its score followed by its
+        entry id, its reuse `count`, and its `last_used` timestamp, highest
+        score first.
+
+    python -m src.cli kb promote <id>
+        Mark the entry named by `<id>` as a template and write it out to
+        `templates/<task_type>.md`, with the `{{placeholders}}` in its body
+        substituted from the values supplied as input.
 
     python -m src.cli kb stats
-        Print the store census: entry count, tag histogram, last-ingest
-        date, and average body length.
+        Print the store census: entry count, the top 10 task_types by
+        count, and the reuse rate, computed as
+        tasks_that_matched_a_template / total tasks.
 
     python -m src.cli kb list [--type X] [--min-confidence 0.5]
         Enumerate the store. `--type X` restricts the listing to entries
@@ -34,13 +41,6 @@ subcommands:
     python -m src.cli kb show <id>
         Print one entry in full: intent, body, tags, confidence,
         hit_count, and `ingested_at`.
-
-    python -m src.cli kb promote <task_id>
-        Manually promote one execution trace into a knowledge entry: the
-        trace named by `<task_id>` is read from the task log and appended
-        to the store with its outcome as the body and a starting
-        confidence, so a single good run can be codified without retyping
-        it.
 
     python -m src.cli kb merge <id1> <id2>
         Fold two entries into one. The bodies are concatenated, the tags
@@ -64,8 +64,7 @@ Run with no arguments at all, `kb` prints a one-line summary of the
 store: total entries, average confidence, and the top 5 entries by
 `hit_count`.
 
-`kb search` is also wired into the task executor: before planning, the
-top-3 matching entries for the task description are injected into the
-system prompt, and the entry ids that were injected are logged as
-`retrieved_kb_ids` on the task record so retrieval is auditable after the
-fact.
+`kb search` is also wired into the task dispatcher: before execution, a
+matching template is injected into the system prompt, and the template
+that was injected is logged on the task record so retrieval is auditable
+after the fact.

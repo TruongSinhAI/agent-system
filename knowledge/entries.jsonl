@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-Seed the previously empty knowledge base (`knowledge/`) with a self-populating pipeline so that every completed task contributes a durable trace, recurring traces are merged into aggregates, and aggregates are periodically promoted into curated playbooks.
+Seed the previously empty knowledge base (`knowledge/`) with a self-populating pipeline so that every completed task contributes a durable trace, repeated traces collapse into a single counted entry, and the base is non-empty from the first run via a one-time backfill of today's run log.
 
 ## 2. Trace store
 
@@ -14,16 +14,15 @@ Seed the previously empty knowledge base (`knowledge/`) with a self-populating p
 ```json
 {
   "id": "tr_01JQZ8F2K4M9N6P3R5S7T8V0W1",
-  "ts": "2025-01-14T22:03:41.882Z",
   "task_type": "file_edit",
-  "normalized_prompt_hash": "sha256:9f2c1e7a4b0d3f68c5a1e9b7d2048f3c6a15b8e0d47c2f93a6b1e508d7c4a2f1",
-  "tools_used": ["read_file", "edit_file"],
-  "steps": 7,
+  "input_signature": "sha256:9f2c1e7a4b0d3f68c5a1e9b7d2048f3c6a15b8e0d47c2f93a6b1e508d7c4a2f1",
+  "prompt_used": "Refactor the error handling in src/kb/ingest.py to use a single-writer lock.",
+  "tools_called": ["read_file", "edit_file"],
   "duration_ms": 18422,
-  "tokens_in": 2870,
-  "tokens_out": 1440,
-  "output_artifact_ref": "artifacts/tr_01JQZ8F2K4M9N6P3R5S7T8V0W1.diff",
-  "tags": ["refactor", "error-handling", "python"]
+  "tokens": 4310,
+  "output_hash": "sha256:31b7c0d4e8a9f25610cc4d7b9a0e6f13d5287a4c0b9e3f618d2a75ce40b19f83",
+  "created_at": "2025-01-14T22:03:41.882Z",
+  "count": 1
 }
 ```
 
@@ -31,23 +30,34 @@ Seed the previously empty knowledge base (`knowledge/`) with a self-populating p
 
 | Field | Type | Rule |
 |---|---|---|
-| `id` | string | `tr_` + ULID; unique; primary key |
-| `ts` | string | ISO-8601 UTC, millisecond precision |
+| `id` | string | `tr_` + ULID; unique; primary key of the entry |
 | `task_type` | string | Closed vocabulary: `file_edit`, `search`, `refactor`, `test_run`, `review`, `generate`, `migrate`, `other` |
-| `normalized_prompt_hash` | string | `sha256:` + hex of the normalized prompt (trimmed, whitespace collapsed, paths lowercased); second half of the dedup key with `task_type` |
-| `tools_used` | string[] | Ordered, de-duplicated tool names as invoked |
-| `steps` | int | Count of executed tool calls |
+| `input_signature` | string | `sha256:` + hex of the normalized input (trimmed, whitespace collapsed, paths lowercased) |
+| `prompt_used` | string | Verbatim prompt text as sent to the model |
+| `tools_called` | string[] | Ordered, de-duplicated tool names as invoked |
 | `duration_ms` | int | Wall clock, task start → success signal |
-| `tokens_in` | int | Prompt tokens |
-| `tokens_out` | int | Completion tokens |
-| `output_artifact_ref` | string \| null | Repo-relative path or content URI of the artifact produced; `null` when the task produced none |
-| `tags` | string[] | 0–8 lowercase hyphenated labels |
+| `tokens` | int | Total tokens consumed (prompt + completion) |
+| `output_hash` | string \| null | `sha256:` + hex of the produced artifact's bytes; `null` when the task produced none |
+| `created_at` | string | ISO-8601 UTC, millisecond precision |
+| `count` | int | Number of tasks collapsed into this entry; `1` for a first sighting, incremented on every repeat |
 
-### 2.3 Write contract — auto-ingest hook
+### 2.3 Dedupe step — normalized task signature
+
+- Before appending, the writer computes a normalized task signature: `task_type` + the first 80 characters of the input + the sorted tool set.
+- The signature is matched against existing entries. A match means the task is a repeat: the writer increments that entry's `count` and rewrites the line in place instead of appending a new one.
+- No match appends a new entry with `count: 1`.
+- Repeated tasks therefore collapse into one entry rather than accumulating parallel lines.
+
+### 2.4 Write contract — auto-ingest hook
 
 - The hook is registered on the task-completion path (`src/kb/ingest.py::append_entry`, wired from the runner's `on_task_success` callback). Nothing appends to `entries.jsonl` directly.
 - The hook fires exactly once per finished task, after the success signal and before the runner returns.
 - Write only on **successful** completion (exit status 0 / explicit success signal). Failures, cancellations, and timeouts are not recorded.
 - Writes are atomic: serialize to `knowledge/.tmp/<id>.jsonl`, `fsync`, then append + rename under a single-writer lock (`knowledge/.lock`).
 - Hook failures are non-fatal: they are logged to `knowledge/.ingest_errors.log` and never fail the task.
-- `tokens_in` + `tokens
+
+### 2.5 Backfill
+
+- Today's 349 tasks are replayed from the run log through the same writer, so the base is not empty at first use.
+- Backfilled entries carry the same schema and are subject to the same dedupe step, so repeats within the run log collapse and increment `count` rather than duplicating lines.
+- Backfill runs once, before the first live task, and is idempotent: re-running it against an already-seeded store produces no new entries.
