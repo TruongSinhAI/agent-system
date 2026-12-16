@@ -87,3 +87,16 @@ The hook captures one JSON line per completed task with the following wire field
 ## 3. Dedup pass
 
 **Path:** `knowledge/aggregates.jsonl` — append-only JSON Lines
+
+## 4. Signature store
+
+**Path:** `knowledge/signatures.jsonl`
+**Format:** append-only JSON Lines, one object per line, UTF-8, no trailing blank lines.
+
+### 4.1 Fixed schema
+
+The store has a fixed, closed schema. No field may be added, renamed, or removed without a migration that rewrites every line.
+
+```json
+{
+  "id": "sg_01JQZ8F2K4M9N

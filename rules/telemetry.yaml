@@ -1,20 +1,50 @@
-```python
-"""Degenerate signal detection for the reporting pipeline.
+"""Degenerate signal detection and soft-failure capture for the reporting pipeline.
 
 When a reporting window reports success_rate == 1.0 and failed_tasks == 0
 three times in a row, pass/fail metrics carry no information any more.  The
 reporter then switches to quality metrics: p50/p95 latency, retry count,
 token/cost per task, and manual-override count.  A WARNING line is emitted so
 operators know the dashboard changed mode.
+
+Alongside hard failures we also capture *soft* failures: tasks that did not
+fail outright but showed a degradation signal.  A task is a soft failure when
+it (a) retried at least once, (b) exceeded the p95 latency budget for its task
+type, (c) returned a self-confidence below 0.7, or (d) required human
+clarification.  Soft failures are appended to `logs/soft_failures.jsonl` using
+the exact same record schema as hard failures (`logs/hard_failures.jsonl`), so
+both files can be replayed by the same tooling.  The daily report no longer
+leads with a bare success rate; it reports
+`hard failures: N, soft failures: M`.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Iterable, List, Sequence
+import json
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence
 
 SATURATION_THRESHOLD = 3
 WARNING_LINE = "success rate is saturated; switching to quality metrics"
+
+HARD_FAILURE_LOG = Path("logs/hard_failures.jsonl")
+SOFT_FAILURE_LOG = Path("logs/soft_failures.jsonl")
+
+SELF_CONFIDENCE_MIN = 0.7
+
+# p95 latency budget per task type; unknown task types fall back to "default".
+P95_LATENCY_BUDGET_MS: Dict[str, float] = {
+    "default": 2500.0,
+    "retrieval": 1200.0,
+    "summarisation": 4000.0,
+    "code_generation": 9000.0,
+}
+
+RETRY_REASON = "retried"
+LATENCY_REASON = "p95_latency_exceeded"
+CONFIDENCE_REASON = "low_self_confidence"
+CLARIFICATION_REASON = "human_clarification"
 
 
 @dataclass
@@ -30,72 +60,21 @@ class Window:
 
 
 @dataclass
-class DegenerateSignalTracker:
-    """Tracks consecutive saturated windows and the resulting report mode."""
+class TaskRecord:
+    """Record schema shared by hard failures and soft failures."""
 
-    threshold: int = SATURATION_THRESHOLD
-    consecutive_saturated: int = 0
-    quality_mode: bool = False
-    _mode_switched: bool = field(default=False, init=False)
+    task_id: str
+    task_type: str
+    ts: str
+    success: bool
+    retried: bool
+    retries: int
+    latency_ms: float
+    self_confidence: float
+    human_clarification: bool
+    reason: str = ""
+    window_success_rate: float = 0.0
+    window_failed_tasks: int = 0
 
-    def _is_saturated(self, window: Window) -> bool:
-        return window.success_rate == 1.0 and window.failed_tasks == 0
-
-    def observe(self, window: Window) -> List[str]:
-        """Record a window and return any WARNING lines to emit."""
-        warnings: List[str] = []
-
-        if self._is_saturated(window):
-            self.consecutive_saturated += 1
-        else:
-            self.consecutive_saturated = 0
-            if self.quality_mode:
-                self.quality_mode = False
-                self._mode_switched = False
-
-        if (
-            not self._mode_switched
-            and self.consecutive_saturated >= self.threshold
-        ):
-            self.quality_mode = True
-            self._mode_switched = True
-            warnings.append(f"WARNING: {WARNING_LINE}")
-
-        return warnings
-
-    def observe_all(self, windows: Iterable[Window]) -> List[str]:
-        warnings: List[str] = []
-        for window in windows:
-            warnings.extend(self.observe(window))
-        return warnings
-
-
-def render_report(windows: Sequence[Window],
-                  tracker: DegenerateSignalTracker | None = None) -> str:
-    """Render the report for `windows`, honouring the degenerate signal rule."""
-    tracker = tracker or DegenerateSignalTracker()
-    lines: List[str] = tracker.observe_all(windows)
-
-    if tracker.quality_mode:
-        for window in windows:
-            lines.append(
-                "quality: p50={p50:.1f}ms p95={p95:.1f}ms retries={r} "
-                "tokens/task={t:.2f} cost/task={c:.4f} overrides={o}".format(
-                    p50=window.p50_latency_ms,
-                    p95=window.p95_latency_ms,
-                    r=window.retry_count,
-                    t=window.tokens_per_task,
-                    c=window.cost_per_task,
-                    o=window.manual_overrides,
-                )
-            )
-    else:
-        for window in windows:
-            lines.append(
-                "pass/fail: success_rate={s:.4f} failed={f}".format(
-                    s=window.success_rate, f=window.failed_tasks
-                )
-            )
-
-    return "\n".join(lines)
-```
+    def to_json(self) -> str:
+        return json.dumps(asdict(self
