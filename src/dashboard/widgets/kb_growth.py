@@ -30,6 +30,12 @@ import React, { useEffect, useMemo, useState } from "react";
  *     (d) mean duration_ms for KB-assisted vs. cold-start tasks rendered as
  *     a paired bar chart. Registered in `src/dashboard/registry.py` under the
  *     'Learning' section (see KB_COMPOUNDING_REGISTRY_ENTRY).
+ *  9. Knowledge Velocity: 30-day sparkline of KB entries added / merged /
+ *     archived per day, top 5 strategies by times_used, a coverage bar for
+ *     the share of today's 141 tasks that matched an existing KB entry vs.
+ *     ran cold, and the median duration_ms for KB-matched vs. cold tasks.
+ *     The same payload is exposed at `GET /api/kb/stats` for external
+ *     monitoring (see KB_STATS_ENDPOINT).
  *
  * Routing: mounted at /dashboard#kb (see DASHBOARD_KB_ANCHOR).
  * Digest:  rendered into the daily digest email via buildKbDigestSection(),
@@ -130,4 +136,36 @@ export interface KbGrowthPoint {
 /** One task type in the volume bar chart. */
 export interface TaskTypeVolume {
   /** Task type slug, e.g. "refund_triage" */
-  task
+  taskType: string;
+  /** Number of tasks of this type in the window */
+  volume: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* Knowledge Velocity                                                  */
+/* ------------------------------------------------------------------ */
+
+/** Anchor used by the dashboard router to deep-link the Knowledge Velocity panel. */
+export const KB_VELOCITY_ANCHOR = "kb-velocity";
+
+/** Window rendered by the Knowledge Velocity sparkline. */
+export const KB_VELOCITY_WINDOW_DAYS = 30;
+
+/** Strategy leaderboard is capped to this many rows. */
+export const KB_VELOCITY_STRATEGY_LIMIT = 5;
+
+/** Tasks executed today, used as the denominator of the coverage bar. */
+export const KB_VELOCITY_TASKS_TODAY = 141;
+
+/** Endpoint exposing the identical Knowledge Velocity payload. */
+export const KB_STATS_ENDPOINT = "/api/kb/stats";
+
+/** One day of the Knowledge Velocity sparkline. */
+export interface KbVelocityPoint {
+  /** ISO date (YYYY-MM-DD) */
+  date: string;
+  /** Entries added on this day */
+  added: number;
+  /** Entries merged into an existing entry on this day */
+  merged: number;
+  /** Entries archived on this day */

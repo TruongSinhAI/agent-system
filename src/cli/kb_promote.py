@@ -17,9 +17,12 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote [--min-uses 3] [--min-success 0.9]
     agent kb promote [--min-uses 3] [--min-success 0.9] --dry-run
     agent kb promote [--min-count 3] [--window 7d] [--dry-run]
+    agent kb promote --min-uses 3 --top 10
     agent kb demote --stale-days 90
+    agent kb demote --stale-days 30
     agent kb prune --stale 90d
     agent kb prune --stale-days 90
+    agent kb export --format json
     agent kb retire <entry_id> --reason <text>
     agent kb stats
 
@@ -88,39 +91,3 @@ instruction derived from the aggregated plan steps.  Candidates are capped at
     agent kb promote --min-hits 10 --top 5
     agent kb promote --apply
 
-Output goes to `proposals/promoted_rules.md`, with one block per candidate
-signature and a `<!-- promote: yes|no -->` marker that a reviewer flips to
-accept or reject the entry.  `kb promote --apply` then appends every entry
-marked `yes` to `rules/promoted.md` and records the source entry IDs behind
-each accepted rule, so the provenance of every promoted instruction survives
-the review.
-
-Supporting flags for the proposal form:
-
-    --min-hits <n>  minimum hit_count for a signature to be proposed
-                    (default 5)
-    --top <n>       maximum number of signatures to propose, by hit count
-                    (default 20)
-    --apply         append the entries marked `<!-- promote: yes -->` in
-                    proposals/promoted_rules.md to rules/promoted.md and
-                    record their source entry IDs
-
-`kb promote` has a fourth, windowed trace form that works from recent task
-traces instead of curated entries.  It reads the traces from the last
-`--window` (default `7d`), clusters them by `task_type` plus a normalized
-tool-call sequence (arguments and ids stripped, order preserved), and for
-every cluster with at least `--min-occurrences` (default 3) traces and a 100%
-success rate, drafts a knowledge entry through a distillation prompt.  The
-drafts are printed as a diff for review, and the accepted ones are appended to
-`knowledge/base.jsonl` carrying their confidence score and the evidence
-`task_ids` that produced them.
-
-    agent kb promote --window 7d --min-occurrences 3
-    agent kb promote --window 30d --min-occurrences 5 --dry-run
-
-Supporting flags for the windowed form:
-
-    --window <d>            trace window to read from (default 7d)
-    --min-occurrences <n>   minimum traces in
-
-`kb promote` has a fifth,

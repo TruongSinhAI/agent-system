@@ -100,3 +100,32 @@ the tools used in order, wall-clock latency, token cost, and a one-line outcome 
 
     {
       "id":          "kn_01J
+
+Automatic knowledge-capture hook
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A fourth hook runs after every successful task and captures a distilled, reusable learning rather
+than a raw record. It extracts five things from the completed run -- ``task_type``, an
+``inputs_hash`` over the normalized request, the ``tool_sequence`` actually taken, wall-clock
+``duration``, and an ``output_signature`` over the result shape -- and writes a distilled entry to
+the knowledge base::
+
+    {
+      "id":                "kn_01JQZ...",
+      "category":          "apply_edit",
+      "trigger_pattern":   "apply edit to {file} then run pytest -k edit",
+      "winning_strategy":  "read_file → apply_edit → run_shell; re-run pytest with -k edit after apply",
+      "tool_chain":        ["read_file", "apply_edit", "run_shell"],
+      "avg_duration_ms":   2914,
+      "times_used":        1,
+      "last_used":         "2024-05-14T09:12:44Z",
+      "confidence":        0.55
+    }
+
+``category`` is the task type; ``trigger_pattern`` is the normalized intent that would have selected
+this plan; ``winning_strategy`` is the plan that won selection, kept as one line; ``tool_chain`` is
+the ordered tool sequence; ``avg_duration_ms`` is the running mean of ``duration`` over the entries
+merged into this row; ``times_used`` and ``last_used`` track how often and how recently the pattern
+fired; ``confidence`` starts at 0.55 and rises with repetition.
+
+Deduplication is by ``trigger_pattern`` similarity, not by exact key. A new capture is embedded and
