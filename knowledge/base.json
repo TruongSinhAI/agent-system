@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-The knowledge base starts empty. This document defines the seeded schema that bootstraps it, the auto-captured success-pattern store that keeps it growing, the clustering rule that collapses raw task records into starter entries, the build step that regenerates the file from the task log, the weekly compaction job that archives dead entries and promotes hot ones, the mandatory retrieval pre-flight that injects matching entries into the system prompt, and the CLI surface used to seed, rebuild, compact, and refresh it.
+The knowledge base starts empty. This document defines the seeded schema that bootstraps it, the five starter entries written at bootstrap, the auto-captured success-pattern store that keeps it growing, the clustering rule that collapses raw task records into starter entries, the build step that regenerates the file from the task log, the weekly compaction job that archives dead entries and promotes hot ones, the mandatory retrieval pre-flight that injects matching entries into the system prompt, and the CLI surface used to seed, rebuild, compact, and refresh it.
 
 ## 2. Auto-seed trigger
 
@@ -19,100 +19,56 @@ The knowledge base is initialized with a seeded schema and a top-level `patterns
 
 ```json
 {
-  "key": "string — stable cluster key derived from task_type + tool_call_signature",
-  "value": "object — the payload: winning_approach, params_that_worked, avg_latency_ms",
-  "version": 0,
-  "hits": 0,
-  "misses": 0,
-  "last_hit_at": "ISO-8601 timestamp of the most recent successful matching task",
-  "ttl_days": 0,
-  "provenance": "string — origin of the entry: seed | task:<id> | promoted | compacted"
+  "id": "string — stable entry id, e.g. kb-taxonomy-edit, kb-snippet-rg, kb-env-paths",
+  "kind": "taxonomy | snippet | environment | pitfall | glossary",
+  "title": "string — human-readable entry title",
+  "body": "string — the payload: expected steps per task type, verified command snippets, environment facts, pitfall notes, or term definitions",
+  "tags": ["string — normalized task_type and tool_call_signature tokens used for matching"],
+  "source_task_id": "string — task that produced or seeded the entry: seed | task:<id>",
+  "confidence": 0.0,
+  "created_at": "ISO-8601 timestamp of first write",
+  "last_used_at": "ISO-8601 timestamp of the most recent successful matching task",
+  "use_count": 0
 }
 ```
 
-- `key` is the cluster key: normalized `task_type` combined with the normalized `tool_call_signature`; it is stable across appends and promotions.
-- `value` carries the cluster payload: `winning_approach` (the tool chain that succeeded most often), `params_that_worked` (normalized parameters seen in successful runs), and `avg_latency_ms` (running mean latency across matching tasks).
-- `version` increments on every in-place mutation of `value`, so stale prompt injections can be detected and superseded.
-- `hits` counts only successful observations; `misses` counts failed or empty-result observations against the same key.
-- `last_hit_at` is refreshed on every successful matching append and drives the archive window.
-- `ttl_days` is the per-entry decay window; entries not hit within `ttl_days` of `last_hit_at` are eligible for compaction.
-- `provenance` records where the entry came from, so seeded, task-derived, promoted, and compacted entries can be traced and re-seeded.
+- `id` is the stable entry key: normalized `task_type` combined with the normalized `tool_call_signature` for task-derived entries, or a fixed slug for the five starter entries; it is stable across appends and promotions.
+- `kind` fixes the entry's role in the store and is one of the five seeded kinds, so taxonomy, snippet, environment, pitfall, and glossary entries can be retrieved and ranked separately.
+- `body` carries the payload for that kind: expected steps, verified commands, paths/versions/credential locations, known pitfalls, or glossary definitions.
+- `tags` carries the normalized `task_type` and `tool_call_signature` tokens used for matching and clustering.
+- `source_task_id` records where the entry came from, so seeded, task-derived, promoted, and compacted entries can be traced and re-seeded.
+- `confidence` is the per-entry trust score, raised on successful matching appends and lowered on failures.
+- `created_at` is fixed at first write; `last_used_at` is refreshed on every successful matching append and drives the archive window.
+- `use_count` counts only successful observations; failed or empty-result observations against the same id lower `confidence` without incrementing it.
 
 ## 4. Normalized record on every completed task
 
 After every task completion, the runner writes one normalized record into `patterns`, capturing task type + tool chain + outcome:
 
-- Task type is normalized and folded into `key`.
-- The tool chain is written in invocation order and used to derive the `tool_call_signature` half of `key`.
-- The outcome (success or failure) decides whether `hits` or `misses` increments, whether `version` is bumped, and whether `last_hit_at` is refreshed; a failed run increments `misses` and does not count toward promotion.
-- Matching is done on `key`; a match updates the existing entry in place, a miss creates a new one with `version: 1` and `provenance: "task:<id>"`.
+- Task type is normalized and folded into `tags`.
+- The tool chain is written in invocation order and used to derive the `tool_call_signature` half of `tags`.
+- The outcome (success or failure) decides whether `use_count` increments, whether `confidence` is raised or lowered, and whether `last_used_at` is refreshed; a failed run lowers `confidence` and does not count toward promotion.
+- Matching is done on `id`; a match updates the existing entry in place, a miss creates a new one with `use_count: 1`, `confidence` at the initial value, and `source_task_id: "task:<id>"`.
 
 ## 5. Clustering and promote rule
 
 Immediately after each append, the promote rule runs over `patterns`:
 
 - Task records are clustered by `task_type` + `tool_call_signature`; one entry is stored per cluster.
-- A cluster is converted into a named, reusable entry once it has been observed successfully `hits >= 5` times.
-- Promotion writes a named entry carrying `key`, `value`, `version`, `hits`, `misses`, `last_hit_at`, `ttl_days`, and `provenance: "promoted"`, and marks the source cluster as promoted.
-- Clusters below `hits = 5` remain raw captured patterns until they reach the threshold.
-- `ttl_days` is assigned at promotion time from the cluster's observed cadence; entries with no recent hit decay toward archive eligibility.
+- A cluster is converted into a named, reusable entry once it has been observed successfully `use_count >= 5` times.
+- Promotion writes a named entry carrying `id`, `kind`, `title`, `body`, `tags[]`, `source_task_id`, `confidence`, `created_at`, `last_used_at`, and `use_count`, and marks the source cluster as promoted.
+- Clusters below `use_count = 5` remain raw captured patterns until they reach the threshold.
+- `kind` is assigned at promotion time from the cluster's dominant payload; entries with no recent hit decay toward archive eligibility.
 
 ## 6. Bootstrap seed
 
-The store is seeded once at bootstrap so it is never empty again:
+The store is seeded once at bootstrap so it is never empty again. Five starter entries are written into `knowledge/base.json`, each using the seeded schema in section 3 with `source_task_id: "seed"`:
 
-- Source: today's `1167` successful tasks.
-- Cluster those task records by `task_type` + `tool_call_signature`.
-- Store one entry per cluster, written with the seeded schema in section 3, and write the first `20`–`50` starter entries into `knowledge/base.json` with `provenance: "seed"`.
-- Subsequent appends and promote passes extend the store beyond those starter entries.
+1. `kb-taxonomy` — `kind: "taxonomy"` — task-type taxonomy with the expected steps per type.
+2. `kb-snippets` — `kind: "snippet"` — verified tool/command snippets that succeeded today.
+3. `kb-environment` — `kind: "environment"` — environment facts: paths, versions, and credential locations.
+4. `kb-pitfalls` — `kind: "pitfall"` — known pitfalls list.
+5. `kb-glossary` — `kind: "glossary"` — glossary of domain terms.
 
-## 7. Build step
-
-`scripts/seed_kb.py` regenerates `knowledge/base.json` from the task log so the seed is reproducible:
-
-- Reads the JSONL task log, filters to successful tasks, clusters by `task_type` + `tool_call_signature`, and emits one entry per cluster using the seeded schema.
-- Deterministic: the same log produces the same file, so the seed can be rebuilt at any time.
-- Wired into the build as a step that runs before the knowledge base is consumed.
-
-## 8. Weekly compaction job
-
-`jobs/kb_compact.py` runs weekly over `knowledge/base.json` and performs two passes:
-
-- Archive pass: any entry with `hits == 0` and `last_hit_at` older than `30` days is moved out of `knowledge/base.json` into `.kb/archive.jsonl`, retaining `key`, `version`, `misses`, `last_hit_at`, and `provenance` so the entry can be resurrected if the cluster reappears.
-- Promote pass: any entry with `hits > 10` is copied into `knowledge/hot.json`, preserving `key`, `value`, `version`, `hits`, `misses`, `last_hit_at`, `ttl_days`, and `provenance`; the copy is tagged `provenance: "promoted"` and the source entry is left in place.
-- `knowledge/hot.json` is loaded into the system prompt at startup, ahead of the retrieval pre-flight, so hot entries are always available without a query.
-- The job is idempotent: re-running it on an unchanged store produces no further moves, and archived entries are never re-seeded automatically.
-
-## 9. Retrieval pre-flight
-
-Retrieval is a mandatory pre-flight step before execution:
-
-- The runner queries `patterns` for the current task and injects the top-3 matching entries into the system prompt before execution.
-- Ranking uses `key` match first, then `hits`, then `last_hit_at`.
-- Entries loaded from `knowledge/hot.json` at startup are injected ahead of query results and are not duplicated by the top-3 selection.
-- No task executes without this pre-flight; an empty result set is injected as an explicit "no matching pattern" marker rather than skipping the step.
-
-## 10. CLI
-
-```
-kb seed --from-log logs/tasks.jsonl --min-count 5
-```
-
-Flags:
-
-- `--from-log <path>` — JSONL task log to read (default `logs/tasks.jsonl`)
-- `--min-count <n>` — only clusters observed successfully at least `n` times are promoted to named entries (default `5`)
-- `--out <path>` — destination knowledge base (default `knowledge/base.json`)
-- `--limit <n>` — cap on entries written (default: unlimited)
-
-```
-python scripts/seed_kb.py --from-log logs/tasks.jsonl --out knowledge/base.json
-```
-
-Rebuilds the seeded knowledge base from the task log; deterministic and safe to re-run.
-
-```
-python jobs/kb_compact.py --base knowledge/base.json --hot knowledge/hot.json --archive .kb/archive.jsonl --idle-days 30 --promote-above 10
-```
-
-Runs the weekly compaction pass: archives entries with `hits == 0` for `--idle-days` (default `30`) and promotes entries with `hits > --promote-above` (default `10`) into the hot file loaded at startup.
+- Source: today's `1167` successful tasks, clustered by `task_type` + `tool_call_signature`.
+- Store one entry per cluster, written with the seeded schema in section 3, alongside the five starter

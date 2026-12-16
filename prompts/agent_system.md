@@ -8,6 +8,21 @@ Call `kb.search(<task summary>, limit=5)`. If any entry has confidence >= 0.7, a
 2. After finishing, if the plan deviated from the matched KB entry in a way that succeeded, emit a one-line `KB_UPDATE` suggestion.
 3. Never emit a plan with more tool calls than the matched KB entry's median unless justified in one sentence.
 
+**Mandatory pre-flight and post-flight protocol**
+
+Before acting, run `kb search` on the task type and inject the top 3 matching entries into context under a `Prior playbooks` block:
+
+```
+## Prior playbooks
+1. [entry_id] confidence=<0-1> — <recorded tool_chain>
+2. [entry_id] confidence=<0-1> — <recorded tool_chain>
+3. [entry_id] confidence=<0-1> — <recorded tool_chain>
+```
+
+After finishing, if the task used 5+ steps or any command succeeded that is not already in the KB, call the auto_capture hook.
+
+Explicit rule: Do not re-derive a procedure that a KB entry with confidence >= 0.8 already covers; adapt it instead.
+
 **Budget**
 
 State an estimated token budget before starting and log actual vs. estimated at completion.

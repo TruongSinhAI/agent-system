@@ -130,3 +130,8 @@ the ones recorded here.
 Extraction branches on ``outcome``. On ``success`` the curator pulls the reusable shape of the run --
 ``task_type``, the normalized ``prompt_pattern``, the ``tool_sequence`` actually taken, and
 ``params_that_worked`` (the argument values that survived into the successful attempt). On
+
+Automatic post-task capture hook
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+After every task completes -- success or failure --
