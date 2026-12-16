@@ -68,6 +68,25 @@ __all__ = [
     "THROUGHPUT_DROP",
     "SILENT_STALL",
     "KB_STARVATION",
+    "UNVERIFIED_STATUS",
+    "SUCCESS_STATUS",
+    "TASKS_PER_DAY",
+    "SILENT_WINDOW_DAYS",
+    "EXPECTED_TASKS",
+    "MIN_PLAUSIBLE_DURATION_MS",
+    "DURATION_OUTFAR_FACTOR",
+    "UNVERIFIED_RATE_MAX",
+    "SilentFailureFlag",
+    "SilentFailureReason",
+    "SILENT_FAILURE_RULES",
+    "flag_empty_output",
+    "flag_duration_outlier",
+    "flag_unverified_readback",
+    "detect_silent_failures",
+    "route_status",
+    "unverified_rate",
+    "check_unverified_rate",
+    "silent_failure_report",
 ]
 
 
@@ -95,3 +114,14 @@ class Severity(IntEnum):
     def lamp(self) -> str:
         return {
             Severity.INFO: "[..]  ",
+            Severity.GREEN: "[OK]  ",
+            Severity.AMBER: "[!!]  ",
+            Severity.RED: "[XX]  ",
+            Severity.UNKNOWN: "[??]  ",
+        }[self]
+
+
+# --------------------------------------------------------------------------- #
+# Silent-failure guard
+# --------------------------------------------------------------------------- #
+# A run that reports *zero* failures is not automatically healthy. 
