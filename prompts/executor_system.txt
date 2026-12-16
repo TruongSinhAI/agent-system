@@ -1,0 +1,51 @@
+"""Executor: plan-and-act loop with knowledge-context injection."""
+
+from __future__ import annotations
+
+from typing import Iterable, List
+
+from core.knowledge import KnowledgeStore
+
+CONTEXT_INJECTION = """\
+## Context Injection
+
+Before planning, you will receive a KNOWLEDGE section containing up to 5
+relevant prior entries. Apply them when choosing tools and parameters.
+If an entry contradicts your plan, prefer the entry and note the deviation
+in your summary. If you discover a new reusable fact not covered by any
+entry, append it as a FINAL_LINE: LEARNING: <fact>.
+"""
+
+
+def render_knowledge_section(entries: Iterable[str]) -> str:
+    """Render retrieved entries under a KNOWLEDGE header.
+
+    Returns an empty string when there is nothing to show, so the section is
+    skipped entirely rather than emitted as an empty header.
+    """
+    rendered = [line for line in (e.strip() for e in entries) if line]
+    if not rendered:
+        return ""
+    body = "\n".join(f"- {line}" for line in rendered)
+    return f"## KNOWLEDGE\n{body}\n"
+
+
+def build_prompt(task_text: str, store: KnowledgeStore) -> str:
+    """Compose the executor prompt, injecting retrieved knowledge when present."""
+    entries: List[str] = store.retrieve(task_text, k=5)
+    knowledge = render_knowledge_section(entries)
+    parts = [CONTEXT_INJECTION]
+    if knowledge:
+        parts.append(knowledge)
+    parts.append(f"## TASK\n{task_text}\n")
+    return "\n".join(parts)
+
+
+def execute(task_text: str, store: KnowledgeStore) -> str:
+    """Retrieve context, then plan and act against the task."""
+    prompt = build_prompt(task_text, store)
+    return run_plan(prompt)
+
+
+def run_plan(prompt: str) -> str:  # pragma: no cover - delegated to planner
+    raise NotImplementedError
