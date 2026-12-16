@@ -159,8 +159,4 @@ Before finishing, emit a JSON block with the following fields:
 - `ambiguity_encountered` — a boolean plus text: `true`/`false` and a short
   description of the ambiguity (or `null`/empty text if none was encountered).
 - `reusable_pattern` — one sentence describing the reusable pattern applied, or
-  `null` if none applies.
-
-```json
-{
-  "confidence": 0.0,
+  `null` if none applies

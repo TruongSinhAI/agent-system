@@ -132,10 +132,4 @@ object per line) and are exposed by `kbase metrics --window 7d`, which renders
 baseline and exits non-zero when p95 duration or retry rate rises >25%, so it
 can be wired into CI/cron.
 
-QualityMetrics collector (added): a collector that records the non-binary
-signals of every task execution, independent of the success flag:
-  * duration_ms   -- wall-clock duration of the task
-  * token_count   -- tokens consumed (prompt + completion)
-  * tool_call_count -- tool calls issued by the task
-  * retry_count   -- retries within a single task
-  * clean_run    
+QualityMetrics collector (added

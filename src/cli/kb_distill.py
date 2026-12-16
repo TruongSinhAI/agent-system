@@ -83,18 +83,33 @@ Exit status: the command exits non-zero if the distill job produced zero
 new playbooks for 14 consecutive days, signalling that the capture loop
 has gone quiet.
 
-``kb stats``
-------------
+``kb distill`` — bootstrap from execution history
+-------------------------------------------------
 
-``kb stats`` prints, from the same module:
+``kb distill [--days 30] [--min-support 3] [--apply]``
 
-* total entry count in ``knowledge/patterns.jsonl``;
-* the top 10 task types by volume;
-* playbook coverage percentage (task types with a playbook in
-  ``knowledge/playbooks/`` over task types with at least one entry).
+Bootstraps the empty knowledge base from execution history.
 
-Registration
-------------
+Pipeline:
 
-``distill``, ``promote``, ``reject`` and ``stats`` are registered in the
-main CLI entrypoint alongside the existing commands.
+1. read ``metrics/task_log.jsonl`` for the window (default ``--days 30``);
+2. group tasks by ``task_type`` and by normalized tool-call sequence
+   signature;
+3. for each group with support ``>= --min-support`` (default 3) emit a
+   candidate entry:
+
+   ``{id, kind: 'pattern'|'pitfall'|'procedure', claim, evidence: [task_ids], support_count, first_seen, last_seen, confidence}``;
+
+4. for groups whose ``retry_rate`` or p95 latency exceeds 1.5x the
+   global median, emit a ``pitfall`` candidate instead;
+5. write candidates to ``knowledge/inbox.jsonl`` and print a summary
+   table.
+
+With ``--apply``, promote inbox entries into
+``knowledge/entries/<kind>/<id>.md`` and move the inbox rows to
+``knowledge/inbox_archive.jsonl``.
+
+Flags:
+
+* ``--days 30`` — window of execution history to mine;
+* ``--min-support
