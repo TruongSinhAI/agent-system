@@ -1,0 +1,163 @@
+```python
+#!/usr/bin/env python3
+"""kb - operator knowledge-base CLI.
+
+Subcommands
+-----------
+  kb query <task description>   print top-k prior records (duration/cost) + runtime estimate
+  kb capture --task-id X --note "..."   append a manual learning
+  kb stats                      entry count, growth/day, top 10 task_types, median duration per type
+  kb prune --older-than 90d --min-similarity 0.6   compact near-duplicate records
+  kb report [--date YYYY-MM-DD] daily report; KB growth is a tracked KPI next to task count
+
+Storage is a JSON-lines file (default $KB_PATH or ~/.kb/records.jsonl); one record per line so
+appends are O(1) and pruning can rewrite atomically. No third-party dependencies.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from statistics import median
+
+STORE_DEFAULT = Path(os.environ.get("KB_PATH", Path.home() / ".kb" / "records.jsonl"))
+STOPWORDS = {
+    "a", "an", "the", "and", "or", "for", "to", "of", "in", "on", "with", "by",
+    "is", "are", "was", "be", "it", "that", "this", "from", "as", "at", "into",
+}
+TOKEN_RE = re.compile(r"[a-z0-9]+")
+DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhdw])\s*$", re.IGNORECASE)
+UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+# --------------------------------------------------------------------------- store
+
+def store_path() -> Path:
+    return Path(os.environ.get("KB_PATH", STORE_DEFAULT))
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def parse_ts(value):
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def load_records(path: Path | None = None):
+    path = path or store_path()
+    if not path.exists():
+        return []
+    out = []
+    with path.open("r", encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                print(f"kb: skipping malformed line {lineno} in {path}", file=sys.stderr)
+                continue
+            rec["_ts"] = parse_ts(rec.get("created_at"))
+            out.append(rec)
+    return out
+
+
+def save_records(records, path: Path | None = None) -> None:
+    path = path or store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".kb-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            for rec in records:
+                rec = {k: v for k, v in rec.items() if k != "_ts"}
+                fh.write(json.dumps(rec, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def append_record(rec, path: Path | None = None) -> None:
+    path = path or store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, sort_keys=True) + "\n")
+
+
+# --------------------------------------------------------------------------- text utils
+
+def tokens(text: str):
+    return {t for t in TOKEN_RE.findall((text or "").lower()) if t not in STOPWORDS and len(t) > 1}
+
+
+def similarity(a: str, b: str) -> float:
+    ta, tb = tokens(a), tokens(b)
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
+
+
+def parse_duration(spec: str) -> timedelta:
+    m = DURATION_RE.match(spec or "")
+    if not m:
+        raise argparse.ArgumentTypeError(f"bad duration {spec!r}; use e.g. 90d, 12h, 30m")
+    return timedelta(seconds=float(m.group(1)) * UNIT_SECONDS[m.group(2).lower()])
+
+
+def fmt_seconds(secs) -> str:
+    if secs is None:
+        return "n/a"
+    secs = float(secs)
+    if secs < 90:
+        return f"{secs:.0f}s"
+    if secs < 5400:
+        return f"{secs / 60:.1f}m"
+    return f"{secs / 3600:.1f}h"
+
+
+def fmt_money(v) -> str:
+    return "n/a" if v is None else f"${float(v):,.2f}"
+
+
+def rec_text(rec) -> str:
+    return " ".join(str(rec.get(k, "")) for k in ("task", "description", "note", "task_type"))
+
+
+# --------------------------------------------------------------------------- query
+
+def cmd_query(args) -> int:
+    records = load_records()
+    if not records:
+        print("kb: knowledge base is empty; nothing to estimate from.")
+        return 1
+    q = " ".join(args.description)
+    scored = sorted(
+        ((similarity(q, rec_text(r)), r) for r in records),
+        key=lambda p: (-p[0], p[1].get("created_at") or ""),
+    )[: max(1, args.top)]
+    scored = [p for p in scored if p[0] > 0] or scored[: max(1, args.top)]
+
+    print(f"kb query: {len(scored)} of {len(records)} records for {q!r}\n")
+    durations, costs = [], []
+    for i, (sim, r) in enumerate(scored, 1):
+        dur = r.get("duration_s")
+        cost = r.get("cost")
+        if dur is not None:
+            durations.append(float
