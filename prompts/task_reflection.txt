@@ -1,0 +1,1 @@
+Before closing, emit JSON with keys: reusable_pattern (one sentence, or null), avoided_pitfall (one sentence, or null), suggested_kb_key (snake_case, or null). If all three are null, emit {"no_signal": true}.

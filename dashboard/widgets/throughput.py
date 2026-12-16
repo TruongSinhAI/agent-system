@@ -31,6 +31,62 @@ Layers, in draw order:
 
 The right axis is dual-scaled: latency in seconds for the percentile lines, entries/day for the knowledge-base growth line, with each series labelled in its own tick colour. The success overlay is drawn as two stacked areas — `verified_success` inside `success` — so the gap between the two reads as unverified completions.
 
+## ThroughputWidget — operator dashboard
+
+Widget: `ThroughputWidget`
+Render: `ai-dashboard --widget throughput --panel all`
+
+Three panels, rendered left-to-right in the order below. All three read from the same aggregation call, so the panels cannot disagree about the window.
+
+| Panel | Source | Type | Axis |
+|---|---|---|---|
+| 1. `tasks_per_hour` | `tasks` grouped by `hour(completed_at)`, 14 days × 24 = 336 buckets | sparkline (primary) | left |
+| 2. `duration_histogram` | percentiles of `duration_ms` per `task_type`, from the run log | grouped histogram, 3 bars per type (p50/p95/p99), seconds | right |
+| 3. `blind_spots` | `task_type` rows where `count > 0` and `kb_entries = 0` and `verification_runs = 0` | list, sorted by `count` desc | — |
+
+Panel 1 spans the full 14-day window and is ordered oldest-to-newest; hour boundaries are local to the dashboard's configured timezone, and empty hours render as zero rather than being dropped.
+
+Panel 2 groups by `task_type` and renders p50, p95 and p99 as three adjacent bars per type, sharing one seconds axis. Types with fewer than 20 runs in the window are rendered with a hollow bar and an `n<20` marker, since the upper percentiles are not meaningful at that sample size.
+
+Panel 3 is the blind-spot list: a `task_type` appears only when it has at least one completed task in the window, no `knowledge_base` row referencing it, and no verification run recorded against it. Each row shows `task_type`, `count`, and the two zero counts as literal `0` so the absence is visible rather than blank. An empty list renders as `no blind spots in window`.
+
+## Aggregation endpoint — `GET /api/metrics`
+
+Backs all three panels:
+
+```
+GET /api/metrics?group_by=task_type&window=14d
+```
+
+| Parameter | Values | Default |
+|---|---|---|
+| `group_by` | `task_type` | `task_type` |
+| `window` | `14d` (also accepts `24h`, `7d`) | `14d` |
+
+Percentiles are computed from the run log, not from the `tasks` table: `duration_ms` is read per run, runs are grouped by `task_type`, and p50/p95/p99 are taken over each group's sorted durations. `kb_entries` and `verification_runs` are counted per `task_type` over the same window and joined onto the group.
+
+```json
+{
+  "window": { "days": 14, "hours": 336 },
+  "group_by": "task_type",
+  "tasks_per_hour": [0],
+  "task_types": [
+    {
+      "task_type": "",
+      "count": 0,
+      "duration": { "p50": 0.0, "p95": 0.0, "p99": 0.0, "unit": "seconds", "n": 0 },
+      "kb_entries": 0,
+      "verification_runs": 0
+    }
+  ],
+  "blind_spots": [
+    { "task_type": "", "count": 0, "kb_entries": 0, "verification_runs": 0 }
+  ]
+}
+```
+
+`tasks_per_hour` is ordered oldest-to-newest, 336 entries. `task_types` is ordered by `count` desc. `blind_spots` is derived server-side from `task_types` using the same filter as panel 3, so the panel and the payload always agree.
+
 ## Table — top 5 task signatures by volume
 
 Grouped by `signature`, ordered by `count` desc, limit 5.
@@ -69,10 +125,4 @@ The same data the widget renders is exposed for external scraping at `GET /metri
 }
 ```
 
-`tasks_per_hour` is ordered oldest-to-newest, 24 entries. `kb_entries_per_day` is ordered oldest-to-newest, 7 entries. Latency values are seconds; `top_signatures` is limited to 5.
-
-## Render
-
-```
-ai-dashboard --widget throughput
-```
+`tasks_per_hour` is
