@@ -15,6 +15,14 @@ learn stats [--min-entries 3]
     Prints entry count, coverage (% of task_types with >= N entries) and the
     retrieval hit-rate observed by the retriever.
 
+learn digest [--window 7d] [--top 20]
+    Clusters ``knowledge/base.jsonl`` by ``task_type`` and then by
+    ``prompt_hash``, and writes a markdown digest containing: the top 20
+    recurring task signatures with their occurrence count and median duration,
+    the 5 highest-cost task types (median token cost, descending), and a
+    'promote to skill' suggestion list for every signature occurring >= 10
+    times.  The digest is written to ``reports/digest/<date>.md``.
+
 learn summarize [--since 7d] [--top 10] [--json]
     Clusters the last N task records and prints the top 10 recurring task
     signatures with median duration, median token cost and the dominant tool
@@ -26,6 +34,12 @@ learn promote --signature <id> [--json]
     into ``knowledge/base.jsonl`` as a *verified* entry (``confidence=1.0``,
     ``provenance="promoted"``).  Re-promoting the same signature replaces the
     previous verified entry in place.
+
+learn promote <signature_id>
+    Writes the winning prompt+tool sequence from that signature into
+    ``skills/<name>.yaml`` (``<name>`` derived from the signature slug) and
+    registers the resulting skill in the router so it can be selected on the
+    next matching task.
 
 learn prune [--below-confidence 0.6] [--stale-days 30] [--json]
     Demotes entries whose confidence falls below the threshold and archives

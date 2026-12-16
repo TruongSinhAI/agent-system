@@ -1,3 +1,6 @@
+{% if prior_runs %}PRIOR SUCCESSFUL RUNS (source: knowledge/base.jsonl; top-3 by task_type + prompt_hash, falling back to task_type alone; cap 3 entries / 600 tokens)
+{% for r in prior_runs[:3] %}- [{{ loop.index }}] task_type={{ r.task_type }} prompt_hash={{ r.prompt_hash }} | tools: {{ r.tool_sequence | join(' -> ') }} | args: {{ r.args | tojson | truncate(600, true) }}
+{% endfor %}{% endif %}
 {% if kb_context %}Prior successful approaches for similar tasks:
 {% for e in kb_context %}- {{ e.summary }} (used {{ e.seen_count }}x, avg {{ e.duration_ms }}ms)
 {% endfor %}{% else %}No prior entries match this task; proceed with standard planning and record the trajectory on completion.{% endif %}
