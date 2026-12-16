@@ -63,6 +63,23 @@ when the knowledge store is missing or raises, the ``retrieved_context``
 block renders as an **empty string** so that a retrieval failure never
 blocks task execution.
 
+Conditional retrieval block before the task instructions
+--------------------------------------------------------
+A third conditional retrieval block is inserted immediately before the task
+instructions::
+
+    {% if kb_entries %}## Relevant prior knowledge
+    {% for e in kb_entries %}- [{{e.kind}}] {{e.content}}
+    {% endfor %}{% endif %}
+
+It is followed by a trailing instruction::
+
+    If you discovered something not covered above that would help a future run, emit it as a final line: KNOWLEDGE: <kind> | <content>
+
+``kb_entries`` is populated via ``store.search(task_text, k=5)`` and is
+budgeted at **200 tokens**; entries are dropped from the tail of the
+ranking until the rendered block fits within that budget.
+
 Self-assessment footer
 ----------------------
 A mandatory self-assessment footer is appended to the execution prompt,

@@ -10,6 +10,14 @@ On completion of every task, evaluate the following conditions. If **any** is tr
 
 The reflection record must tag the anomaly (which of the three conditions fired, plus measured `duration_ms`, `p95` for the signature, and `retry_count`) and be queued for KB promotion.
 
+## Mandatory post-task hook (candidate knowledge entries)
+
+After every task completes, run a reflection step that emits 0-2 candidate knowledge entries — a reusable procedure, an environment quirk, a user preference, or a gotcha discovered. Each candidate must carry tags and a confidence score.
+
+- Auto-append entries with confidence `>= 0.7` to `kb/index.db`.
+- Queue lower-confidence entries to `kb/pending.jsonl` for review.
+- Cap at 2 entries per task to prevent noise.
+
 ## Mandatory post-task rule (near-miss and high-volume types)
 
 After any task classified as `near_miss`, or any task whose `task_type` has run more than `20` times, the agent must emit a one-line `resolution` and call `kb ingest` with the trigger set accordingly (`near_miss` or `high_volume`).
