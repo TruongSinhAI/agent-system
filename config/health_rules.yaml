@@ -10,9 +10,19 @@ A run is only considered healthy when *all* of the following hold:
   4. p95 latency vs 7-day baseline  <= +40%
   5. task volume day-over-day  >= -30%   (a drop >30% means upstream
                                           breakage, NOT improved health)
+  6. cost_per_task vs baseline <= +25%
+  7. retry_rate                <= 5%
+  8. knowledge base growth     > 0 new entries per 48h while task volume
+                               exceeds 100/day
 
 Each signal carries explicit amber (warn) and red (crit) thresholds, and the
-`health_check` CLI command renders the whole set as a red / amber / green board.
+`health check` CLI command renders the whole set as a red / amber / green board.
+
+Alerts are routed to two sinks:
+
+  * the `health check` CLI summary (this module, `render_board` / `main`), and
+  * a dashboard widget (`render_dashboard_widget`) that lists the top 3
+    task_types by retry rate alongside the failing signals.
 
 Exit codes: 0 = green, 1 = amber, 2 = red, 3 = insufficient data.
 """
@@ -46,82 +56,4 @@ __all__ = [
     "WATCHLIST_PATH",
     "DegradationRule",
     "NON_FAILURE_RULES",
-    "LATENCY_DRIFT",
-    "RETRY_BLOAT",
-    "COST_SPIKE",
-    "NEAR_MISS_RATIO",
-    "emit_warning",
-    "add_to_watchlist",
-    "evaluate_degradations",
-    "OBSERVABILITY_GAP",
-    "SILENT_DEGRADATION",
-    "OBSERVABILITY_RULES",
-    "observability_gap",
-    "silent_degradation",
-    "run_observability_checks",
-    "CanaryCoverage",
-    "canary_coverage",
-    "task_type_entropy",
-    "SILENT_REGRESSION",
-    "ALERTS_DIR",
-    "LATENCY_P95_REGRESSION",
-    "THROUGHPUT_DROP",
-    "SILENT_STALL",
-    "KB_STARVATION",
-    "UNVERIFIED_STATUS",
-    "SUCCESS_STATUS",
-    "TASKS_PER_DAY",
-    "SILENT_WINDOW_DAYS",
-    "EXPECTED_TASKS",
-    "MIN_PLAUSIBLE_DURATION_MS",
-    "DURATION_OUTFAR_FACTOR",
-    "UNVERIFIED_RATE_MAX",
-    "SilentFailureFlag",
-    "SilentFailureReason",
-    "SILENT_FAILURE_RULES",
-    "flag_empty_output",
-    "flag_duration_outlier",
-    "flag_unverified_readback",
-    "detect_silent_failures",
-    "route_status",
-    "unverified_rate",
-    "check_unverified_rate",
-    "silent_failure_report",
-]
-
-
-# --------------------------------------------------------------------------- #
-# Severity model
-# --------------------------------------------------------------------------- #
-class Severity(IntEnum):
-    INFO = -1
-    GREEN = 0
-    AMBER = 1
-    RED = 2
-    UNKNOWN = 3
-
-    @property
-    def label(self) -> str:
-        return {
-            Severity.INFO: "INFO",
-            Severity.GREEN: "GREEN",
-            Severity.AMBER: "AMBER",
-            Severity.RED: "RED",
-            Severity.UNKNOWN: "NO DATA",
-        }[self]
-
-    @property
-    def lamp(self) -> str:
-        return {
-            Severity.INFO: "[..]  ",
-            Severity.GREEN: "[OK]  ",
-            Severity.AMBER: "[!!]  ",
-            Severity.RED: "[XX]  ",
-            Severity.UNKNOWN: "[??]  ",
-        }[self]
-
-
-# --------------------------------------------------------------------------- #
-# Silent-failure guard
-# --------------------------------------------------------------------------- #
-# A run that reports *zero* failures is not automatically healthy. 
+    "LATENCY

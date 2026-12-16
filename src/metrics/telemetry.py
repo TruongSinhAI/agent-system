@@ -13,6 +13,8 @@ persisted. Per-task records are appended, one JSON object per line, to
     the raw outcome string, never folded into a boolean pass/fail flag
   * ``duration_ms`` (wall-clock duration of the task, one sample per task, full
     distribution stored, exposing p50/p95/p99)
+  * ``latency_ms`` -- the same wall-clock sample recorded under the collector's
+    own field name; it is a duplicate of ``duration_ms``, not a second sample
   * ``p50`` / ``p95`` contribution: the per-task contribution of this sample to
     the p50 and p95 buckets of the current window, kept so that a consumer
     reading a single line can see which percentile band the sample falls in
@@ -59,6 +61,32 @@ normalized, averaged, or folded into any other field at write time. All
 aggregation -- percentiles, per-task cost, distributions -- is performed by the
 readers below over the raw lines, never by the collector.
 
+The collector is extended beyond the binary success/failure counter to record,
+per task: ``latency_ms`` (the wall-clock sample), token and cost spend
+(``token_in`` / ``token_out`` / ``cost_estimate``), ``retry_count``,
+``tool_call_count``, and a **self-assessed** ``quality_score`` in the range
+0.0-1.0. The self-assessed ``quality_score`` is written by the agent at task
+completion and is stored verbatim alongside the scorer-derived score; it is a
+self-report, is never substituted for the scorer verdict, and is never averaged
+into a rollup field without its own name.
+
+Daily rollup
+------------
+Raw lines are aggregated into a daily rollup written to
+``data/metrics/daily/YYYY-MM-DD.json``, one file per UTC day, keyed by the
+``ts`` of each record. The rollup carries, per ``task_type``:
+
+  * the raw ``latency_ms`` sample count and the full sorted sample list, so that
+    p50/p95 and the median can be recomputed by any reader
+  * total token spend and total ``cost_estimate`` for the day
+  * total ``retry_count`` and total ``tool_call_count`` for the day
+  * the count of tasks and the count of tasks whose self-assessed
+    ``quality_score`` was recorded
+
+The rollup stores sums and raw sample lists only; no percentile, rate, or
+average is pre-computed into it. Rollups are written at day boundary and on
+process exit, and are overwritten idempotently for the same date.
+
 CLI: ``kb stats``
 -----------------
 ``kb stats --window 7d`` reads ``metrics/runs.jsonl``, restricts to records
@@ -84,3 +112,8 @@ a raw multiplicative ratio applied to the two window aggregates; a ratio of
 ``1.2`` therefore trips on any increase above 20%. The command prints the
 current and prior p95 latency and cost per task alongside the observed ratios,
 and writes nothing to ``metrics/runs.jsonl``.
+
+CLI: ``metrics report --days 7``
+--------------------------------
+``metrics report --days 7`` reads the last seven daily rollups from
+``data/metrics/daily/`` and prints, grouped by ``task_type``:

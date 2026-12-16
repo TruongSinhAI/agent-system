@@ -87,3 +87,83 @@ def flush() -> None:
     knowledge_base.append_batch(batch)
     _last_flush = time.time()
 ```
+
+## Post-task reflection hook
+
+A second hook runs after every successful task and appends a structured reflection record — the human-readable complement to the scored capture entry above. It exists so that a healthy run (100% success rate) still deposits signal into the knowledge base instead of leaving it at 0 entries.
+
+### Reflection record schema
+
+```json
+{
+  "task_id": "<uuid4>",
+  "timestamp": "<ISO-8601 UTC>",
+  "task_type": "<refactor|test|docs|migrate|debug|...>",
+  "prompt_hash": "sha256:<hex>",
+  "tools_used": ["<tool>", "..."],
+  "steps": 0,
+  "latency_ms": 0,
+  "tokens": 0,
+  "outcome": "<success|partial>",
+  "reusable_pattern": "<one-line generalized description>"
+}
+```
+
+`prompt_hash` is `sha256` of the normalized prompt using `normalize_intent` above. `reusable_pattern` is produced by the reflector and must be a single generalized sentence with ids, paths, and quoted literals removed.
+
+### Storage layout
+
+- **Records:** JSONL, one object per line, appended at `data/kb/entries.jsonl`. No rewriting, no compaction; the file is append-only.
+- **Index:** SQLite at `data/kb/index.sqlite`, with an FTS5 virtual table over `task_type` and `reusable_pattern`:
+
+```sql
+CREATE TABLE IF NOT EXISTS entries (
+  rowid        INTEGER PRIMARY KEY,
+  task_id      TEXT NOT NULL UNIQUE,
+  timestamp    TEXT NOT NULL,
+  task_type    TEXT NOT NULL,
+  prompt_hash  TEXT NOT NULL,
+  steps        INTEGER,
+  latency_ms   INTEGER,
+  tokens       INTEGER,
+  outcome      TEXT
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts
+  USING fts5(task_type, reusable_pattern, content='entries', content_rowid='rowid');
+CREATE TRIGGER IF NOT EXISTS entries_ai AFTER INSERT ON entries BEGIN
+  INSERT INTO entries_fts(rowid, task_type, reusable_pattern)
+  VALUES (new.rowid, new.task_type, new.reusable_pattern);
+END;
+```
+
+`reusable_pattern` itself lives in the JSONL line; the FTS table indexes it for lookup without duplicating the full record.
+
+### CLI
+
+```
+kb add --from-last-task
+```
+
+Reads the most recent successful task from the task store, builds the reflection record, appends it to `data/kb/entries.jsonl`, and inserts the matching row into `data/kb/index.sqlite`. Exits non-zero with `no completed task` if the task store is empty. Related commands: `kb search <query>` (FTS5 match against `entries_fts`) and `kb count`.
+
+### Auto-invoke policy
+
+The hook auto-invokes after a successful task whenever `success_rate` is at **100%** over the trailing window. This is the condition under which the KB is otherwise silent: failures are already captured by the failure path, so the only way the empty KB accumulates is by explicitly recording clean successes. Auto-invoke is idempotent per `task_id`; re-running for an already-recorded task is a no-op.
+
+### Reference implementation
+
+```python
+import json, os, sqlite3, uuid
+from datetime import datetime, timezone
+
+KB_DIR = "data/kb"
+ENTRIES = os.path.join(KB_DIR, "entries.jsonl")
+INDEX = os.path.join(KB_DIR, "index.sqlite")
+
+
+def reflect(task) -> dict:
+    return {
+        "task_id": str(uuid.uuid4()),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "task_type": task.type,
+        "prompt_hash": "sha256:" + hashlib.sha
