@@ -1,17 +1,20 @@
 ```python
 """Context assembly for the agent prompt.
 
-Retrieves the top-3 knowledge_base entries most relevant to the current task
-description and injects them into the system prompt as a '## Prior Art' block
-(pattern, proven tool sequence, cost, success count). Retrieval is capped at
-500 tokens and skipped entirely when the knowledge base is empty, so an empty
-store never inflates the prompt.
+Retrieves the top-3 knowledge_base entries most relevant to the task description
+via ``kb.search(query, k=3, min_score=0.72)`` and injects them into the system
+prompt under a '## Prior successful approaches' block (pattern_signature,
+canonical_step_sequence, avg_duration_ms). The injected entries are recorded on
+the trace so the distiller can score entry utility (injected_and_succeeded vs
+injected_but_degraded). Injection is skipped entirely when ``kb.count == 0``, so
+an empty store never inflates the prompt.
 """
 
 from typing import Any, Dict, List, Optional, Sequence
 
 MAX_PRIOR_ART_TOKENS = 500
 MAX_PRIOR_ART = 3
+MIN_SCORE = 0.72
 
 
 def _estimate_tokens(text: str) -> int:
@@ -25,70 +28,53 @@ def _truncate_to_tokens(text: str, limit: int) -> str:
     return text[: limit * 4].rstrip() + " ..."
 
 
-def _query_terms(task_description: str) -> List[str]:
-    """Tokenise the task description into the retrieval query terms."""
-    return [t for t in task_description.lower().split() if len(t) > 2]
+def _query_terms(task_description: str) -> str:
+    """Build the retrieval query string from the task description."""
+    return " ".join(t for t in task_description.lower().split() if len(t) > 2)
 
 
 def retrieve_prior_art(
     knowledge_base: Any,
     task_description: str,
-    limit: int = MAX_PRIOR_ART,
+    k: int = MAX_PRIOR_ART,
+    min_score: float = MIN_SCORE,
 ) -> List[Dict[str, Any]]:
-    """Run a retrieval query on `task_description` and return the top-`limit` hits.
+    """Run ``kb.search`` on the task description and return the top-`k` matches.
 
-    Entries are scored by overlap between the query terms and the entry's
-    pattern/task_type text, then ordered by recency and confidence.
+    Matches below `min_score` are dropped by the store; the returned entries
+    carry the fields rendered by :func:`build_prior_art_section`.
     """
-    if knowledge_base is None or knowledge_base.is_empty():
+    if knowledge_base is None or knowledge_base.count == 0:
         return []
 
-    query = _query_terms(task_description)
-    scored: List[Any] = []
-    for entry in knowledge_base.all():
-        haystack = "{pattern} {task_type}".format(
-            pattern=entry.get("pattern", ""),
-            task_type=entry.get("task_type", ""),
-        ).lower()
-        score = sum(1 for term in query if term in haystack)
-        if score <= 0:
-            continue
-        scored.append(
-            (
-                score,
-                entry.get("created_at", "") or entry.get("timestamp", "") or "",
-                float(entry.get("confidence", 0.0) or 0.0),
-                entry,
-            )
-        )
-
-    scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
-    return [item[3] for item in scored[:limit]]
+    return list(
+        knowledge_base.search(_query_terms(task_description), k=k, min_score=min_score)
+    )
 
 
 def build_prior_art_section(hits: Sequence[Dict[str, Any]]) -> str:
-    """Render retrieved entries as the '## Prior Art' block."""
+    """Render retrieved entries as the '## Prior successful approaches' block."""
     if not hits:
         return ""
 
-    lines = ["## Prior Art"]
+    lines = ["## Prior successful approaches"]
     for entry in hits:
-        tool_sequence = " -> ".join(entry.get("tool_sequence", []) or []) or "(none)"
+        step_sequence = (
+            " -> ".join(entry.get("canonical_step_sequence", []) or []) or "(none)"
+        )
         lines.append(
-            "- pattern: {pattern}\n"
-            "  proven tool sequence: {tool_sequence}\n"
-            "  cost: {cost}\n"
-            "  success count: {success_count}".format(
-                pattern=entry.get("pattern", "").strip(),
-                tool_sequence=tool_sequence,
-                cost=entry.get("cost", 0),
-                success_count=entry.get("success_count", 0),
+            "- pattern_signature: {pattern_signature}\n"
+            "  canonical_step_sequence: {step_sequence}\n"
+            "  avg_duration_ms: {avg_duration_ms}".format(
+                pattern_signature=str(entry.get("pattern_signature", "")).strip(),
+                step_sequence=step_sequence,
+                avg_duration_ms=entry.get("avg_duration_ms", 0),
             )
         )
 
     lines.append(
-        "Rule: if a retrieved entry's tool_sequence differs from the plan you "
-        "chose, you must state why you deviated from it."
+        "Rule: if a retrieved entry's canonical_step_sequence differs from the "
+        "plan you chose, you must state why you deviated from it."
     )
 
     return _truncate_to_tokens("\n".join(lines), MAX_PRIOR_ART_TOKENS)
@@ -102,21 +88,27 @@ def assemble_context(
 ) -> str:
     """Assemble the system prompt, injecting prior art when useful.
 
-    `kb_hits` is recorded on the trace so retrieval effectiveness is measurable.
+    The injected entries are logged on the trace as ``kb_hits`` (count) and
+    ``injected_entries`` (pattern signatures) so the distiller can score entry
+    utility as injected_and_succeeded or injected_but_degraded.
     """
     kb = knowledge_base
 
     # Skip the retrieval query entirely when the knowledge base is empty so the
-    # empty-KB state today causes no overhead.
-    if kb is None or kb.is_empty():
+    # empty-KB state causes no prompt overhead.
+    if kb is None or kb.count == 0:
         if trace is not None:
             trace["kb_hits"] = 0
+            trace["injected_entries"] = []
         return system_prompt
 
-    hits = retrieve_prior_art(kb, task_description, limit=MAX_PRIOR_ART)
+    hits = retrieve_prior_art(kb, task_description, k=MAX_PRIOR_ART, min_score=MIN_SCORE)
+
+    injected = [str(entry.get("pattern_signature", "")).strip() for entry in hits]
 
     if trace is not None:
         trace["kb_hits"] = len(hits)
+        trace["injected_entries"] = injected
 
     if not hits:
         return system_prompt

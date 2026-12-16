@@ -90,6 +90,33 @@ dashboard:
     ``knowledge/success_patterns.jsonl`` (one JSON object per line,
     ranked by occurrence count and truncated to ``PATTERN_TOP_N``).
 
+...and the ``SystemPulseWidget`` quartet added for the health tab:
+
+``pulse_volume``
+    14-day sparkline of task volume (``PULSE_DAYS`` daily buckets,
+    oldest first), sharing its x-axis with the three panels below.
+``pulse_latency``
+    p50/p95/p99 duration percentiles per ``task_type``, sorted by p99
+    descending; the p99 column is what the alert rule below reads.
+``pulse_burn``
+    Token and cost burn per day (two stacked series, oldest first)
+    overlaid with a 7-day rolling average of the combined burn
+    (``PULSE_ROLLING_WINDOW`` days, centred on the trailing window).
+``pulse_verdicts``
+    Donut of the verdict mix over the same 14-day window, one slice per
+    ``SUCCESS`` / ``DEGRADED`` / ``PARTIAL`` / ``FAILED`` verdict, with
+    the raw counts and share of total rendered in the legend.
+
+The pulse panels are exported together: passing ``--export csv`` writes
+the four series as a single CSV (one row per day, columns
+``day,volume,p50,p95,p99,roll_mean_tokens,roll_mean_cost,verdict_counts``)
+to ``reports/pulse/`` and is the only export format supported; any other
+value raises ``ValueError``.  A red banner is rendered above the quartet
+whenever the window's p95 latency exceeds the 7-day rolling mean by more
+than ``PULSE_P95_ALERT_PCT`` (25%), naming the offending ``task_type``.
+The widget is registered in ``src/dashboard/layout.py`` under the new
+``health`` tab.
+
 Weekly digest generator
 -----------------------
 

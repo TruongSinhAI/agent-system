@@ -1,84 +1,73 @@
-# Task Success Criteria & Runner Status Specification
+# Task Verdict & Runner Status Specification
 
 ## 1. Purpose
 
-Replace the bare exit-code / no-exception success check with explicit, per-task-type success criteria. A task is only "success" when it satisfies every criterion declared for its `task_type`.
+Replace the single boolean success check (bare exit-code / no-exception) with an explicit **4-part verdict** evaluated per task. A run is recorded as `SUCCESS` only when all four parts pass; the other outcomes are `DEGRADED`, `PARTIAL`, or `FAILED` and are tracked separately.
 
-## 2. `success_criteria` block
+## 2. The four verdict parts
 
-Every registered `task_type` MUST declare a `success_criteria` block. The block has three required parts.
+| # | Part | Pass condition |
+|---|---|---|
+| P1 | `exit_status` | `exit_status == 0` |
+| P2 | `output_schema_valid` | Emitted output re-parses and validates against `output_schema.schema_ref` |
+| P3 | `no_unresolved_placeholders` | Output contains no unresolved placeholder token (see §2.3) |
+| P4 | `latency_within_p95_budget` | Observed latency `<= p95_budget_ms` for that `task_type` |
 
 ```yaml
-success_criteria:
-  # (a) Structured output contract
-  output_schema:
-    required: true
-    min_items: 1                 # non-empty
-    schema_ref: schemas/<task_type>.json
-    validate_on_emit: true       # re-parse before declaring success
-
-  # (b) Verification assertion — at least one MUST pass
-  verification:
-    mode: any_of                 # any_of | all_of
-    assertions:
-      - kind: output_reparse     # re-parse emitted output against schema_ref
-      - kind: side_effect_confirmed   # read back the mutated artifact/state
-      - kind: self_check_llm     # independent verifier LLM verdict == pass
-    min_assertions_passed: 1
-
-  # (c) Resource ceilings
-  max_latency_ms: 30000
-  max_token_budget: 4000
+verdict:
+  parts:
+    - id: exit_status
+      expect: "== 0"
+    - id: output_schema_valid
+      schema_ref: schemas/<task_type>.json
+      validate_on_emit: true
+    - id: no_unresolved_placeholders
+      pattern: '(TODO|TBD|FIXME|XXX|\bN/A\b|\{\{[^}]*\}\}|<placeholder>|\blorem\s+ipsum\b)'
+      case_insensitive: true
+    - id: latency_within_p95_budget
+      p95_budget_ms: 30000
+      source: rolling_30d_p95
+      floor_ms: 5000
 ```
 
-### 2.1 Part (a) — non-empty structured output matching a schema
+### 2.1 P1 — exit status
 
-- `output_schema.schema_ref` MUST resolve to a JSON Schema.
+A non-zero exit code or raised exception forces the run out of `SUCCESS`. `exception:<type>` and `exit_code:<n>` are recorded as reasons.
+
+### 2.2 P2 — output schema validity
+
+- `schema_ref` MUST resolve to a JSON Schema.
 - Output MUST be non-empty: `min_items >= 1` for arrays, non-null for objects, `minLength >= 1` for strings.
-- Validation runs at emit time (`validate_on_emit: true`); a schema mismatch is `failed`, not `success`.
+- Validation runs at emit time (`validate_on_emit: true`); a mismatch is reason `schema_mismatch`.
 
-### 2.2 Part (b) — at least one verification assertion
+### 2.3 P3 — unresolved placeholders
 
-Each task_type MUST list at least one assertion from:
+The run fails P3 when the emitted output matches the placeholder regex above. Any match is reported with the matched token and byte offset as reason `placeholder_found:<token>`. Placeholders inside fenced code blocks or quoted source excerpts are still counted unless the schema marks the region `verbatim: true`.
 
-| kind | Meaning |
-|---|---|
-| `output_reparse` | Output is re-parsed and re-validated against the schema, independent of the producer. |
-| `side_effect_confirmed` | The claimed side effect is read back and confirmed (file exists, row written, API state matches). |
-| `self_check_llm` | A separate verifier LLM returns an explicit `pass` verdict on the output. |
+### 2.4 P4 — latency budget
 
-`min_assertions_passed` MUST be `>= 1`. If `mode: all_of`, all listed assertions must pass.
+- `p95_budget_ms` MUST be a positive integer derived from the rolling 30-day p95 for that `task_type`, clamped to `floor_ms`.
+- Exceeding the budget yields reason `latency_exceeded:<ms>`.
 
-### 2.3 Part (c) — latency and token ceilings
+## 3. Verdict recording
 
-- `max_latency_ms` MUST be a positive integer.
-- `max_token_budget` MUST be a positive integer covering prompt + completion tokens.
-- Exceeding either ceiling yields `failed` with reason `latency_exceeded` or `token_budget_exceeded`.
-
-## 3. Runner status
-
-The runner MUST emit exactly one of three statuses, plus a reason string.
+Every run records exactly one verdict plus a reason string.
 
 ```
-status ∈ { success, success_unverified, failed }
+verdict ∈ { SUCCESS, DEGRADED, PARTIAL, FAILED }
 reason: <string>            # always populated
 ```
 
-| status | Condition |
+| verdict | Condition |
 |---|---|
-| `success` | Output schema valid AND at least one verification assertion passed AND within `max_latency_ms` and `max_token_budget`. |
-| `success_unverified` | Output schema valid and within budget, but zero verification assertions ran or all were inconclusive (e.g. verifier unavailable, side-effect not readable). Treated as success for throughput, flagged for audit. |
-| `failed` | Any criterion not met. |
+| `SUCCESS` | P1 ∧ P2 ∧ P3 ∧ P4. |
+| `DEGRADED` | P1 ∧ P2 ∧ ¬(P3 ∧ P4) — structurally valid output, but placeholders present and/or latency over budget. |
+| `PARTIAL` | P1 ∧ ¬P2 with non-empty output, **or** P1 false but output emitted and schema-valid (process died after emit). |
+| `FAILED` | Anything else: non-zero exit with no output, exception, or empty output. |
 
-Standard `reason` values: `ok`, `empty_output`, `schema_mismatch`, `no_verification_assertion`, `verification_failed`, `verifier_unavailable`, `latency_exceeded`, `token_budget_exceeded`, `exception:<type>`, `exit_code:<n>`.
+Standard `reason` values: `ok`, `empty_output`, `schema_mismatch`, `placeholder_found:<token>`, `latency_exceeded:<ms>`, `exception:<type>`, `exit_code:<n>`.
 
-A non-zero exit code or raised exception alone is never sufficient for `success`; it forces `failed` with the corresponding reason.
+## 4. Headline rate and distiller inputs
 
-## 4. Weekly criteria re-audit rule
-
-Any `task_type` with **more than 50 runs** and a **100% success rate** MUST have its `success_criteria` block re-audited weekly.
-
-- Trigger: `runs_7d > 50 AND success_rate_7d == 1.00`.
-- Audit checks that (a) the schema still rejects malformed output, (b) at least one verification assertion still executes rather than being silently skipped, and (c) `max_latency_ms` / `max_token_budget` have not drifted far above observed p95.
-- Outcome is recorded as `criteria_audit: pass | loosened | tightened` with a dated entry.
-- A task_type that reaches 100% success while emitting `success_unverified` is audited with priority: an unverified 100% rate is a suspected blind spot, not a clean bill of health.
+- Only `SUCCESS` counts toward the headline success rate.
+- `DEGRADED` and `PARTIAL` are tracked as separate counters and never folded into the headline rate
