@@ -7,6 +7,10 @@ Before executing any task, query the knowledge base for the top 3 entries matchi
 
 Log the retrieval decision to every task record — either the matched entry ids or `none`.
 
+## Zero-Hit Logging
+
+When a retrieval query returns 0 entries, append `{ts, query, task_id, agent}` to `data/knowledge/gaps.jsonl`.
+
 ## kb_bootstrap
 
 ```yaml
@@ -24,6 +28,22 @@ kb_bootstrap:
       task_type: <task_type>
       best_similarity: <float|null>
       ts: <iso8601>
+  zero_hit_log:
+    when: retrieval_returns_zero_entries
+    path: data/knowledge/gaps.jsonl
+    append:
+      ts: <iso8601>
+      query: <raw retrieval query>
+      task_id: <task_id>
+      agent: <agent_id>
+  session_draft_rule:
+    at: session_start
+    when: gaps_jsonl_entries_with_shared_tag_or_keyword >= 3
+    action: auto_draft_kb_entry
+    source: most_recent_task_of_that_type
+    status: draft
+    route: human_review
+    dedupe: one draft per shared tag or keyword until reviewed
   trace_tag:
     on_gap: kb_miss=true             # applied to the trace for every gap event
   draft_queue:
@@ -36,4 +56,4 @@ kb_bootstrap:
     min_similarity: 0.75
 ```
 
-Once entries exist, retrieval stays silent rather than noisy: only the top 3 matches above `min_similarity: 0.75` are injected, and gap logging plus `kb_miss=true` tagging fire only while the KB is empty or below that threshold.
+Once entries exist, retrieval stays silent rather than noisy: only the top 3 matches above `min_similarity: 0.75` are injected, and gap logging plus `kb_miss=true` tagging fire only while the KB is empty or below that threshold. Zero-hit queries are still recorded to `data/knowledge/gaps.jsonl`, and at session start any three or more of those gaps sharing a tag or keyword trigger an auto-drafted KB entry built from the most recent task of that type, held at `status='draft'` for review.

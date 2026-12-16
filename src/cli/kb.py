@@ -119,17 +119,3 @@ store. It exposes four subcommands:
         operator can see how often the precedent has already been reused.
 
     python -m src.cli kb stats
-        Print the store census: entries grouped by `task_type`, the top 10
-        most-reused patterns by `seen_count`, and the stale entries --
-        those unused for more than 30 days -- so dead weight is visible
-        without a separate query.
-
-    python -m src.cli kb promote <id>
-        Mark the entry `<id>` as a standing rule and copy it into
-        `config/rules/kb-promoted.md`, where it is picked up on every
-        subsequent run rather than only when retrieved. The copy carries
-        the entry body, its signature, and the promotion timestamp; the
-        source entry keeps its id and history.
-
-    python -m src.cli kb prune --older-than 90d --min-seen 1
-        Archive low-use entries. `--older-than 

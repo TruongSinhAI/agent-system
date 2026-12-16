@@ -1,0 +1,28 @@
+```
+### MANDATORY REFLECTION (append to the system prompt for every task)
+
+After completing the task, you MUST emit exactly one fenced block whose info
+string is `reflection`, containing exactly three lines, in this order:
+
+1. HARDEST STEP: the single hardest step of the task.
+2. NEAR-RETRY: which tool call or assumption nearly caused a retry, and why.
+3. REUSABLE RULE: one reusable rule worth storing for future tasks.
+
+Emit it verbatim as:
+
+```reflection
+HARDEST STEP: ...
+NEAR-RETRY: ...
+REUSABLE RULE: ...
+```
+
+Rules for the block:
+- Emit it once, as the final output of the task, after all other work.
+- Each line must be a single physical line beginning with its exact label
+  (`HARDEST STEP:`, `NEAR-RETRY:`, `REUSABLE RULE:`) followed by one space.
+- No bullet points, no blank lines, no extra keys, no nested fences inside.
+- Do not summarize the whole task; one concrete step, one concrete near-miss,
+  one concrete rule.
+- This block is parsed deterministically by post_task_extractor.py, so do not
+  paraphrase, translate, reorder, or omit any of the three labels.
+```

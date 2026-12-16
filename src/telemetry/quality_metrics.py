@@ -99,27 +99,16 @@ dashboard widgets:
                                            human_edit_distance rises even while
                                            the success rate stays at 100%
 
-Metrics are appended to `data/metrics.jsonl` (one JSON object per line,
-append-only; later amendments for the same run_id are folded in at read time).
-
-CLI:
-    python task_runner_metrics.py report quality [--days 7] [--json]
-    python task_runner_metrics.py report quality --window 7d [--json]
-    python task_runner_metrics.py metrics report --window 7d [--json]
-    python task_runner_metrics.py digest --last 7d [--json]
-    python task_runner_metrics.py widget success-vs-clean-success [--json]
-    python task_runner_metrics.py widget latency-trend [--window 7d] [--json]
-    python task_runner_metrics.py widget cost-per-task [--window 7d] [--json]
-    python task_runner_metrics.py widget silent-regression [--window 7d] [--json]
-    python task_runner_metrics.py widget dashboard:quality [--window 7d] [--json]
-    python task_runner_metrics.py quality baseline [--days 7] [--json]
-    python task_runner_metrics.py status --quality [--days 7] [--json]
-    python task_runner_metrics.py demo            # synthetic run for smoke testing
-
-Alerts (logged at WARN):
-    * p95 duration up >25% week-over-week
-    * soft-failure rate >5
-    * near-miss rate >20% over the 7-day window
-    * silent regression: retry_count or human_edit_distance rising while the
-      success rate remains at 100%
-"""
+Near-miss telemetry layer (added): a per-task record that captures *how close*
+a task came to failing, independent of the binary success flag:
+  * retry_count               -- attempts before the task settled
+  * tool_error_count          -- tool calls that raised / returned an error
+  * latency_ms                -- wall-clock duration of the task
+  * tokens_in / tokens_out    -- prompt and completion token counts
+  * self_reported_confidence  -- 0.0..1.0 confidence emitted by the task itself
+These records are appended to `metrics/near_miss.jsonl` (append-only, one JSON
+object per line) and are exposed by:
+  * `metrics summary --window 7d`  -- p50 / p95 latency, retry rate, tool error
+                                      rate, and the confidence trend (slope of
+                                      self_reported_confidence across the window)
+  * `metrics watch`                -- threshold alert when
