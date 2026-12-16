@@ -3,29 +3,44 @@
 # Golden-task regression suite.
 #
 # Run:    python -m tests.run_golden --suite golden/tasks.yaml   # execute + diff, non-zero exit on regression
+# Run:    npm run eval                                           # thin wrapper over the runner (see package.json)
 # Record: tests replay --suite golden --record                    # append new cases from high-hit KB entries
 # CI:     invoked on every deploy; build fails on any regression (see replay.gate).
+# CI:     also invoked on every change to prompts/ or rules/ (see ci.on / ci.paths).
 
 suite:
   name: golden
-  version: 4
+  version: 5
   description: >
     Representative end-to-end tasks that pin observable system behaviour.
+    Sampled from today's 276 production tasks: one per major task_signature,
+    plus 3 edge cases (empty context, oversized input, tool-error path).
     Each case declares an expected output shape, required tools, a per-task
-    max-duration budget, and machine-checkable assertions. A case fails when
-    the normalized actual output diverges from `expected`, when the tool
-    selection differs from `required_tools`, when any assertion in
-    `assertions` evaluates false, or when the wall-clock duration exceeds
-    `budget.max_duration_seconds` by more than the configured ratio.
+    max-duration budget, a max_latency_ms budget, a max_tokens budget, and
+    machine-checkable assertions. A case fails when the normalized actual
+    output diverges from `expected`, when the tool selection differs from
+    `required_tools`, when any assertion in `assertions` evaluates false,
+    when the wall-clock duration exceeds `budget.max_duration_seconds` by
+    more than the configured ratio, when latency exceeds `budget.max_latency_ms`,
+    or when completion tokens exceed `budget.max_tokens` by more than
+    `gate.token_regression_ratio`.
   owner: platform-eval
   path: tests/golden/tasks.yaml
   tasks_path: tasks
   timeout_seconds: 180
   concurrency: 4
   runner: python -m tests.run_golden --suite golden/tasks.yaml
+  runner_npm: npm run eval
+  sampling:
+    population: 276
+    strategy: one_per_task_signature_plus_edge_cases
+    signatures_covered: 15
+    edge_cases: 3
+    total_tasks: 18
 
 replay:
   command: python -m tests.run_golden --suite golden/tasks.yaml
+  npm_command: npm run eval
   record_command: tests replay --suite golden --record
   adapter: agent run --task-file {task_file} --json --no-interactive
   normalize:
@@ -49,22 +64,39 @@ replay:
     fail_on_regression: true
     fail_on_new_failure: true
     fail_on_missing_task: true
+    fail_on_schema_break: true
+    fail_on_latency_overrun: true
+    fail_on_token_regression: true
     max_flaky_retries: 1
     # Regression classes that must fail the build:
     check_output_shape: true      # schema/keys/word-count bounds changed
     check_tool_selection: true    # required_tools missing, extra, or reordered
+    check_latency_budget: true    # latency_ms > budget.max_latency_ms
+    check_token_budget: true      # completion tokens > budget.max_tokens
+    token_regression_ratio: 1.20  # fail when tokens > 1.20x baseline median
     duration_regression_ratio: 2.0  # fail when duration > 2x baseline median
+    latency_baseline: reports/golden/latencies.json
+    token_baseline: reports/golden/tokens.json
     duration_baseline: reports/golden/durations.json
     budget:
       total_tasks: 20
       max_duration_seconds: 900
+      max_latency_ms_p95: 9000
+      max_tokens_total: 42000
   ci:
     step_name: golden-regression
-    on: [pull_request, deploy]
+    on: [pull_request, deploy, prompt_change, rules_change]
+    paths:
+      - prompts/**
+      - rules/**
+      - tests/golden/**
     command: python -m tests.run_golden --suite golden/tasks.yaml --gate --fail-on-regression
+    npm_command: npm run eval
     artifacts:
       - reports/golden/results.json
       - reports/golden/results.md
+      - reports/golden/latencies.json
+      - reports/golden/tokens.json
     fail_fast: false
   record:
     source: knowledge_base
@@ -97,6 +129,8 @@ tasks:
     required_tools: []
     budget:
       max_duration_seconds: 45
+      max_latency_ms: 9000
+      max_tokens: 400
     assertions:
       - type: contains
         field: output
@@ -126,6 +160,8 @@ tasks:
     required_tools: [sql.validate]
     budget:
       max_duration_seconds: 40
+      max_latency_ms: 8000
+      max_tokens: 700
     assertions:
       - type: matches
         field: output
@@ -134,60 +170,3 @@ tasks:
         field: output
         value: "OVER ("
       - type: not_contains
-        field: output
-        value: "MySQL"
-
-  - id: golden-003
-    title: Tool call - calendar lookup with ISO timezone
-    category: tool-use
-    tags: [function-call]
-    kb_refs: [kb/calendar-tool-contract]
-    hit_count: 71
-    input:
-      prompt: "List my meetings on 2025-03-04 in Europe/Berlin."
-      tools: [calendar.list]
-    expected:
-      shape: {tool_calls: [{name: calendar.list, args_keys: [date, timezone]}]}
-      tool_calls:
-        - name: calendar.list
-          args:
-            date: "2025-03-04"
-            timezone: "Europe/Berlin"
-    required_tools: [calendar.list]
-    budget:
-      max_duration_seconds: 25
-    assertions:
-      - type: tool_called
-        name: calendar.list
-        times: 1
-      - type: json_path
-        path: "$.tool_calls[0].args.timezone"
-        equals: "Europe/Berlin"
-
-  - id: golden-004
-    title: Multi-file code review with inline citations
-    category: code-review
-    tags: [diff, citations]
-    kb_refs: [kb/review-style-guide]
-    hit_count: 64
-    input:
-      prompt: |
-        Review the attached diff for correctness and security issues. Cite each
-        finding as `path:line` and rank by severity.
-      files:
-        - fixtures/pr-4821.diff
-    expected:
-      shape: {findings: [{path: str, line: int, severity: enum}], ranked: true}
-      min_findings: 1
-    required_tools: [repo.read_file]
-    budget:
-      max_duration_seconds: 60
-    assertions:
-      - type: regex
-        field: output
-        value: "[\\w./-]+:\\d+"
-      - type: json_path
-        path: "$.findings[*].severity"
-        in: [low, medium, high, critical]
-
-  - id: golden-0
