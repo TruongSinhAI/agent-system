@@ -6,6 +6,8 @@ retry_rate_warn: 0.05
 streak_ceiling: 50
 health_report_path: data/metrics/daily.jsonl
 
+baseline_window_days: 30
+
 health_states:
   no_signal:
     # Supersedes the 'healthy — no action needed' verdict when the window is
@@ -25,3 +27,31 @@ health_states:
         - tool_errors_swallowed_by_fallbacks
     requires:
       instrumentation_change_before_next_cycle: 1
+
+  degraded:
+    # Replaces the former single success-rate check. Any one of these signals
+    # is sufficient; success_rate alone is no longer treated as the verdict.
+    triggers_any:
+      success_rate_lt: 0.98
+      p95_latency_gt_baseline_multiple: 2
+      cost_per_task_gt_baseline_multiple: 1.5
+      retry_rate_gt: 0.05
+      knowledge_hit_rate_lt: 0.20
+    baseline_source: rolling_30d
+    emits:
+      advisory: degraded
+      names_triggered_signals: 1
+
+  silent_failure:
+    # Tasks that "succeed" without doing anything: sub-200ms completions with
+    # zero tool calls. These are no-op successes that inflate the 100% figure.
+    triggers:
+      task_duration_lt_ms: 200
+      tool_calls: 0
+    excludes:
+      - cached_read_only
+    emits:
+      advisory: silent_failure
+      reports_share_of_total: 1
+    suppresses:
+      - healthy — no action needed

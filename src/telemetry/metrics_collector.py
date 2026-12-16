@@ -108,9 +108,17 @@ directory and exposes four operations:
   per-task buffer, pushes `duration_ms` into the rolling latency histogram, and
   accumulates `token_cost` / `cost_usd`, `tool_calls_made` and `retry_count`
   into the per-`task_type` counters.
-* `flush()` -- serialises the buffered records to `data/metrics.jsonl` (one
-  JSON object per line, appended, never rewritten) and updates the in-place
+* `flush()` -- serialises the buffered records to `metrics/daily/YYYY-MM-DD.jsonl`
+  (one JSON object per line, appended, never rewritten) and updates the in-place
   daily rollup, then clears the buffer.
-* `window(days: int)` -- reads back the trailing `days` of `data/metrics.jsonl`
-  and returns the aggregated view used by the CLI: success rate, `p50_ms`,
-  `
+* `window(days: int)` -- reads back the trailing `days` of
+  `metrics/daily/*.jsonl` and returns the aggregated view used by the CLI:
+  throughput, success rate, mean latency, `p50_ms`, `p95_ms`, `p99_ms`,
+  `avg_tokens_in`, `avg_tokens_out`, `avg_retries`, `avg_tool_calls_made`,
+  `total_cost_usd`, `cost_per_task` and the top-5 slowest task types.
+* `daily_report(date: str)` -- returns the rollup for a single day, used by the
+  daily report job.
+
+Daily files
+
+Records land in `metrics/daily/YYYY-MM-DD.jsonl`, one file per UTC day, named
