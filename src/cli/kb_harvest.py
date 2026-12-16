@@ -11,6 +11,7 @@ Commands
   kb harvest --since 7d --min-occurrences 3 --out knowledge/base.jsonl
              [--dry-run] [--apply]
   kb harvest [--since 7d] [--min-count 3] [--dry-run] [--promote]
+  kb harvest --min-occurrences N --since 7d [--dry-run]
   kb stats
   kb promote --intent <id>
   kb kb-harvest [--min-occurrences N] [--since 7d] [--dry-run] [--promote]
@@ -110,6 +111,25 @@ Only clusters with >= `--min-count` occurrences (default 3) earn a row.
 `--dry-run` prints the proposed entries and stops; without it, every surviving
 entry is committed to the KB via `auto_ingest.ingest_success`.
 
+`kb harvest --min-occurrences N --since 7d` is the end-of-day distiller. It runs
+at end-of-day (or from cron) and turns today's completed work into knowledge:
+
+  1. reads the task log and keeps only tasks with status=success in the window
+  2. groups them by task type / tool-chain signature
+  3. for each group with n >= `--min-occurrences` (default 3) occurrences, emits
+
+        {pattern, tool_sequence, avg_duration_ms, avg_tokens, success_count,
+         first_seen, last_seen, example_task_id}
+
+  4. writes the entries to `knowledge/success_patterns.jsonl` and upserts them
+     into the vector index so retrieval can match on them immediately
+  5. prints a diff of new vs. updated entries (an existing `pattern` is updated
+     in place rather than duplicated)
+
+`--dry-run` prints the entries and the diff without touching
+`knowledge/success_patterns.jsonl` or the index. This is the only way to
+populate a zero-entry knowledge base without waiting for failures to occur.
+
 `kb harvest --promote` marks every entry seen >= 5 times as `canonical`, making
 it the preferred hit in retrieval ranking for matching tasks.
 
@@ -129,25 +149,4 @@ and replay the stored tool sequence directly.
 `kb kb-harvest` is the self-filling trace miner. It scans the last N successful
 task traces (default N=500, or the window given by `--since`), clusters them by
 task-type signature (normalized prompt + tool-call sequence), and writes one
-knowledge base entry per cluster containing: task signature, winning tool
-sequence, average steps, average latency, and a distilled 2-sentence `playbook`
-summary:
-
-    {task_signature, winning_tool_sequence, avg_steps, avg_latency_ms,
-     playbook, occurrence_count, created_from: 'kb-harvest'}
-
-`--min-cluster-size 3` (default) sets the smallest cluster that earns an entry,
-`--dry-run` prints the entries without touching the KB, and `--promote`
-auto-sets entry confidence so the cluster goes live without a human pass. Wired
-as a daily cron job (`kb kb-harvest --install-cron`) so the empty KB fills
-itself from success data instead of waiting for failures.
-
-`kb kb-harvest --since 7d --min-hits 3 --top 20` is the recurring-pattern
-reporter. It scans the task logs for the requested window (default `7d`), groups
-runs by normalized intent plus tool-call sequence, and prints a ranked table of
-the most recurring patterns -- the `--top N` (default 20) rows by occurrence
-count -- with, per row:
-
-    * occurrence count
-    * median duration
-    * failure rate (failed runs / total runs in the group)
+knowledge base entry per cluster containing: task signature

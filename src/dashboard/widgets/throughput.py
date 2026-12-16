@@ -74,4 +74,29 @@ dashboard:
     x-axis).  The widget is registered with the existing widget registry
     under the key ``throughput_trend`` and therefore appears on
     ``/dashboard`` without any routing changes.
+
+...and the ``ThroughputDigestWidget`` row added for the weekly review:
+
+``throughput``
+    Daily task-volume sparkline over ``THROUGHPUT_DIGEST_DAYS`` days
+    (oldest first), drawn beneath a success-rate line compared against
+    the pinned baseline recorded in ``config/baseline.json`` (the delta
+    is rendered as ``+2.1pt`` / ``-0.4pt`` against that baseline rather
+    than against the previous window).  The remaining rows of the same
+    widget plot the mean attempts-per-task trend, the p95 latency trend
+    and the knowledge-base growth curve (entries added per week, read
+    from ``knowledge/entries.jsonl`` and bucketed by ISO week).  The
+    widget closes with a ``top 5 repeated patterns`` table sourced from
+    ``knowledge/success_patterns.jsonl`` (one JSON object per line,
+    ranked by occurrence count and truncated to ``PATTERN_TOP_N``).
+
+Weekly digest generator
+-----------------------
+
+``report weekly --format md`` renders the same five series as a Markdown
+digest and is emitted every Monday (``DIGEST_WEEKDAY``), appending the
+result to ``reports/weekly/`` as ``YYYY-Www.md``.  The generator reuses
+the ``throughput`` widget's aggregators so the digest and the dashboard
+never disagree; ``--format md`` is the only supported format and any
+other value raises ``ValueError``.
 """
