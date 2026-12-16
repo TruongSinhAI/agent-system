@@ -52,4 +52,23 @@ success_sampling:
     - retry_count > 0
   retention: 90d
   promote_after_hits: 5
+
+learning_loop:
+  idle_alert:
+    when: 7 consecutive days pass with 0 KB entries added
+    then:
+      action: emit WARNING
+      message: learning loop is idle
+      name: most-repeated task_type
+      as: top promotion candidate
+  post_task_reflection:
+    on: every task completion
+    require: reflection field
+    format: single-line
+    max_chars: 200
+    write_to: episode record
+  kb_lookup_first:
+    when: task_type seen more than 3 times
+    require: kb search call before executing
+    log: pattern hit or missed
 ```

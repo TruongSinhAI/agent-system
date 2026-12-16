@@ -143,3 +143,8 @@ signals of every task execution, independent of the success flag:
 Records are stored in `metrics.db`, keyed by the same `task_signature` used by
 the KB, so quality signals can be joined against knowledge-base entries.
 `metrics report --window 7d` prints p50 / p95 for each signal, plus
+
+Near-miss and silent-failure detection (added): tasks that "succeeded" can still
+have gone wrong, so every task execution now also emits a near-miss record
+carrying
+  * retry_count          -- attempts
