@@ -170,4 +170,4 @@ Nine responsibilities live in this module:
 12. **Automatic trace-to-knowledge pipeline**
 
 13. **End-of-day auto-extraction pipeline** -- ``extract_entries(traces:
-    list[Trace]) -> list[Entry]`` runs at end-of
+    list[Trace]) -> list[Entry]`` runs at

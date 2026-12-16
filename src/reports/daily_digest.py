@@ -47,6 +47,16 @@ reports/YYYY-MM-DD.md (note: reports/, not reports/digests/) containing:
 Every run appends a one-line summary to reports/history.log so trend
 queries can grep a single flat file.
 
+`report digest` also emits a daily markdown summary covering:
+  * tasks completed
+  * p95 latency with a 7-day trend arrow (▲ / ▼ / →)
+  * token spend (total, plus per-task mean)
+  * top 3 most-reused KB entries by seen_count
+  * a `new_capabilities` section listing KB entries added that day
+Pass `--schedule` to append the rendered summary to a rolling
+reports/digest.log, and the last three days are surfaced inline as a
+compact table for terminal viewing.
+
 Outputs Markdown to stdout, optional JSON (--json), and auto-appends to
 reports/digests/YYYY-MM-DD.md unless --no-write is passed. The machine
 readable blob is always mirrored to reports/digest-latest.json so the
@@ -60,7 +70,7 @@ Exit status:
 Usage:
     report digest [--date today|YYYY-MM-DD] [--json] [--no-write] [--out PATH]
                   [--top N] [--rolling N] [--quiet] [--allow-anomalies]
-                  [--print-cron]
+                  [--print-cron] [--schedule]
 
 Data sources (all optional; missing sources degrade to zeroes):
     data/tasks.jsonl        one JSON object per task execution
@@ -134,6 +144,13 @@ DIGEST_RUN_LOG = DIGEST_RUN_DIR / ".log"
 
 LATEST_BLOB_PATH = Path("reports") / "digest-latest.json"
 
+# --- daily summary (tasks / p95 / tokens / KB reuse / new capabilities) -----
+SUMMARY_P95_TREND_DAYS = 7
+SUMMARY_P95_TREND_PCT = 5.0
+TOP_KB_REUSED_N = 3
+SUMMARY_LOG = Path("reports") / "digest.log"
+SUMMARY_INLINE_DAYS = 3
+
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -152,22 +169,3 @@ def _parse_date(value: Optional[str]) -> date:
 
 
 def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
-    if not path.exists():
-        return []
-    rows: List[Dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict):
-                rows.append(obj)
-    return rows
-
-
-def _row_date(row: Dict[str, Any]) -> Optional[date]:
-    for key in ("date",

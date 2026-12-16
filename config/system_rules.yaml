@@ -88,6 +88,69 @@ silent_failure_detection:
         status: failure
         reason: silent_retry_cap_exceeded
 
+  kb_retrieval:
+    rule: pre_task_retrieval
+    phase: pre_task
+    enabled: true
+    requirement: >
+      Before executing a task, query knowledge/base for entries whose
+      task_signature similarity exceeds 0.75 and inject the top match's
+      tool_sequence and params into the planning context.
+    query:
+      source: knowledge/base
+      key: task_signature
+      similarity_metric: cosine
+      threshold: 0.75
+      top_k: 1
+    inject:
+      target: planning_context
+      fields: [tool_sequence, params]
+      trace_fields: [kb_query_ts, kb_match_id, kb_similarity]
+    on_no_match:
+      status: success
+      trace_field: kb_match_id
+      value: none_matched
+      fallback: first_principles
+    fallback_empty_kb:
+      trigger: knowledge_base.size == 0
+      action: skip_retrieval_silently
+      emit_signal: false
+      status: success
+      trace_field: kb_query_ts
+      value: skipped_cold_start
+      reason: kb_empty_cold_start
+      note: >
+        Retrieval is skipped without signal during cold start so the current
+        100% success rate is not regressed.
+
+  kb_ingest:
+    rule: post_task_ingest
+    phase: post_task
+    enabled: true
+    requirement: >
+      After completion, call the ingest hook from src/knowledge/ingest.py to
+      persist the task's signature, tool_sequence and artifact reference.
+    hook:
+      module: src/knowledge/ingest.py
+      function: ingest
+      on: completion
+      payload_fields: [task_type, task_signature, tool_sequence, params, artifact_ref, created_ts]
+    on_hook_error:
+      status: success
+      signal_target: quality_scorer
+      signal:
+        name: kb_ingest_failed
+        severity: soft_failure
+        fields: [task_type, module, error]
+    fallback_empty_kb:
+      trigger: knowledge_base.size == 0
+      action: ingest_and_create_index
+      emit_signal: false
+      status: success
+      note: >
+        Cold-start ingests still run so the base is populated, but no warning
+        is emitted while knowledge_base.size == 0.
+
   status_precedence:
     - failure
     - success_degraded

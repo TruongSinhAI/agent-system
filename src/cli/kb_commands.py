@@ -160,3 +160,12 @@ six subcommands::
     kb add --title <title> --body <body> [--tags a,b]
     kb promote <id> [--to-tier core|reference]
     kb prune --stale-days
+
+Operator-facing command group
+-----------------------------
+The ``kb`` group is registered on the main CLI entrypoint and exposes exactly
+four subcommands, covering retrieval, manual capture, promotion, and
+retirement::
+
+    kb search <query>
+    kb add <text
