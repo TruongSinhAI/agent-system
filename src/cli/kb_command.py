@@ -142,9 +142,3 @@ _NIGHTLY_FAILURE_REPORT = "0 2 * * *  python3 -m src.cli report failures --windo
 # --------------------------------------------------------------------------
 # kb list / show / add / prune / digest
 # --------------------------------------------------------------------------
-
-#: The entry kinds accepted by ``kb add --kind`` and filtered by ``kb list --kind``.
-KB_KINDS = ("lesson", "pattern", "rule", "episode")
-
-#: The entry types accepted by ``kb add --type``.  ``playbook`` entries are the
-#: ones the task planner injects

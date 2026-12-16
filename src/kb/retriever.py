@@ -1,4 +1,3 @@
-```python
 """Precedent retrieval for the planner.
 
 Embeds an incoming task description + tool-set signature, compares it against
@@ -25,6 +24,13 @@ ranked search over the knowledge base that scores every entry by
 and every hit carries ``source_task_id`` so provenance is traceable.  The same
 function is wired into :class:`TaskDispatcher`, which runs retrieval *before*
 planning and injects the top hits as context.
+
+Finally, :func:`build_prior_context` / :class:`RetrievalIntoPrompt` implement
+the retrieval-into-prompt path: before a task executes, the top-3 semantically
+similar records are rendered as a "Prior similar tasks" block capped at
+``MAX_CONTEXT_TOKENS`` (800 tokens), and the run is logged with
+``retrieval_hit_rate`` plus the retry / token-cost delta attributable to the
+injected context.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ import math
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -62,6 +69,15 @@ _STOPWORDS = frozenset(
         "the", "a", "an", "and", "or", "to", "of", "for", "with", "on", "in",
         "is", "are", "be", "as", "at", "by", "from", "it", "this", "that",
     }
+)
+
+# --------------------------------------------------------------------------- #
+# Retrieval-into-prompt knobs
+# --------------------------------------------------------------------------- #
+MAX_CONTEXT_TOKENS = 800
+PRIOR_CONTEXT_HEADER = "Prior similar tasks"
+RETRIEVAL_METRICS_PATH = os.environ.get(
+    "PRECEDENT_RETRIEVAL_METRICS", os.path.join("knowledge", "retrieval_metrics.jsonl")
 )
 
 
@@ -126,3 +142,18 @@ class TaskSignature:
         if self.domain:
             parts.append("domain: " + self.domain.strip())
         return "\n".join(p for p in parts if p)
+
+
+# --------------------------------------------------------------------------- #
+# Retrieval-into-prompt
+# --------------------------------------------------------------------------- #
+def _approx_tokens(text: str) -> int:
+    """Cheap token proxy: whitespace words.  Good enough for a hard cap."""
+    return len(text.split()) if text.strip() else 0
+
+
+def _truncate_to_tokens(text: str, max_tokens: int) -> Tuple[str, bool]:
+    words = text.split()
+    if len(words) <= max_tokens:
+        return text, False
+    return

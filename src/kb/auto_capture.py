@@ -22,6 +22,21 @@ of ``(task_type, normalized intent)`` so a repeated pattern bumps
 and ``KB.query(task_type, top_k=3)`` are the two entry points used at
 prompt-build time to inject the three most similar prior successes into the
 system prompt.
+
+``AutoCaptureHook`` is the unconditional half of that pipeline.  Unlike
+``capture_success`` it applies **no** value gate: it fires on every task
+completion and appends a structured record of the form
+
+    {task_id, timestamp, task_type, prompt_hash, tool_calls[], duration_ms,
+     token_cost, retry_count, success, output_signature}
+
+to the corpus.  It is registered on the task lifecycle at
+``src/core/executor.py:after_complete``, so all 442 daily tasks begin
+accumulating corpus automatically with no caller changes.  Capture is
+controlled by ``--kb-auto-capture`` (default **on**, or ``KB_AUTO_CAPTURE=0``
+in the environment) and the corpus is held under a 30-day rolling retention
+window (``RETENTION_DAYS``); records sharing a ``prompt_hash`` are deduped,
+bumping ``seen_count`` / ``last_used`` rather than duplicating.
 """
 
 from __future__ import annotations
@@ -52,6 +67,11 @@ DEFAULT_KB_DIR = os.environ.get("KB_DIR", "knowledge")
 ENTRIES_JSONL = os.path.join(DEFAULT_KB_DIR, "entries.jsonl")
 BASE_MD = os.path.join(DEFAULT_KB_DIR, "base.md")
 DEFAULT_TOP_K = 3
+
+RETENTION_DAYS = 30            # rolling window for the auto-capture corpus
+RETENTION_SECONDS = RETENTION_DAYS * 24 * 60 * 60
+AUTO_CAPTURE_DEFAULT = os.environ.get("KB_AUTO_CAPTURE", "1") not in ("0", "", "false")
+LIFECYCLE_POINT = "src/core/executor.py:after_complete"
 
 
 def _now() -> float:
@@ -161,59 +181,4 @@ class DurationIndex:
         return lower[len(lower) // 2] if lower else bucket[0]
 
     def to_dict(self) -> Dict[str, List[float]]:
-        return {k: sorted(v) for k, v in self._samples.items()}
-
-    @classmethod
-    def from_dict(cls, raw: Dict[str, Any], capacity: int = 512) -> "DurationIndex":
-        idx = cls(capacity)
-        for k, v in (raw or {}).items():
-            idx._samples[str(k)] = [float(x) for x in v][-capacity:]
-        return idx
-
-
-# --------------------------------------------------------------------------
-# reflection records
-# --------------------------------------------------------------------------
-
-
-@dataclass
-class ReflectionRecord:
-    """Structured distillation of one successful task."""
-
-    task_type: str
-    intent: str
-    tools: List[str] = field(default_factory=list)
-    inputs: Dict[str, Any] = field(default_factory=dict)
-    duration_s: float = 0.0
-    token_cost: int = 0
-    outcome: str = "success"
-    summary: str = ""
-    seen_count: int = 1
-    created_at: float = field(default_factory=_now)
-    last_used: float = field(default_factory=_now)
-    key: str = ""
-
-    def to_dict(self) -> Dict[str, Any]:
-        d = asdict(self)
-        d["created_iso"] = _iso(self.created_at)
-        d["last_used_iso"] = _iso(self.last_used)
-        return d
-
-
-def normalize_intent(intent: str) -> str:
-    """Collapse whitespace, case and punctuation so near-identical intents collide."""
-    text = (intent or "").lower()
-    text = re.sub(r"[^a-z0-9\s]+", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
-
-
-def dedupe_key(task_type: str, intent: str) -> str:
-    """Stable hash over ``(task_type, normalized intent)``."""
-    payload = f"{task_type.strip().lower()}::{normalize_intent(intent)}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
-
-
-def reflect(task_record: TaskRecord, tools: Sequence[str] = (),
-            inputs: Optional[Dict[str, Any]] = None,
-            token_cost: int = 
+        return {k: sorted(v) for
