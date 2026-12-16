@@ -69,6 +69,21 @@ success_policy:
   require_confidence: true
   low_confidence_threshold: 0.6
 
+  # Headline success rate is computed over all three terminal outcomes so it
+  # cannot read as a trivially perfect number. `unverified` is a real outcome,
+  # not a silent exclusion.
+  success_rate:
+    formula: succeeded / (succeeded + failed + unverified)
+    numerator: succeeded
+    denominator:
+      - succeeded
+      - failed
+      - unverified
+    reported_as: success_rate
+    note: >
+      Tasks that fail output validation land in `unverified` and stay in the
+      denominator, so the headline number drops whenever validation is weak.
+
 # -----------------------------------------------------------------------------
 # GRADED OUTCOME SCHEMA
 # Replaces the binary success/failure gate. Every completed task is stamped
@@ -82,9 +97,11 @@ outcome_schema:
     - success_degraded               # completed but empty/trivially short result
     - success_with_retry             # completed only after >= 1 retry
     - success_empty_result           # completed with a legitimately empty result
+    - unverified                     # output failed validation (see rules)
     - failure                        # did not complete or failed verification
   precedence:                        # first match wins when several apply
     - failure
+    - unverified
     - degraded
     - success_degraded
     - success_with_retry
@@ -166,65 +183,3 @@ outcome_schema:
       queue: knowledge/pending.jsonl
       dedupe_key: task_signature
       on_duplicate: increment_occurrences   # never append a second row
-      fields:
-        - task_signature
-        - task_type
-        - complexity
-        - verifier_score
-        - confidence
-        - latency_ms
-        - occurrences
-        - first_seen
-        - last_seen
-        - self_verification
-      note: >
-        Signatures already at hit_count >= 3 are considered established and are
-        not re-queued; promotion out of the queue is handled by
-        `knowledge_promotion` below.
-    # (6) mandatory lesson: every completion emits one short lesson, so the
-    # knowledge base records what was learned even on routine successes.
-    require_outcome_note:
-      applies_when: task_completed
-      field: lesson
-      required: true
-      max_chars: 200
-      sentinel: no_lesson               # literal value when nothing was learned
-      enforce_by: post_task_hook
-      on_missing: block_close           # task cannot be closed without the field
-    # (7) degradation watch: rolling signals that indicate the pipeline is
-    # drifting rather than a single task failing. Any trigger emits a warning
-    # and attaches the offending task IDs to the next consolidation run so the
-    # drift is examined alongside the rest of the batch.
-    degradation_watch:
-      evaluate: rolling_window
-      window_days: 7
-      baseline: trailing_7d
-      triggers:
-        p95_latency_rise_pct_gt: 25     # p95 latency vs trailing 7-day baseline
-        retry_rate_pct_gt: 5            # retries_used / tasks_completed
-        tool_call_share_pct_gt: 40      # any single tool's share of all calls
-      on_trigger:
-        emit: warning
-        metric: degradation_watch
-        attach_task_ids_to: knowledge_consolidation_next_run
-        field: flagged_task_ids
-        dedupe: true
-      note: >
-        Triggers are evaluated independently; a task that contributes to any
-        trigger is attached once per consolidation run.
-    # (8) knowledge base growth: at current task volume the base should keep
-    # absorbing new signatures. A run of days below the floor means capture is
-    # stalling and the base will stop informing planning.
-    kb_growth:
-      metric: knowledge_base_entries_added
-      window: daily
-      min_entries_per_day: 20
-      on_below: alert
-      alert_channel: knowledge_ops
-      note: >
-        Evaluated against current daily task volume; alerting does not block
-        task closure.
-
-# -----------------------------------------------------------------------------
-# TEMPLATE PROMOTION
-# A signature that has succeeded repeatedly with zero retries is

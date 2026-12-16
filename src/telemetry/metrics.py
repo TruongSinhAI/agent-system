@@ -80,3 +80,42 @@ foot of the report.  Week-over-week compares the mean of the trailing 7 days
 against the mean of the 7 days before it; a day with no snapshot counts as a gap
 and is not interpolated, and a metric is not flagged when either window has fewer
 than three days of data.
+
+## Timeseries metrics collector
+
+Alongside the daily roll-up, a ``TimeseriesCollector`` appends one row per task to
+``metrics/timeseries.jsonl`` (override with ``$TASK_METRICS_TIMESERIES_PATH``), so
+latency and cost can be charted at task granularity rather than only per day::
+
+    {
+      "ts": "2024-05-17T09:12:44.512310Z",
+      "task_id": "task-0187",
+      "task_type": "refactor",
+      "latency_ms": 1284,
+      "token_in": 3120,
+      "token_cost_usd": 0.0141,
+      "tool_call_count": 6,
+      "retry_count": 1
+    }
+
+``latency_ms`` is the same wall-clock span as ``duration_ms`` in the telemetry row,
+read from the same clock, and is written under the timeseries-only name so the two
+files can be joined on ``task_id`` without ambiguity.  ``token_in`` is the input
+token count for the task; ``token_cost_usd`` is the priced cost of that task and is
+carried over verbatim from the telemetry row's ``cost_usd``.  ``tool_call_count``
+and ``retry_count`` are copied unchanged, so a row missing any of the five fields is
+rejected at write time rather than defaulted, exactly as for the telemetry shard.
+Rows are appended in ``finished_at`` order and the file is never rewritten in place,
+so a crash mid-append leaves at most a truncated final line, which readers discard.
+
+## ``agent metrics --dashboard`` command
+
+The timeseries file is rendered by a terminal dashboard::
+
+    agent metrics --dashboard [--window N] [--by task_type] [--alert p95_latency>5000]
+
+``--window`` sets the trend window in days (default 7).  ``--by`` groups the panels
+by task type (default) or by tool name.  The dashboard draws five panels, each with
+a 7-day trend sparkline beneath it:
+
+- **p50/p95/p99 latency by task type** —
