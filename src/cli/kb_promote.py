@@ -33,6 +33,9 @@ Adds the `kb` command group to the agent CLI:
     agent kb prune --stale-days 90
     agent kb export --format json
     agent kb retire <entry_id> --reason <text>
+    agent kb promote [--min-occurrences 3] [--min-confidence 0.7]
+    agent kb promote --min-occurrences 3 --min-confidence 0.7 --dry-run
+    agent kb demote <id>
     agent kb stats
 
 `list` enumerates knowledge entries with optional type filtering and
@@ -121,24 +124,4 @@ Supporting flags for the success-log form:
 
 `kb promote` has a fifth, dedupe form that reads the curated entry store
 directly.  It scans `knowledge/entries.jsonl`, groups records by
-`dedupe_key`, and promotes any pattern meeting both thresholds into a
-permanent knowledge entry at `knowledge/entries/<slug>.md`, where `<slug>` is
-derived from the dedupe key.  Each written entry contains a canonical prompt
-template, the ordered tool sequence, the average duration across the grouped
-records, and a `verified N times` provenance footer recording how many
-entries contributed to it.  The command prints a unified diff of the new and
-updated entries before writing, so a promotion can be reviewed in place.
-
-    agent kb promote --min-count 3
-    agent kb promote --min-count 3 --min-success 1.0
-    agent kb promote --min-count 5 --min-success 0.9 --top 10
-    agent kb promote --min-count 3 --dry-run
-
-Supporting flags for the dedupe form:
-
-    --min-count <n>   minimum number of entries sharing a dedupe_key
-                      required for promotion (default 3)
-
-`kb promote` has a sixth, windowed form that scans the knowledge
-
-`kb promote` has a seventh
+`dedupe_key`, and

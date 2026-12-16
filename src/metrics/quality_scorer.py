@@ -1,19 +1,22 @@
-# Quality Scoring: per-task 0-100 quality score in `metrics/quality.db`
+# Quality Scoring: per-task 0-100 quality score in `metrics/quality.jsonl`
 
 ## 1. Purpose
 
 Binary `success`/`failure` is uninformative at 100%: every task passes the runner's exit gate, so the
-flag carries no signal about artifact quality. It is retained as the exit gate only, and is now
-reported **alongside** a graded quality score in `[0, 100]` computed from four signals:
+flag carries no signal about artifact quality. It is retained as one input to a graded quality score
+in `[0, 100]` computed from four weighted signals:
 
-1. **output length/structure conformance** to the task's expected schema,
-2. **number of tool retries** for the task,
-3. **wall-clock time vs. the p50 baseline** for that `task_type`,
-4. **a cheap LLM-judge rubric call**, made on a **10% random sample** of tasks.
+1. **verification signal** — did a downstream validator/assertion pass for the task's artifact (**40**),
+2. **retry signal** — `retry_count == 0` (**20**),
+3. **latency signal** — observed latency within the **p90** for that `task_type` (**20**),
+4. **cost signal** — `token_cost` within **1.5x** the median `token_cost` for that `task_type` (**20**).
 
-Scores are persisted per task in `metrics/quality.db` (SQLite) and exposed through
-`system quality --window 7d`, which returns the window **mean**, the window **p10**, and the
-**worst-10 tasks**.
+Scores are persisted per task in `metrics/quality.jsonl` (JSON Lines) and the **daily mean** is
+surfaced through `metrics quality --daily`.
+
+The success definition in `src/agents/runner.py` changes from a binary exit-code check to
+`exit_code == 0 AND quality_score >= 60`; a task that exits cleanly but scores below the threshold is
+recorded as a **quality failure** and remains an exit-gate failure otherwise.
 
 > This section supersedes the earlier designs in this file: the per-task `[0, 5]` score in
 > `data/metrics/quality.jsonl` (`QUALITY_LOG`, `NEAR_MISS_THRESHOLD = 2.0`, `KNOWLEDGE_QUEUE`,
@@ -25,36 +28,51 @@ Scores are persisted per task in `metrics/quality.db` (SQLite) and exposed throu
 > the four-signal `QualityScorer` / `QualityScore` / `WEIGHTS` / `REDUNDANT_CALL_PENALTY` /
 > `RETRY_PENALTY` / `LATENCY_SATURATION` composite over `metrics/quality.jsonl`, the per-task
 > `metrics/quality_log.jsonl` record with its `composite_score` in `[0, 1]` (`W_OUTPUT_VALID` /
-> `W_LATENCY_PCT` / `W_RETRY` / `W_COST_PCT`, `_pct`, `_retry_rate`), and the shadow-evaluation agent
-> (`SCORES_LOG = knowledge/scores.jsonl`, `SH
+> `W_LATENCY_PCT` / `W_RETRY` / `W_COST_PCT`, `_pct`, `_retry_rate`), the shadow-evaluation agent
+> (`SCORES_LOG = knowledge/scores.jsonl`, `SH`), and the unsampled post-task scorer that combined
+> `retry_count` / `tool_call_efficiency` / `latency_zscore` (30-day mean and stdev, clipped at ±3σ) /
+> `output_completeness` and exposed `metrics quality --last 7d --by task_type` and
+> `metrics quality --flag-outliers`.
 
 ## 2. Post-task quality scorer
 
-A post-task quality scorer runs **after** the binary success check for every completed task — it is
-not sampled, and it does not replace the exit gate. It appends one record per task to
-`metrics/quality.jsonl`.
+A post-task `QualityScorer` runs **after** completion for every completed task — it is not sampled,
+and it does not replace the exit gate. It appends one record per task to `metrics/quality.jsonl`.
 
 ### 2.1 Sub-scores
 
-Four sub-scores are computed per task:
+Four weighted sub-scores are computed per task; each is emitted as `0` or its full weight, so the
+composite is a plain sum:
 
-1. **`retry_count`** — number of tool retries issued for the task. `0` means a clean run; each
-   retry decays the sub-score.
-2. **`tool_call_efficiency`** — `minimal_tool_count / actual_tool_count`, clamped to `[0, 1]`, where
-   `minimal_tool_count` is the per-`task_type` floor recorded in the task contract.
-3. **`latency_zscore`** — `(observed_latency - mean_30d) / stdev_30d` against the **30-day** mean and
-   standard deviation for that `task_type`, mapped onto `[0, 1]` and clipped at ±3σ.
-4. **`output_completeness`** — schema and length conformance against the task's **expected output
-   contract** (required keys, declared types, minimum/maximum length).
+1. **`verification`** — **40**. `1` if a downstream validator or assertion over the task's artifact
+   passed, else `0`. Tasks with no declared validator score `0` and are tagged
+   `verification: "absent"` so they can be excluded from triage.
+2. **`retry`** — **20**. `1` if `retry_count == 0`, else `0`.
+3. **`latency`** — **20**. `1` if `observed_latency <= p90_latency[task_type]`, else `0`. The p90 is
+   computed per `task_type` over the trailing 30 days and cached.
+4. **`cost`** — **20**. `1` if `token_cost <= 1.5 * median_token_cost[task_type]`, else `0`. The
+   median is computed per `task_type` over the trailing 30 days and cached.
 
 ### 2.2 Aggregate
 
-The four sub-scores are combined into a single `quality_score` in `[0, 100]`, emitted alongside the
-binary `success` flag, the `task_type`, the `task_id`, the raw sub-score inputs, and the timestamp.
+`quality_score = verification + retry + latency + cost`, in `[0, 100]`, emitted alongside the binary
+`exit_code`, the `task_type`, the `task_id`, the raw sub-score inputs (`retry_count`,
+`observed_latency`, `p90_latency`, `token_cost`, `median_token_cost`), and the timestamp.
 
 ### 2.3 Exposure
 
-- `metrics quality --last 7d --by task_type` — per-`task_type` aggregate quality over the trailing
-  7 days.
-- `metrics quality --flag-outliers` — lists the **worst 10% of tasks per `task_type`** in the window,
-  for triage.
+- `metrics quality --daily` — the **daily mean** `quality_score` over the trailing window.
+- `metrics quality --by task_type` — per-`task_type` mean over the trailing window.
+
+## 3. Success definition
+
+In `src/agents/runner.py`, success is no longer the bare exit code:
+
+```python
+success = exit_code == 0 and quality_score >= 60
+```
+
+`quality_score` is the value produced by `QualityScorer` for that task. A task with
+`exit_code == 0` and `quality_score < 60` is recorded as `success: false` with
+`failure_reason: "quality"`, and the exit code is preserved in the record so the two causes stay
+distinguishable.

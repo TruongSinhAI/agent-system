@@ -44,6 +44,46 @@ Nightly invocation::
 CLI invocation::
 
     kb distill --since 7d --min-occurrences 3 --max-entries 50 --dry-run
+
+End-of-day distillation
+-----------------------
+
+``TraceDistiller`` is the scheduled entry point. It is installed as a cron
+job at 23:45 local time (``END_OF_DAY_CRON``) and runs over *all* completed
+task traces for the day, extracting one structured knowledge record per
+distinct workflow::
+
+    {
+      "task_type": "refactor",
+      "input_signature": "<normalized prompt hash>",
+      "tool_sequence": ["read_file", "edit_file", "run_tests"],
+      "duration_ms": 1834,
+      "token_cost": 5120,
+      "output_hash": "sha256:..."
+    }
+
+Each extracted record is emitted into ``kb/entries/*.jsonl`` using the
+knowledge-base record schema::
+
+    {
+      "id": "kb-<16 hex>",
+      "kind": "pattern" | "procedure" | "fact",
+      "trigger": "<task_type>:<tool_sequence joined by '>'>",
+      "payload": {
+        "task_type": ..., "input_signature": ..., "tool_sequence": [...],
+        "duration_ms": ..., "token_cost": ..., "output_hash": ...
+      },
+      "confidence": 0.82,
+      "source_task_ids": ["...", "..."],
+      "created_at": "2024-05-11T23:45:00Z"
+    }
+
+Records are deduplicated by the hash of ``task_type + tool_sequence``: a
+repeated identical workflow collapses into the existing entry, whose
+``occurrence_count`` is incremented and whose ``source_task_ids`` /
+``confidence`` are updated instead of writing a duplicate line. The first
+batch is seeded from today's 482 completed tasks so the knowledge base is
+never empty (``--seed-today``).
 """
 
 from __future__ import annotations
@@ -67,11 +107,13 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tupl
 
 TRACES_DIR = Path(os.environ.get("TRACES_DIR", ".traces"))
 KNOWLEDGE_DIR = Path(os.environ.get("KNOWLEDGE_DIR", "knowledge"))
+KB_ENTRIES_DIR = Path(os.environ.get("KB_ENTRIES_DIR", "kb/entries"))
 ENTRIES_DIR = KNOWLEDGE_DIR / "entries"
 INBOX_PATH = KNOWLEDGE_DIR / "inbox.jsonl"
 ENTRIES_PATH = KNOWLEDGE_DIR / "entries.jsonl"
 
 SCHEMA_VERSION = 1
+KB_SCHEMA_VERSION = 1
 _SINCE_RE = re.compile(r"^(\d+)\s*([smhdw])$", re.IGNORECASE)
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 
@@ -82,6 +124,17 @@ COSINE_THRESHOLD = 0.75
 MIN_OCCURRENCES = 3
 MAX_ENTRIES = 50
 MIN_SCORE = 0.0
+
+# End-of-day schedule and seeding defaults.
+END_OF_DAY_CRON = "45 23 * * *"
+END_OF_DAY_HOUR = 23
+END_OF_DAY_MINUTE = 45
+SEED_TASK_COUNT = 482
+
+KIND_PATTERN = "pattern"
+KIND_PROCEDURE = "procedure"
+KIND_FACT = "fact"
+_VALID_KINDS = (KIND_PATTERN, KIND_PROCEDURE, KIND_FACT)
 
 
 # --------------------------------------------------------------------------- #
@@ -110,52 +163,3 @@ def normalize_prompt(prompt: str) -> str:
     text = prompt.strip().lower()
     text = re.sub(r"\s+", " ", text)
     text = re.sub(r"[\"'`]+", "", text)
-    text = re.sub(r"\b[0-9a-f]{8,}\b", "<id>", text)
-    text = re.sub(
-        r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
-        "<uuid>",
-        text,
-    )
-    text = re.sub(r"(?:/[\w.\-]+)+", "<path>", text)
-    text = re.sub(r"\b\d+(?:\.\d+)?\b", "<n>", text)
-    text = re.sub(r"[.!?,;:]+$", "", text)
-    return text
-
-
-def task_signature(prompt: str, tools: Sequence[str]) -> str:
-    """Normalized prompt hash + canonical tool sequence."""
-    prompt_hash = hashlib.sha256(normalize_prompt(prompt).encode("utf-8")).hexdigest()[:16]
-    tool_seq = ">".join(tools) if tools else "<none>"
-    return f"{prompt_hash}:{tool_seq}"
-
-
-def slugify(text: str, max_len: int = 64) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", text.strip().lower()).strip("-")
-    return (slug[:max_len].rstrip("-")) or "untitled"
-
-
-def parse_since(value: str) -> _dt.timedelta:
-    """Parse ``7d``, ``36h``, ``30m``, ``90s``, ``2w`` into a timedelta."""
-    match = _SINCE_RE.match(value.strip())
-    if not match:
-        raise argparse.ArgumentTypeError(
-            f"invalid --since value {value!r}; expected e.g. 7d, 36h, 30m"
-        )
-    return _dt.timedelta(seconds=int(match.group(1)) * _UNIT_SECONDS[match.group(2).lower()])
-
-
-def _read_jsonl(path: Path) -> Iterator[Dict[str, Any]]:
-    if not path.exists():
-        return
-    with path.open("r", encoding="utf-8") as handle:
-        for lineno, line in enumerate(handle, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                yield json.loads(line)
-            except json.JSONDecodeError as exc:  # pragma: no cover - defensive
-                print(f"[warn] {path}:{lineno}: skipping malformed line ({exc})", file=sys.stderr)
-
-
-def
