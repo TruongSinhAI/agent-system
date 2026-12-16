@@ -189,4 +189,10 @@ kb_preferred_path_inject:
     call: kb search on task_signature
     if promoted_entry exists AND promoted_entry.hits >= 3:
         inject promoted_entry.steps[] and promoted_entry.tool_calls[] into the plan as preferred_execution_path
-       
+
+pre_execution_kb_inject:
+  before_task:
+    mandatory: true
+    query: kb.search(by: task_type, top_k: 3)
+    if matches:
+        inject the top-3 matching

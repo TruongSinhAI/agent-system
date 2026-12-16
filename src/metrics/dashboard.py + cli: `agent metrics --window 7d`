@@ -1,0 +1,89 @@
+"""Task metrics collector + dashboard widget.
+
+Tracks, per ``task_type`` and per calendar day:
+
+* ``count``
+* ``success_rate`` / ``soft_failure_rate``
+* ``p50`` / ``p95`` latency
+* token cost per task and tool-call cost per task
+* retry count (total and per task)
+* KB-hit rate
+
+The same payload is rendered as a terminal table, served as JSON at
+``/metrics``, and appended as one line per day to ``metrics/history.jsonl``
+so trends stay comparable across days.
+
+CLI:
+    python metrics.py print                 # render today's table
+    python metrics.py snapshot              # append today's snapshot
+    python metrics.py serve --port 8899     # /metrics JSON endpoint
+    python metrics.py trend --task-type X   # day-over-day comparison
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+DEFAULT_HISTORY_PATH = os.path.join("metrics", "history.jsonl")
+SCHEMA_VERSION = 1
+
+SUCCESS = "success"
+SOFT_FAILURE = "soft_failure"
+FAILURE = "failure"
+
+_ALIASES = {
+    "ok": SUCCESS,
+    "success": SUCCESS,
+    "passed": SUCCESS,
+    "soft_failure": SOFT_FAILURE,
+    "soft-failure": SOFT_FAILURE,
+    "softfailure": SOFT_FAILURE,
+    "partial": SOFT_FAILURE,
+    "degraded": SOFT_FAILURE,
+    "failure": FAILURE,
+    "fail": FAILURE,
+    "error": FAILURE,
+}
+
+
+def today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _rate(numerator: float, denominator: float) -> float:
+    return round(100.0 * numerator / denominator, 2) if denominator else 0.0
+
+
+def _mean(numerator: float, denominator: float) -> float:
+    return round(numerator / denominator, 4) if denominator else 0.0
+
+
+def percentile(values, q: float) -> float:
+    """Linear-interpolated percentile; ``q`` in [0, 1]."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return float(ordered[0])
+    pos = (len(ordered) - 1) * min(max(q, 0.0), 1.0)
+    lo = math.floor(pos)
+    hi = math.ceil(pos)
+    if lo == hi:
+        return float(ordered[int(pos)])
+    return float(ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo))
+
+
+def _normalize_status(status) -> str:
+    key = str(status or SUCCESS).

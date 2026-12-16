@@ -1,0 +1,232 @@
+"""Knowledge-base distillation for task trace logs.
+
+Reads the task trace log, groups traces by (task_type, success), and for each
+cluster emits candidate KB entries:
+
+  * the highest-performing trace becomes the canonical ``runbook``
+  * divergent traces become ``variant`` notes
+  * near-misses (retries, fallbacks, slow outliers) become ``anti_pattern``
+
+Candidates are written to ``knowledge/pending/`` as JSONL with a confidence
+score.  Nothing reaches the live index until an operator runs::
+
+    agent kb promote <id>
+
+Promoted and dropped counts are appended to the metrics log.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import statistics
+import time
+import uuid
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, Iterator
+
+TRACE_LOG = Path(os.environ.get("AGENT_TRACE_LOG", "logs/tasks.jsonl"))
+PENDING_DIR = Path(os.environ.get("AGENT_KB_PENDING", "knowledge/pending"))
+LIVE_INDEX = Path(os.environ.get("AGENT_KB_INDEX", "knowledge/index.jsonl"))
+METRICS_LOG = Path(os.environ.get("AGENT_KB_METRICS", "logs/kb_metrics.jsonl"))
+
+# A trace is a "near miss" when it needed a retry, fell back to another
+# strategy, or ran materially slower than the cluster median.
+SLOW_OUTLIER_FACTOR = 2.0
+MIN_CLUSTER_SIZE = 2
+CONFIDENCE_FLOOR = 0.35
+
+
+@dataclass
+class Trace:
+    task_id: str
+    task_type: str
+    success: bool
+    duration_s: float
+    retries: int = 0
+    fallback: bool = False
+    steps: list = field(default_factory=list)
+    notes: str = ""
+
+    @classmethod
+    def parse(cls, raw: dict) -> "Trace":
+        return cls(
+            task_id=raw["task_id"],
+            task_type=raw["task_type"],
+            success=bool(raw["success"]),
+            duration_s=float(raw.get("duration_s", 0.0)),
+            retries=int(raw.get("retries", 0)),
+            fallback=bool(raw.get("fallback", False)),
+            steps=list(raw.get("steps", [])),
+            notes=raw.get("notes", ""),
+        )
+
+    @property
+    def near_miss(self) -> bool:
+        return self.retries > 0 or self.fallback
+
+
+def read_traces(path: Path = TRACE_LOG) -> Iterator[Trace]:
+    with path.open() as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                yield Trace.parse(json.loads(line))
+            except (json.JSONDecodeError, KeyError):
+                continue
+
+
+def group(traces: Iterable[Trace]) -> dict[tuple[str, bool], list[Trace]]:
+    clusters: dict[tuple[str, bool], list[Trace]] = defaultdict(list)
+    for trace in traces:
+        clusters[(trace.task_type, trace.success)].append(trace)
+    return clusters
+
+
+def _score(trace: Trace, median: float) -> float:
+    """Rank traces inside a cluster: fast, clean runs win."""
+    score = 1.0
+    if median > 0:
+        score -= min(0.5, trace.duration_s / (median * 4))
+    score -= 0.15 * trace.retries
+    if trace.fallback:
+        score -= 0.25
+    return round(score, 4)
+
+
+def _confidence(cluster: list[Trace], canonical: Trace, median: float) -> float:
+    base = 0.5 + 0.1 * min(len(cluster), 6)
+    if median > 0 and canonical.duration_s <= median:
+        base += 0.15
+    if not any(t.near_miss for t in cluster):
+        base += 0.1
+    return round(max(0.0, min(1.0, base)), 3)
+
+
+def distill_cluster(task_type: str, success: bool, cluster: list[Trace]) -> dict:
+    durations = [t.duration_s for t in cluster if t.duration_s > 0]
+    median = statistics.median(durations) if durations else 0.0
+    ranked = sorted(cluster, key=lambda t: _score(t, median), reverse=True)
+    canonical = ranked[0]
+
+    variants = [
+        {
+            "task_id": t.task_id,
+            "note": t.notes or "divergent execution path",
+            "duration_s": t.duration_s,
+            "retries": t.retries,
+            "fallback": t.fallback,
+        }
+        for t in ranked[1:]
+    ]
+
+    anti_patterns = [
+        {
+            "task_id": t.task_id,
+            "reason": (
+                "retry" if t.retries > 0
+                else "fallback" if t.fallback
+                else "slow_outlier"
+            ),
+            "duration_s": t.duration_s,
+            "retries": t.retries,
+            "fallback": t.fallback,
+        }
+        for t in cluster
+        if t.near_miss or (median > 0 and t.duration_s > median * SLOW_OUTLIER_FACTOR)
+    ]
+
+    return {
+        "id": f"kb-{uuid.uuid4().hex[:12]}",
+        "task_type": task_type,
+        "success": success,
+        "canonical_runbook": {
+            "task_id": canonical.task_id,
+            "steps": canonical.steps,
+            "duration_s": canonical.duration_s,
+        },
+        "variants": variants,
+        "anti_patterns": anti_patterns,
+        "cluster_size": len(cluster),
+        "median_duration_s": median,
+        "confidence": _confidence(cluster, canonical, median),
+        "status": "pending",
+        "created_at": time.time(),
+    }
+
+
+def write_candidates(candidates: list[dict], out_dir: Path = PENDING_DIR) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"distill-{int(time.time())}.jsonl"
+    with path.open("w") as fh:
+        for candidate in candidates:
+            fh.write(json.dumps(candidate) + "\n")
+    return path
+
+
+def log_metric(event: str, **fields) -> None:
+    METRICS_LOG.parent.mkdir(parents=True, exist_ok=True)
+    record = {"event": event, "ts": time.time(), **fields}
+    with METRICS_LOG.open("a") as fh:
+        fh.write(json.dumps(record) + "\n")
+
+
+def distill(path: Path = TRACE_LOG) -> Path:
+    clusters = group(read_traces(path))
+    candidates = [
+        distill_cluster(task_type, success, cluster)
+        for (task_type, success), cluster in clusters.items()
+        if len(cluster) >= MIN_CLUSTER_SIZE
+    ]
+    out = write_candidates(candidates)
+    log_metric(
+        "kb_distill",
+        clusters=len(clusters),
+        candidates=len(candidates),
+        low_confidence=sum(
+            1 for c in candidates if c["confidence"] < CONFIDENCE_FLOOR
+        ),
+        path=str(out),
+    )
+    return out
+
+
+def promote(candidate_id: str) -> bool:
+    """Move a pending candidate into the live index via `agent kb promote`."""
+    for pending in sorted(PENDING_DIR.glob("*.jsonl")):
+        with pending.open() as fh:
+            lines = [ln for ln in fh if ln.strip()]
+        kept, hit = [], None
+        for line in lines:
+            record = json.loads(line)
+            if record.get("id") == candidate_id:
+                hit = record
+            else:
+                kept.append(line)
+        if hit is None:
+            continue
+        hit["status"] = "promoted"
+        hit["promoted_at"] = time.time()
+        with LIVE_INDEX.open("a") as fh:
+            fh.write(json.dumps(hit) + "\n")
+        with pending.open("w") as fh:
+            fh.writelines(kept)
+        log_metric(
+            "kb_promote",
+            id=candidate_id,
+            confidence=hit["confidence"],
+            promoted=1,
+            dropped=0 if kept else 1,
+        )
+        return True
+    log_metric("kb_promote_miss", id=candidate_id, promoted=0, dropped=1)
+    return False
+
+
+if __name__ == "__main__":  # pragma: no cover
+    print(write_candidates.__doc__ or "", end="")
+    distill()

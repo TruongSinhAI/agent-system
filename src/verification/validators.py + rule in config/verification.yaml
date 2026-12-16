@@ -1,0 +1,240 @@
+"""Task executor with a post-task verification layer.
+
+Every task_type may register one or more validator functions. After a task
+runs, its validators are executed in registration order; the task is only
+marked ``success`` when *all* of them return ``True``. A validator that
+returns ``False`` (or raises) is recorded as a **soft failure**, which is
+tracked separately from hard failures (exceptions raised by the task body
+itself).
+
+Default validators shipped:
+
+* ``schema``          – validate the task result against a JSON-schema-ish spec
+* ``non_empty``       – assert the output payload is non-empty
+* ``exit_code``       – assert a subprocess exit code equals an expected value
+* ``http_status``     – assert an HTTP response status is in an allowed set
+* ``artifact_exists`` – round-trip re-read of a written artifact on disk
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
+
+ValidatorFn = Callable[["TaskResult"], bool]
+
+
+# --------------------------------------------------------------------------
+# Result / report containers
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class TaskResult:
+    """Outcome of a single task execution, plus everything validators may need."""
+
+    task_type: str
+    task_id: str
+    payload: Any = None
+    exit_code: Optional[int] = None
+    http_status: Optional[int] = None
+    artifacts: Dict[str, str] = field(default_factory=dict)  # name -> path
+    error: Optional[BaseException] = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+@dataclass
+class ValidatorFailure:
+    task_type: str
+    task_id: str
+    validator: str
+    reason: str
+
+
+@dataclass
+class ExecutorReport:
+    total: int = 0
+    success: int = 0
+    hard_failures: int = 0
+    soft_failures: int = 0
+    validator_failures: List[ValidatorFailure] = field(default_factory=list)
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "total": self.total,
+            "success": self.success,
+            "hard_failures": self.hard_failures,
+            "soft_failures": self.soft_failures,
+            "validator_failures": [
+                {
+                    "task_type": f.task_type,
+                    "task_id": f.task_id,
+                    "validator": f.validator,
+                    "reason": f.reason,
+                }
+                for f in self.validator_failures
+            ],
+        }
+
+
+# --------------------------------------------------------------------------
+# Default validators
+# --------------------------------------------------------------------------
+
+
+def validate_schema(result: TaskResult, spec: Optional[Mapping[str, Any]] = None) -> bool:
+    """Assert ``result.payload`` matches a minimal structural spec.
+
+    The spec maps field names to allowed types (or ``None`` for "any").
+    When no spec is supplied, the payload must at least be a mapping.
+    """
+    payload = result.payload
+    if spec is None:
+        return isinstance(payload, Mapping)
+    if not isinstance(payload, Mapping):
+        return False
+    for key, expected in spec.items():
+        if key not in payload:
+            return False
+        if expected is not None and not isinstance(payload[key], expected):
+            return False
+    return True
+
+
+def validate_non_empty(result: TaskResult) -> bool:
+    """Assert the output payload is present and non-empty."""
+    payload = result.payload
+    if payload is None:
+        return False
+    if isinstance(payload, (str, bytes, list, tuple, dict, set)):
+        return len(payload) > 0
+    return True
+
+
+def validate_exit_code(result: TaskResult, expected: Iterable[int] = (0,)) -> bool:
+    """Assert the task's exit code is within the allowed set."""
+    allowed = set(expected)
+    return result.exit_code is not None and result.exit_code in allowed
+
+
+def validate_http_status(
+    result: TaskResult, allowed: Iterable[int] = (200, 201, 204)
+) -> bool:
+    """Assert the task's HTTP status is within the allowed set."""
+    allowed_set = set(allowed)
+    return result.http_status is not None and result.http_status in allowed_set
+
+
+def validate_artifact_exists(result: TaskResult, name: Optional[str] = None) -> bool:
+    """Round-trip re-read of a written artifact; asserts it exists and is readable."""
+    if not result.artifacts:
+        return False
+    names = [name] if name else list(result.artifacts)
+    for artifact_name in names:
+        path = result.artifacts.get(artifact_name)
+        if not path or not os.path.isfile(path):
+            return False
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                handle.read(1)
+        except OSError:
+            return False
+    return True
+
+
+DEFAULT_VALIDATORS: Dict[str, ValidatorFn] = {
+    "schema": validate_schema,
+    "non_empty": validate_non_empty,
+    "exit_code": validate_exit_code,
+    "http_status": validate_http_status,
+    "artifact_exists": validate_artifact_exists,
+}
+
+
+# --------------------------------------------------------------------------
+# Executor
+# --------------------------------------------------------------------------
+
+
+class TaskExecutor:
+    """Runs tasks and verifies their results before marking them successful."""
+
+    def __init__(self) -> None:
+        self._validators: Dict[str, List[ValidatorFn]] = {}
+        self._handlers: Dict[str, Callable[[Any], TaskResult]] = {}
+        self.report = ExecutorReport()
+
+    # -- registration -----------------------------------------------------
+
+    def register(
+        self, task_type: str, handler: Callable[[Any], TaskResult]
+    ) -> None:
+        self._handlers[task_type] = handler
+
+    def add_validator(
+        self, task_type: str, validator: ValidatorFn, name: Optional[str] = None
+    ) -> None:
+        self._validators.setdefault(task_type, []).append(validator)
+        if name:
+            validator.__name__ = name  # type: ignore[attr-defined]
+
+    def add_default_validators(
+        self, task_type: str, names: Sequence[str] = tuple(DEFAULT_VALIDATORS)
+    ) -> None:
+        for name in names:
+            if name in DEFAULT_VALIDATORS:
+                self.add_validator(task_type, DEFAULT_VALIDATORS[name], name)
+
+    # -- execution --------------------------------------------------------
+
+    def run(self, task_type: str, task_id: str, payload: Any = None) -> TaskResult:
+        handler = self._handlers.get(task_type)
+        if handler is None:
+            result = TaskResult(task_type, task_id, error=KeyError(task_type))
+        else:
+            try:
+                result = handler(payload)
+            except Exception as exc:  # hard failure
+                result = TaskResult(task_type, task_id, error=exc)
+
+        self.report.total += 1
+        if result.error is not None:
+            self.report.hard_failures += 1
+            return result
+
+        for validator in self._validators.get(task_type, []):
+            try:
+                passed = bool(validator(result))
+                reason = "" if passed else "validator returned False"
+            except Exception as exc:
+                passed, reason = False, f"{type(exc).__name__}: {exc}"
+            if not passed:
+                self.report.soft_failures += 1
+                self.report.validator_failures.append(
+                    ValidatorFailure(task_type, task_id, validator.__name__, reason)
+                )
+                return result
+
+        self.report.success += 1
+        return result
+
+    def run_many(self, tasks: Iterable[Mapping[str, Any]]) -> ExecutorReport:
+        for task in tasks:
+            self.run(
+                task["task_type"],
+                task.get("task_id", ""),
+                task.get("payload"),
+            )
+        return self.report
+
+
+def build_default_executor() -> TaskExecutor:
+    executor = TaskExecutor()
+    for task_type in DEFAULT_VALIDATORS:
+        executor.add_default_validators(task_type)
+    return executor
