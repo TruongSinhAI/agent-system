@@ -25,6 +25,7 @@ Commands
   kb kb-harvest [-n N] [--since DAYS] [--min-cluster-size K] [--dry-run]
                 [--promote] [--install-cron]
   kb kb-harvest [--since 7d] [--min-hits 3] [--top 20] [--promote] [--diff]
+  kb kb-harvest [--since 7d] [--min-count 3] [--dry-run] [--apply] [--prune]
   kb approve <id> [<id> ...]
   kb reject  <id> [<id> ...]
   kb list [--status candidate|live|rejected]
@@ -135,4 +136,6 @@ Only clusters with >= `--min-count` occurrences (default 3) earn a row.
 `--dry-run` prints the proposed entries and stops; without it, every surviving
 entry is committed to the KB via `auto_ingest.ingest_success`.
 
-`kb harvest --min-
+`kb kb-harvest [--since 7d] [--min-count 3] [--dry-run] [--apply]` is the run-log
+miner. It reads the run logs for the requested window (default `7d`) and groups
+runs by normalized task signature. A pattern
