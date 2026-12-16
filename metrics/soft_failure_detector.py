@@ -1,19 +1,24 @@
 ```python
 """metrics.py — task telemetry, near-miss detection, and reporting.
 
-Adds a near-miss detector so that '100% success' stops being the only signal.
+Near-miss detection exists so that '100% success' stops being a blind spot:
+a task can finish green and still have been one bad turn away from failing.
 
-Every completed task is scored on five near-miss signals:
+Every completed task is scored on four soft-failure signals:
 
-  1. retry_count > 0
-  2. tool_call_count > 1.5 * median(tool_call_count) for that task_type
-  3. duration > p90(duration) for that task_type
-  4. output_validation produced warnings
-  5. self-reported confidence < 0.7
+  1. retries > 0
+  2. duration > 3x the p95 duration for that task_type
+  3. output validation warnings, or a truncated / empty output
+  4. a human correction or re-run within 10 minutes of completion
 
-Any task whose weighted score exceeds SOFT_FAILURE_THRESHOLD is appended to
-``metrics/soft_failures.jsonl`` and surfaced as ``soft failures: N`` alongside
-the success rate.
+Each signal contributes a severity in [0, 1]; the weighted combination is
+clamped to [0, 1] and emitted as a ``soft_failure`` event in
+``metrics/events.jsonl`` whenever it is non-zero.
+
+On top of that, a daily threshold check compares each task_type's
+soft-failure rate against SOFT_FAILURE_RATE_THRESHOLD (5%). When a task_type
+breaches it, an item is opened in ``metrics/improvement_queue.jsonl`` so the
+signal turns into work rather than a number nobody reads.
 
 ``metrics report`` prints success rate, soft-failure rate, p50/p90 latency and
 mean tokens per task, grouped by task_type.
@@ -38,20 +43,29 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 METRICS_DIR = os.environ.get("METRICS_DIR", "metrics")
 TASKS_LOG = os.path.join(METRICS_DIR, "tasks.jsonl")
-SOFT_FAILURES_LOG = os.path.join(METRICS_DIR, "soft_failures.jsonl")
+EVENTS_LOG = os.path.join(METRICS_DIR, "events.jsonl")
+IMPROVEMENT_QUEUE = os.path.join(METRICS_DIR, "improvement_queue.jsonl")
 
-SOFT_FAILURE_THRESHOLD = 2.0          # weighted score above this => soft failure
-TOOL_CALL_MULT = 1.5                  # 1.5x median tool calls for the task_type
-CONFIDENCE_FLOOR = 0.7                # self-reported confidence below this
+# Signal 2: duration is a near-miss past 3x the p95 for the task_type.
+DURATION_MULTIPLE = 3.0
 
-# Weights per signal. Deliberately unequal: a retry is a stronger near-miss
-# than a merely low confidence score.
+# Signal 4: a human correction/re-run inside this window counts as a near-miss.
+CORRECTION_WINDOW_S = 10 * 60.0
+
+# Daily threshold: a task_type whose soft-failure rate exceeds this opens an
+# improvement-queue item.
+SOFT_FAILURE_RATE_THRESHOLD = 0.05
+
+# Minimum tasks in a day before a rate is trusted (avoids 1-of-2 noise).
+MIN_DAILY_TASKS = 5
+
+# Weights per signal. Deliberately unequal: a retry or a human correction is a
+# stronger near-miss than a chatty validator.
 WEIGHTS = {
     "retry": 1.0,
-    "tool_calls": 1.0,
     "duration": 1.0,
-    "validation_warnings": 0.5,
-    "low_confidence": 0.5,
+    "output": 0.8,
+    "correction": 1.0,
 }
 
 # Latency percentiles reported by `metrics report`.
@@ -75,7 +89,15 @@ class TaskRecord:
     tokens: int = 0
     confidence: float = 1.0
     validation_warnings: List[str] = field(default_factory=list)
+    output_chars: int = 0
+    output_truncated: bool = False
+    # Epoch seconds at which a human corrected or re-ran this task, if any.
+    correction_at: Optional[float] = None
     started_at: float = field(default_factory=time.time)
+
+    @property
+    def completed_at(self) -> float:
+        return self.started_at + self.duration_s
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -88,7 +110,7 @@ class TaskRecord:
 # --------------------------------------------------------------------------
 
 def _percentile(values: Sequence[float], pct: float) -> float:
-    """Nearest-rank-free linear-interpolated percentile; 0.0 on empty input."""
+    """Linear-interpolated percentile; 0.0 on empty input."""
     if not values:
         return 0.0
     ordered = sorted(values)
@@ -111,128 +133,15 @@ def _mean(values: Sequence[float]) -> float:
     return float(sum(values) / len(values)) if values else 0.0
 
 
+def _clamp01(value: float) -> float:
+    return max(0.0, min(1.0, value))
+
+
 # --------------------------------------------------------------------------
-# Baselines: medians and p90s are computed per task_type from history
+# Baselines: p95 durations are computed per task_type from history
 # --------------------------------------------------------------------------
 
 class Baselines:
-    """Per-task_type median tool calls and p90 duration, from past tasks."""
+    """Per-task_type median tool calls and p95 duration, from past tasks."""
 
-    def __init__(self, records: Iterable[TaskRecord] = ()) -> None:
-        self._records: Dict[str, List[TaskRecord]] = defaultdict(list)
-        for rec in records:
-            self._records[rec.task_type].append(rec)
-
-    @classmethod
-    def from_log(cls, path: str = TASKS_LOG) -> "Baselines":
-        records: List[TaskRecord] = []
-        if not os.path.exists(path):
-            return cls()
-        with open(path, "r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    records.append(TaskRecord(**json.loads(line)))
-                except TypeError:
-                    continue
-        return cls(records)
-
-    def median_tool_calls(self, task_type: str) -> float:
-        return _median([r.tool_call_count for r in self._records.get(task_type, [])])
-
-    def p90_duration(self, task_type: str) -> float:
-        return _percentile([r.duration_s for r in self._records.get(task_type, [])], 90)
-
-
-# --------------------------------------------------------------------------
-# Near-miss detector
-# --------------------------------------------------------------------------
-
-@dataclass
-class NearMiss:
-    task_id: str
-    task_type: str
-    score: float
-    signals: Dict[str, float]
-    detail: Dict[str, Any]
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "task_id": self.task_id,
-            "task_type": self.task_type,
-            "score": round(self.score, 3),
-            "signals": self.signals,
-            "detail": self.detail,
-            "recorded_at": time.time(),
-        }
-
-
-def score_task(
-    record: TaskRecord,
-    baselines: Baselines,
-    *,
-    tool_call_mult: float = TOOL_CALL_MULT,
-    confidence_floor: float = CONFIDENCE_FLOOR,
-) -> NearMiss:
-    """Score one completed task on the five near-miss signals."""
-    median_tools = baselines.median_tool_calls(record.task_type)
-    p90_dur = baselines.p90_duration(record.task_type)
-
-    signals: Dict[str, float] = {}
-    detail: Dict[str, Any] = {}
-
-    # 1. retries
-    if record.retry_count > 0:
-        signals["retry"] = WEIGHTS["retry"]
-        detail["retry_count"] = record.retry_count
-
-    # 2. tool calls vs 1.5x median for this task_type
-    tool_ceiling = median_tools * tool_call_mult
-    if median_tools > 0 and record.tool_call_count > tool_ceiling:
-        signals["tool_calls"] = WEIGHTS["tool_calls"]
-        detail["tool_call_count"] = record.tool_call_count
-        detail["tool_call_ceiling"] = round(tool_ceiling, 2)
-
-    # 3. duration vs p90 for this task_type
-    if p90_dur > 0 and record.duration_s > p90_dur:
-        signals["duration"] = WEIGHTS["duration"]
-        detail["duration_s"] = round(record.duration_s, 3)
-        detail["p90_duration_s"] = round(p90_dur, 3)
-
-    # 4. output validation warnings
-    if record.validation_warnings:
-        signals["validation_warnings"] = WEIGHTS["validation_warnings"]
-        detail["validation_warnings"] = list(record.validation_warnings)
-
-    # 5. self-reported confidence
-    if record.confidence < confidence_floor:
-        signals["low_confidence"] = WEIGHTS["low_confidence"]
-        detail["confidence"] = record.confidence
-
-    return NearMiss(
-        task_id=record.task_id,
-        task_type=record.task_type,
-        score=sum(signals.values()),
-        signals=signals,
-        detail=detail,
-    )
-
-
-# --------------------------------------------------------------------------
-# Store: appends tasks, logs soft failures, aggregates for reporting
-# --------------------------------------------------------------------------
-
-class MetricsStore:
-    def __init__(
-        self,
-        tasks_path: str = TASKS_LOG,
-        soft_failures_path: str = SOFT_FAILURES_LOG,
-        baselines: Optional[Baselines] = None,
-    ) -> None:
-        self.tasks_path = tasks_path
-        self.soft_failures_path = soft_failures_path
-        self.baselines = baselines if baselines is not None else Baselines.from_log(tasks_path)
-
-    # -- writing ---------------------------------------------------------
+    def __init__(self,

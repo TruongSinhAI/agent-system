@@ -96,3 +96,8 @@ schema
 `{task_id, ts, task_type, prompt_hash, tool_calls[], args, duration_ms, tokens_in, tokens_out, cost_usd, retries, success}`,
 the store is seeded retroactively from the existing task log for the last 7 days (1,344 tasks) so it is non-empty on day
 one
+
+The empty base is now seeded and auto-populated by a post-task extraction hook: after every successful task one JSONL
+record `{task_id, ts, task_type, intent_summary, tool_sequence, params_used, duration_ms, outcome_tokens, reusable_pattern}`
+is appended to `knowledge/base.jsonl`, a nightly compaction job (`scripts/compact_kb.py`) clusters records by
+`task_type`

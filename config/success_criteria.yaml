@@ -6,6 +6,7 @@
 #   2. "exit code == 0"                             (deprecated in v3 — the binary rule, now fully removed)
 #   3. "flat_verdict: PASS | FAIL | UNVERIFIED"     (deprecated in v4 — flat, not per task type)
 #   4. "binary pass/fail with no verification evidence" (deprecated in v4.1 — replaced by the four-state rubric below)
+#   5. "binary success flag: success: bool"         (deprecated in v4.1 — replaced by the SCORED OUTCOME SCHEMA below)
 #
 # Outcome is now a FOUR-STATE enum declared per task type:
 #   SUCCESS | NEAR_MISS | DEGRADED_SUCCESS | FAIL
@@ -43,6 +44,21 @@
 # status='unverified' rather than 'success' — success is no longer a bare flag but
 # a conjunction of three independently checkable evidence fields.
 #
+# The binary success flag is now replaced by a SCORED OUTCOME SCHEMA (see
+# `scored_outcome` below). Success is recorded only when ALL THREE gates hold:
+#   (a) the task's declared acceptance check passes,
+#   (b) output is non-empty and passes schema validation, and
+#   (c) no retry occurred.
+# Every task stores `success_score` (0.0 .. 1.0) alongside the boolean `success`
+# field; the boolean is true only when success_score == 1.0, and a task that fails
+# any gate scores below 1.0 and is never counted as a clean success.
+#
+# The dashboard/summary now reports, in addition to the raw 100.0% figure:
+#   mean_success_score   — mean of per-task success_score across the window, and
+#   clean_success_rate   — share of tasks with success_score == 1.0.
+# A raw success rate of 100.0% with mean_success_score < 1.0 or a clean_success_rate
+# below the success rate is a WARNING: the raw figure is no longer sufficient.
+#
 # Degraded events and near misses are first-class and are never folded into the
 # success count: degraded events are routed into a review queue at
 # `metrics/degraded_queue.jsonl` and aggregated into the `degraded_success_rate`
@@ -57,38 +73,10 @@
 #
 # Every executed task must emit all of:
 #   status:                SUCCESS | NEAR_MISS | DEGRADED_SUCCESS | FAIL | UNVERIFIED
+#   success:               bool  (true only when success_score == 1.0)
+#   success_score:         0.0 .. 1.0
 #   artifacts_verified:    bool
 #   output_schema_valid:   bool
 #   side_effects_confirmed: bool
 #   confidence:          0.0 .. 1.0
-#   validators:          per-validator pass/fail evidence
-#   degraded_reasons:    which degraded conditions tripped (empty for SUCCESS)
-#   near_miss_reasons:    which soft criteria were violated (empty for SUCCESS)
-#   success_criteria:    which explicit success criterion fired (see success_criteria below)
-#
-# The reported success rate is `status == SUCCESS`, NOT "no exception raised",
-# NOT "exit code == 0", NOT "success or near_miss", and NOT
-# "success or degraded_success". The weekly report carries an `unverified rate`
-# line and a `near_miss rate` line alongside the success rate, and alerts when the
-# unverified rate exceeds 5% or the near_miss rate exceeds 20%.
-#
-# A never-failing metric is itself a monitoring defect: weekly assertions alert when
-# fail_rate > 5%, when degraded_success_rate > 5%, when unverified_rate > 5%, when
-# near_miss_rate > 20%, or when success_rate == 100.0% for 7 consecutive days.
-#
-# Success is now also CONTRACTED PER TASK TYPE: `task_type_contracts` below is the
-# explicit, machine-readable per-task-type success contract. task_runner loads it at
-# startup and refuses to run a task_type that has no entry. Contracts seeded from the
-# task types observed in today's 1185 tasks; anything seen in the log that is absent
-# here is "uncontracted" and is surfaced by startup validation and the weekly report.
-
-schema_version: "4.1"
-rubric_id: task_outcome_rubric
-replaces:
-  - "implicit_success: no_exception_raised"       # deprecated, see metrics.aliases and reported_success_rate
-  - "binary_success: exit_code == 0"              # deprecated, see success_signals and failure_review_queue
-  - "flat_verdict: PASS | FAIL | UNVERIFIED"      # deprecated, see outcome_states
-  - "implicit_success: no_exception_thrown"       # deprecated, see verification_gate
-  - "binary_pass_fail: pass | fail"               # deprecated, see outcome_states
-  - "boolean_success_flag: success: bool"         # deprecated, see result_contract
-  - "implicit_success: no_exception == success"   # deprecated,
+#   validators
