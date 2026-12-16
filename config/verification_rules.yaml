@@ -100,3 +100,12 @@ post_task_verification:
   declared_per: task_type
   success_check:
     exit_code: "== 0
+
+### 2.10.9 Explicit output contract (`output_contract`) and `unverified_success`
+
+Success is **asserted, never assumed**. Every task type declares an explicit **output contract** at emit time, and the runner enforces it as a conjunction of two mandatory clauses before a run may close as `success`:
+
+1. `result_non_empty` — the task produces a result payload that is present and non-empty (no null, empty string, empty list, zero-byte artifact, or whitespace-only body).
+2. `declared_schema_match` — the result matches the task's **declared output schema** (required fields, types, ranges, and format constraints), evaluated against that declaration rather than against an inferred shape.
+
+A task whose result is **empty**, **truncated**, or contains a **sentinel value** is reclassified as `unverified_success` rather

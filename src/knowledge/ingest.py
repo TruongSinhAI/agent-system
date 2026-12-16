@@ -66,12 +66,12 @@ Nine responsibilities live in this module:
        }
 
    and upserts it into the KB as a ``kind: "playbook"`` entry keyed by
-   ``task_type + normalized intent``.  ``normalized_intent`` is the lowercased,
-   punctuation-stripped, stop-word-trimmed form of the task's intent string.
-   Before writing, the intent string is embedded and compared against the
-   existing playbook rows for that ``task_type``: when cosine similarity
-   exceeds **0.92** the record is *not* inserted as a new row -- instead the
-   matching row's ``occurrences`` counter is incremented (and its
+   ``task_type + normalized intent``.  ``normalized_prompt_hash`` is the
+   lowercased, punctuation-stripped, stop-word-trimmed form of the task's
+   intent string.  Before writing, the intent string is embedded and compared
+   against the existing playbook rows for that ``task_type``: when cosine
+   similarity exceeds **0.92** the record is *not* inserted as a new row --
+   instead the matching row's ``occurrences`` counter is incremented (and its
    ``last_seen``/``avg_duration_ms``/``avg_token_count`` aggregates updated),
    so recurring work collapses onto a single canonical playbook entry rather
    than accumulating near-duplicates.  Only genuinely novel intents (similarity
@@ -160,17 +160,4 @@ Nine responsibilities live in this module:
 
 11. **Automatic post-task reflection hook** -- ``reflect(task_record)`` is
     registered in the task executor's ``finally`` block and therefore fires on
-    **every** completed task, on success as well as on failure.  It writes one
-    structured KB entry::
-
-        {
-          task_signature, approach_taken, steps, duration_ms, tokens_used,
-          tools_invoked, outcome,
-
-12. **Automatic trace-to-knowledge pipeline**
-
-13. **End-of-day auto-extraction pipeline** --
-
-14. **Automatic post-task
-
-15. **Post-task memory capture hook
+    **every** completed task, on success as well as on failure.  It writes
