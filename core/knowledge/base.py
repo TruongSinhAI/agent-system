@@ -22,6 +22,24 @@ and upserted into the knowledge base keyed by `intent_signature`. The KB is
 queried through `lookup()` (hybrid embedding + keyword search) and maintained
 by `prune()`. It is wired into the task executor's completion hook so the KB
 grows from 0 to ~903 entries/day without manual curation.
+
+Auto-capture pipeline
+---------------------
+Every completed task appends one episode to the append-only store at
+`data/knowledge/episodes.jsonl`:
+
+    {task_type, prompt_hash, tool_sequence, params, duration_ms,
+     output_summary}
+
+A nightly consolidation job clusters those episodes by `task_type` and
+promotes any cluster with >=5 occurrences into a curated entry in
+`data/knowledge/entries.json`:
+
+    {id, pattern, canonical_recipe, hit_count, last_used, confidence}
+
+`KnowledgeBase` exposes exactly two public methods — `get(pattern)` to read a
+curated entry and `record(episode)` to write one — so agents can both read and
+write the knowledge base without touching the storage layout.
 """
 
 from __future__ import annotations
@@ -29,11 +47,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -49,6 +68,19 @@ HYBRID_ALPHA = 0.65          # weight of the embedding term in lookup()
 STALE_AFTER_DAYS_DEFAULT = 90
 TARGET_ENTRIES_PER_DAY = 903  # observed growth once the hook is wired in
 MAX_KB_RECORDS = 400_000      # soft ceiling; prune() is the real reclaimer
+
+# ---------------------------------------------------------------------------
+# Auto-capture / consolidation knobs
+# ---------------------------------------------------------------------------
+
+KNOWLEDGE_DIR = os.path.join("data", "knowledge")
+EPISODES_PATH = os.path.join(KNOWLEDGE_DIR, "episodes.jsonl")
+ENTRIES_PATH = os.path.join(KNOWLEDGE_DIR, "entries.json")
+
+CONSOLIDATE_MIN_HITS = 5      # cluster size required for promotion
+CONSOLIDATE_INTERVAL_S = 24 * 3600   # nightly consolidation cadence
+OUTPUT_SUMMARY_CHARS = 400
+MAX_EPISODES_PER_CLUSTER = 5000
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +140,51 @@ class KBRecord:
 
 
 # ---------------------------------------------------------------------------
+# Episode (auto-capture unit) and curated entry (consolidation unit)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Episode:
+    """One append-only observation written on every completed task."""
+
+    task_type: str
+    prompt_hash: str
+    tool_sequence: List[str]
+    params: Dict[str, Any]
+    duration_ms: float
+    output_summary: str
+    captured_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "Episode":
+        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        return cls(**{k: v for k, v in d.items() if k in known})
+
+
+@dataclass
+class CuratedEntry:
+    """Promoted cluster produced by the nightly consolidation job."""
+
+    id: str
+    pattern: str
+    canonical_recipe: List[str]
+    hit_count: int
+    last_used: float
+    confidence: float
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "CuratedEntry":
+        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        return cls(**{k: v for k, v in d.items() if k in known})
+
+
+# ---------------------------------------------------------------------------
 # Normalization helpers
 # ---------------------------------------------------------------------------
 
@@ -133,6 +210,11 @@ def dedup_hash_of(task_type: str, tool_sequence: Sequence[str]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
+def prompt_hash_of(prompt: str) -> str:
+    """Stable short hash of a prompt, used by the auto-capture pipeline."""
+    return hashlib.sha256(str(prompt).encode("utf-8")).hexdigest()[:16]
+
+
 def tokenize(text: str) -> List[str]:
     """Lowercase word/number tokens; used for both embedding and keywords."""
     return _TOKEN_RE.findall(str(text).lower())
@@ -147,24 +229,4 @@ def intent_signature_of(task_type: str, prompt: str,
 
 
 def embed(text: str) -> List[float]:
-    """Deterministic feature-hashing embedding (no external deps)."""
-    vec = [0.0] * EMBEDDING_DIM
-    for tok in tokenize(text):
-        h = int(hashlib.md5(tok.encode("utf-8")).hexdigest(), 16)
-        vec[h % EMBEDDING_DIM] += 1.0
-    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
-    return [v / norm for v in vec]
-
-
-def cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    if not a or not b:
-        return 0.0
-    return sum(x * y for x, y in zip(a, b))
-
-
-def keyword_score(query_tokens: Sequence[str],
-                  doc_tokens: Sequence[str]) -> float:
-    """Jaccard overlap over unigrams + bigrams."""
-    if not query_tokens or not doc_tokens:
-        return 0.0
-    q = set(query_tokens) | {f"{a}_{b}" for a, b in zip
+    """Deterministic feature-hashing

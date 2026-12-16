@@ -193,50 +193,41 @@ outcome_schema:
       on_missing: block_close           # task cannot be closed without the field
 
 # -----------------------------------------------------------------------------
+# PRE-FLIGHT / POST-TASK RULES
+# Runs before the first tool call and after completion respectively. The
+# pre-flight lookup short-circuits exploration when a high-confidence recipe
+# already exists; the post-task rule flags tail-latency outliers per task_type.
+# -----------------------------------------------------------------------------
+preflight_rules:
+  on_task_start:
+    lookup:
+      pattern: task.type + ':' + hash(args.schema)
+      source: knowledge_base
+    on_hit:
+      applies_when: hit AND confidence > 0.8
+      inject: entry.canonical_recipe
+      inject_into: system_prompt
+      max_injected_tokens: 400            # cap; truncate from the tail if longer
+      skip_exploratory_tool_calls: true
+    on_miss:
+      tag:
+        knowledge_gap: true
+      note: >
+        Misses are tagged so the pending-knowledge queue and the next
+        success_capture run can promote a recipe for this pattern.
+
+post_task_rules:
+  - rule: slow_flag
+    applies_when: duration_ms > 2 * p95(task.type)
+    flag:
+      slow: true
+    metric: slow_rate
+    note: >
+      p95 is computed per task_type over the rolling window defined in
+      `quality_metrics`, so a refactor is not judged against a data_query bar.
+
+# -----------------------------------------------------------------------------
 # QUALITY METRICS
 # Dimensions beyond binary success. Each metric is computed over the completed
 # task ledger and reported on its own series; alert thresholds below fire when
-# a metric drifts from its rolling baseline rather than on any single value.
-# -----------------------------------------------------------------------------
-quality_metrics:
-  metrics:
-    p50_duration_ms:
-      type: percentile
-      percentile: 50
-      source: duration_ms
-      window: 7d
-    p95_duration_ms:
-      type: percentile
-      percentile: 95
-      source: duration_ms
-      window: 7d
-    avg_tokens_per_task:
-      type: mean
-      source: tokens_used
-      window: 7d
-    retry_count_per_task:
-      type: mean
-      source: retries_used
-      window: 7d
-    human_override_rate:
-      type: ratio
-      numerator: tasks_with_human_override
-      denominator: tasks_completed
-      window: 7d
-    output_validation_pass_rate:
-      type: ratio
-      numerator: tasks_passing_output_validation
-      denominator: tasks_completed
-      window: 7d
-
-  alert_thresholds:
-    p95_duration_ms:
-      when: p95_duration > 2x rolling_7d_p95
-      severity: warn
-    avg_tokens_per_task:
-      when: avg_tokens > 1.5x baseline
-      severity: warn
-    output_validation_pass_rate:
-      when: output_validation_pass_rate < 0.95
-      severity: critical
-
+# a
