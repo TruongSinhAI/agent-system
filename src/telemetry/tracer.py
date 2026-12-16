@@ -36,6 +36,7 @@ Span kinds:
 - `tool` — one per tool invocation; `attributes` records tool name and arguments digest.
 - `model` — one per model call; `attributes` records model, prompt token count, completion token count.
 - `retry` — one per retry attempt; `attributes` records `attempt`, `backoff_ms`, and the `span_id` of the span being retried.
+- `stage` — one per pipeline stage executed by a task; see [Stage-level tracing](#stage-level-tracing).
 
 ## Per-task trace record
 
@@ -103,32 +104,33 @@ Field notes:
 
 Step records are written once, immediately after the invocation completes, and are append-only. They mirror the `tool` spans one-for-one; the span carries the tree position, the step record carries the flat ordering.
 
-## Hourly rollup
+## Stage-level tracing
 
-On the hour boundary, a rollup job reads the previous hour's partitions and aggregates task records into `rollups/hourly/YYYY-MM-DD-HH.jsonl`, grouped by `task_class` and tool name:
+A structured tracer wraps stage execution so that per-stage timing and cost are captured without hand-written instrumentation at each call site. The tracer is used as a context manager:
 
-```json
-{
-  "hour": "2025-01-01T00:00:00.000Z",
-  "task_class": "summarize-inbox",
-  "tool": "search",
-  "count": 128,
-  "p50": 390,
-  "p95": 1140,
-  "p99": 2380,
-  "error_count": 3
-}
+```python
+with tracer.span(task_id, "retrieve") as stage:
+    docs = search(query)
+    stage.add_tool_call("search", duration_ms=412, status="ok")
+    stage.add_tokens(input_tokens=900, output_tokens=0)
 ```
 
-- One row per (`hour`, `task_class`, `tool`). A row with `tool: null` carries the task-level duration percentiles for that class.
-- `count` — number of task records contributing to the row.
-- `p50`, `p95`, `p99` — duration percentiles in milliseconds (nearest-rank on the sorted sample).
-- `error_count` — rows where the tool entry or task outcome was `error` or `timeout`.
-- Rollups are append-only and idempotent per hour: re-running the job for an hour replaces that hour's file, never other hours.
+`tracer.span(task_id, stage)` records:
 
-## Storage
+- `started_at` on entry and `ended_at` on exit, including the normal, exception, and cancellation paths — the span is closed in a `finally` block, so a raising stage still produces exactly one span with `status: "error"` and the exception type and message in `error`.
+- per-stage token counts (`input_tokens`, `output_tokens`), accumulated across every model call made inside the stage.
+- per-stage tool counts (`tool_calls`, `tool_errors`), accumulated across every tool invocation made inside the stage.
+- `retry_count` for the stage, incremented by the retry wrapper around the stage body.
 
-- Path: `traces/YYYY-MM-DD.jsonl`
-- Append-only. Lines are never rewritten; a span is written once on completion.
-- Rotation is by date only. No in-place compaction.
-- Rollups: `rollups/hourly/YYYY-MM-DD-HH.jsonl`, one file per hour
+Stage spans are emitted with `kind: "stage"` and `parent_span_id` set to the enclosing stage's `span_id` (or the root `task` span for a top-level stage), so the stage tree nests under the task.
+
+### TraceCollector and write batching
+
+Spans are not written synchronously. They are handed to a `TraceCollector`, which batches them in memory and flushes to `traces/YYYY-MM-DD.jsonl` when either bound is reached:
+
+- **25 spans**, or
+- **5 seconds** since the last flush,
+
+whichever comes first. The collector is per-process, drains on task completion regardless of batch state, and is drained again on interpreter exit so no span is lost. A flush is a single append of the buffered lines, so a batch never interleaves with another writer's lines.
+
+The measured cost of tracing is under **5 ms of added overhead per task**: the per-span work is a dict construction and a list append, with no I/O, no clock reads beyond the

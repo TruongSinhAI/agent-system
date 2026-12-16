@@ -93,6 +93,46 @@ learn [--since 7d] [--min-frequency 3] [--dry-run] [--report] [--json]
     ``task_signature`` and, for every signature occurring at least
     ``--min-frequency``
 
+system learn
+------------
+A single ``system learn`` CLI command exposing four subcommands -- ``harvest``,
+``promote``, ``prune`` and ``report`` -- that together form the nightly
+knowledge-base loop::
+
+    system learn harvest
+    system learn promote --min-count 3
+    system learn prune --stale 30d
+    system learn report
+
+``system learn harvest``
+    Scans the last 7 days of task traces (``.learn/traces.jsonl``), clusters the
+    records by intent signature and writes the resulting candidate playbooks to
+    ``knowledge/candidates.jsonl``.  Each candidate line carries the intent
+    signature, occurrence count, dominant tool sequence and median duration.
+    Re-running harvest rewrites ``knowledge/candidates.jsonl`` in place rather
+    than appending duplicates.
+
+``system learn promote --min-count 3``
+    Moves candidates out of ``knowledge/candidates.jsonl`` and into
+    ``knowledge/base.jsonl`` for every candidate seen at least ``--min-count``
+    times.  Promoted entries are marked ``provenance="promoted"`` with
+    ``confidence=1.0`` and become eligible for retrieval and injection; a
+    candidate whose signature already exists in the base is merged in place
+    instead of being written twice.
+
+``system learn prune --stale 30d``
+    Archives unused entries: any base entry with no retrieval hit for
+    ``--stale`` days is moved out of ``knowledge/base.jsonl`` into
+    ``knowledge/archive/`` (one file per month, e.g.
+    ``knowledge/archive/2025-01.jsonl``) with its last-hit timestamp preserved,
+    and is dropped from injection and from the router's template list.
+
+``system learn report``
+    Prints the top 10 intents by volume together with their average duration and
+    reuse count (how often the same intent signature was served from the base
+    rather than re-planned).  Output is a table by default and a machine-readable
+    document with ``--json``.
+
 Registration
 ------------
 The whole group is registered in the main argparse/click entrypoint alongside
@@ -102,18 +142,7 @@ the existing commands as the ``learn`` sub-command, so that ``learn report
 --older-than 30d`` and ``learn export --format md`` are all reachable from the
 top-level CLI.
 
-Cron
-----
-``learn report``, ``learn promote`` and ``learn prune`` are wired into a single
-daily cron job so the knowledge base is measured, curated and pruned every
-night::
-
-    17 3 * * *  learn report --days 1 --json >> .learn/reports/health.jsonl && \
-                learn promote --min-occurrences 5 && \
-                learn prune --stale-days 30
-
-The job runs in the repository root, appends the report to
-``.learn/reports/health.jsonl``, rewrites ``rules/promoted.jsonl`` (which is
-reloaded into the system prompt on the next task) and archives stale entries to
-``.learn/archive.jsonl``.  Failures in any stage are logged to
-``.learn/cron.log`` and do not abort the remaining stages.
+The ``system learn`` command is registered in the same main argparse entrypoint
+under the name ``learn``, so its subcommands are reachable as ``learn harvest``,
+``learn promote --min-count 3``, ``learn prune --stale 30d`` and
+``learn report`` in addition to the pre-existing ``learn
