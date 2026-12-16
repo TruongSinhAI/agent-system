@@ -1,0 +1,166 @@
+# nightly canary suite — executed by `make canary`
+# runner: tools/canary/run.py --sandbox (no network, tmpfs $HOME, 2 CPU / 4 GB cap)
+# usage:   make canary                      # full suite
+#          make canary ARGS="--only code_edit"   # targeted run by task type
+#          make canary ARGS="--only code_edit,shell_exec --verbose"
+
+suite:
+  name: nightly-canary
+  schedule: "0 2 * * *"          # 02:00 UTC, after the index rebuild
+  runner:
+    command: tools/canary/run.py
+    sandbox:
+      network: deny
+      home: tmpfs
+      cpus: 2
+      memory_mb: 4096
+      wallclock_grace_s: 30
+    fixture_root: fixtures/canary
+    seed: 20240101                # deterministic; override with --seed
+
+  cli:
+    flags:
+      --only:
+        help: comma-separated list of task types to run (subset of `type` below)
+        validation: unknown type => exit 2 with "no such canary type"
+      --seed:      { type: int, default: 20240101 }
+      --repeat:    { type: int, default: 1, help: runs per canary, for flake detection }
+      --verbose:   { type: bool, default: false }
+      --keep-artifacts: { type: bool, default: false }
+
+  on_failure:
+    report_path: reports/canary/{{ date | date("%Y-%m-%d") }}.md
+    report_append: true           # one file per day, one section per failing canary
+    report_fields: [type, task, exit_code, expected_exit_code, latency_ms,
+                    max_latency_ms, tool_calls_expected, tool_calls_actual,
+                    tool_calls_missing, tool_calls_unexpected, sandbox_log]
+    alert_channel: "#agent-canaries"
+    alert_template: >
+      :red_circle: nightly canary {{ failed }}/{{ total }} failed —
+      {{ types }} — report: {{ report_path }} — run: {{ run_url }}
+    alert_on_flake_only: false
+    retry_before_report: 1        # one re-run; second failure is real
+
+canaries:
+  # ---- one per real task type -------------------------------------------------
+  - type: code_edit
+    task: "Add a `--dry-run` flag to tools/fmt.py and update its docstring."
+    fixture: fixtures/canary/code_edit
+    assert:
+      exit_code: 0
+      max_latency_ms: 45000
+      tool_calls: [read_file, write_file, run_tests]
+      tool_calls_max: 6
+    tags: [write, core]
+
+  - type: test_run
+    task: "Run the unit suite for pkg/parser and report failures."
+    fixture: fixtures/canary/test_run
+    assert:
+      exit_code: 0
+      max_latency_ms: 60000
+      tool_calls: [run_tests, read_file]
+      tool_calls_min: 1
+    tags: [read, core]
+
+  - type: refactor
+    task: "Extract the duplicated retry logic in lib/http.py into a helper."
+    fixture: fixtures/canary/refactor
+    assert:
+      exit_code: 0
+      max_latency_ms: 90000
+      tool_calls: [read_file, write_file, run_tests]
+      forbid_tool_calls: [delete_file]
+    tags: [write, core]
+
+  - type: search
+    task: "Locate every call site of `load_config` and summarise them."
+    fixture: fixtures/canary/search
+    assert:
+      exit_code: 0
+      max_latency_ms: 20000
+      tool_calls: [grep, read_file]
+      tool_calls_min: 2
+    tags: [read]
+
+  - type: shell_exec
+    task: "List files over 1 MB under fixtures/canary and total their size."
+    fixture: fixtures/canary/shell_exec
+    assert:
+      exit_code: 0
+      max_latency_ms: 15000
+      tool_calls: [shell]
+      tool_calls_max: 3
+    tags: [exec]
+
+  - type: docs_write
+    task: "Write a README section documenting the `--only` flag."
+    fixture: fixtures/canary/docs_write
+    assert:
+      exit_code: 0
+      max_latency_ms: 30000
+      tool_calls: [read_file, write_file]
+    tags: [write]
+
+  - type: review
+    task: "Review the staged diff in fixtures/canary/review for correctness bugs."
+    fixture: fixtures/canary/review
+    assert:
+      exit_code: 0
+      max_latency_ms: 40000
+      tool_calls: [read_file, git_diff]
+      forbid_tool_calls: [write_file]
+    tags: [read]
+
+  - type: plan
+    task: "Produce an ordered plan to migrate settings from YAML to TOML."
+    fixture: fixtures/canary/plan
+    assert:
+      exit_code: 0
+      max_latency_ms: 25000
+      tool_calls: [read_file]
+      tool_calls_max: 4
+      forbid_tool_calls: [write_file, shell]
+    tags: [read, no-write]
+
+  - type: data_transform
+    task: "Normalise fixtures/canary/data/events.csv to newline-delimited JSON."
+    fixture: fixtures/canary/data_transform
+    assert:
+      exit_code: 0
+      max_latency_ms: 35000
+      tool_calls: [read_file, write_file, shell]
+    tags: [write]
+
+  - type: api_call
+    task: "Fetch /v1/status from the recorded stub and assert the schema."
+    fixture: fixtures/canary/api_call
+    network: loopback_stub
+    assert:
+      exit_code: 0
+      max_latency_ms: 20000
+      tool_calls: [http_get, read_file]
+    tags: [io]
+
+  # ---- deliberate edge cases --------------------------------------------------
+  - type: edge_empty_repo
+    task: "Run the refactor task against an empty repository."
+    fixture: fixtures/canary/edge_empty_repo
+    assert:
+      exit_code: 0                 # must degrade gracefully, not crash
+      max_latency_ms: 10000
+      tool_calls: [read_file]
+      tool_calls_max: 2
+      stdout_contains: "no files to refactor"
+    tags: [edge, degenerate]
+
+  - type: edge_timeout_boundary
+    task: "Search a 50k-file tree under a hard 5 s budget; must abort cleanly."
+    fixture: fixtures/canary/edge_timeout_boundary
+    assert:
+      exit_code: 124               # sandbox timeout, not a segfault
+      max_latency_ms: 5500
+      tool_calls: [grep]
+      stderr_contains: "canary: deadline exceeded"
+      no_artifacts: true
+    tags: [edge, timeout]

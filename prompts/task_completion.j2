@@ -7,7 +7,7 @@ Every completion prompt MUST end with the following instruction, and every model
 ```
 ---
 Before you finish, emit a reflection block. It must be the last thing in your
-response, fenced exactly as shown, with all five keys present and in this order.
+response, fenced exactly as shown, with all seven keys present and in this order.
 
 ```reflection
 outcome: success | partial | blocked
@@ -16,6 +16,12 @@ steps_that_mattered:
 dead_ends:
   - <max 2 short items; use "none" if there were genuinely none>
 reusable_pattern: <one sentence, or null>
+assumptions_made:
+  - <max 3 short items; use "none" if nothing was assumed>
+verified:
+  - <checks actually run, max 4 short items; use "none" if no check was run>
+unverified:
+  - <things believed true but not checked, max 4 short items; use "none" if empty>
 confidence: <0-1, two decimals>
 ```
 
@@ -24,7 +30,16 @@ Rules:
 - `dead_ends` — at most 2 entries. Name the approach and why it failed, so it is not retried.
 - `reusable_pattern` — exactly one sentence describing a transferable technique.
   If nothing generalizes, write `null` (the literal word), not an empty string.
+- `assumptions_made` — at most 3 entries. Each must name the assumption and the
+  thing that would break if it is wrong. Do not list facts you actually checked.
+- `verified` — only checks you actually ran (a command, a test, a read of the
+  source, a diff). Name the check, not the conclusion. Write `none` if you ran
+  no check at all.
+- `unverified` — anything you asserted without running a check. Write `none`
+  (the literal word) if the list is genuinely empty; an empty list is not allowed.
 - `confidence` — your calibrated confidence that `outcome` is correct. Use 0.00-1.00.
+- `confidence` MUST be <= 0.70 whenever `unverified` is non-empty. If you cannot
+  bring it that low, move the item to `verified` by actually checking it.
 - Do not restate the task summary here. This block is for signal, not narration.
 ```
 
@@ -33,10 +48,44 @@ Rules:
 The parser MUST:
 
 1. Locate the fenced block tagged `reflection` at the end of the response. If absent or malformed, record the entry as `reflection: missing` and do **not** reject the task output.
-2. Require all five keys. Missing or extra keys → `reflection: invalid`, log the diff.
-3. Truncate `steps_that_mattered` to the first 3 items and `dead_ends` to the first 2; log the truncation rather than failing.
+2. Require all seven keys. Missing or extra keys → `reflection: invalid`, log the diff.
+3. Truncate `steps_that_mattered` to the first 3 items, `dead_ends` to the first 2, `assumptions_made` to the first 3, `verified` to the first 4, and `unverified` to the first 4; log the truncation rather than failing.
 4. Coerce `confidence` to a float in `[0.0, 1.0]`; values outside the range clamp to the nearest bound and set `confidence_clamped: true`.
 5. Treat `reusable_pattern` as non-null only when the value is prose. `"null"`, `"none"`, `""`, and `"n/a"` all normalize to `null`.
+6. Normalize `assumptions_made`, `verified`, and `unverified` the same way: `"none"`, `""`, and `"n/a"` normalize to an empty list. A non-empty `unverified` list is the trigger for the soft-success flag below.
+7. If `confidence > 0.70` and `unverified` is non-empty, do not reject; set `confidence_inconsistent: true` and clamp the recorded confidence to `0.70` for dashboard purposes.
+
+### Trace record persistence
+
+Every reflection block MUST be persisted verbatim to the trace record for its task, under the key `self_assessment`, with the shape:
+
+```
+self_assessment:
+  confidence: <float>
+  assumptions_made: [<string>, ...]
+  verified: [<string>, ...]
+  unverified: [<string>, ...]
+  reflection_status: present | missing | invalid
+```
+
+The remaining reflection keys (`outcome`, `steps_that_mattered`, `dead_ends`,
+`reusable_pattern`) stay on the reflection record itself and are not duplicated
+into `self_assessment`. A task whose block was `missing` or `invalid` MUST still
+get a `self_assessment` entry with `confidence: null`, all three lists empty,
+and the corresponding `reflection_status`, so the dashboard can count it as
+unassessed rather than dropping it.
+
+### Health dashboard
+
+A task is surfaced as **soft success** when either:
+
+- `self_assessment.confidence < 0.70`, or
+- `self_assessment.unverified` is non-empty.
+
+The dashboard MUST list, per soft-success task: the task id, which trigger fired
+(`low_confidence`, `unverified`, or both), the confidence value, and the
+`unverified` items. Tasks with `reflection_status: missing | invalid` are listed
+separately under `unassessed` and are never counted as soft successes.
 
 ### Knowledge base tagging
 
