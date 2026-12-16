@@ -1,4 +1,3 @@
-```python
 #!/usr/bin/env python3
 """
 canary.py -- nightly canary / regression harness.
@@ -18,6 +17,20 @@ scenario declares `expected_status` and `expected_tool_sequence`. Each
 nightly run executes the scenarios against the CURRENT BUILD, writes
 pass/fail to `metrics/canary/<date>.json`, and exits non-zero if any
 scenario regresses.
+
+Self-test suite
+---------------
+Alongside the nightly seeded set, `run-selftest` executes ~15
+deterministic tasks that exercise the known failure paths directly
+(timeout, malformed input, missing dependency, empty result set,
+permission denied) and assert that the system DEGRADES GRACEFULLY rather
+than crashing, hanging, or writing partial state. The suite is seeded
+with the 5 most common historical failure modes even though the
+last-7-days failure count is 0 -- a zero-count week is exactly when a
+seed is most likely to rot unnoticed.
+
+It runs hourly via cron (`install-cron`) and on every deploy
+(`deploy-hook`), and alerts if any canary regresses.
 
 Exit codes
 ----------
@@ -60,6 +73,28 @@ BUILD_CMD = os.environ.get(
 DEFAULT_SCENARIO_TIMEOUT = 20.0
 HUGE_PAYLOAD_TIMEOUT = 90.0
 
+# --------------------------------------------------------------------------
+# self-test scheduling
+# --------------------------------------------------------------------------
+
+# Hourly. Second field is pinned so runs are deterministic in the log.
+SELFTEST_CRON = "0 * * * *"
+SELFTEST_LOG = METRICS_DIR / "selftest.log"
+SELFTEST_STATE = METRICS_DIR / "selftest-state.json"
+ALERT_WEBHOOK = os.environ.get("CANARY_ALERT_WEBHOOK", "")
+ALERT_EMAIL = os.environ.get("CANARY_ALERT_EMAIL", "canary-oncall@example.com")
+
+# The 5 most common historical failure modes. Seeded unconditionally:
+# the last-7-days failure count is 0, which is precisely the condition
+# under which a seed silently stops being exercised.
+HISTORICAL_FAILURE_MODES: Sequence[str] = (
+    "timeout",
+    "malformed_input",
+    "missing_tool",
+    "empty_result_set",
+    "permission_denied",
+)
+
 
 # --------------------------------------------------------------------------
 # scenario model
@@ -73,6 +108,7 @@ CATEGORIES = (
     "huge_payload",
     "unicode_encoding",
     "idempotency",
+    "permission_denied",
 )
 
 
@@ -100,6 +136,32 @@ class Scenario:
     tags: Sequence[str] = field(default_factory=list)
 
 
+@dataclass
+class SelfTest:
+    """One deterministic self-test task.
+
+    Unlike a Scenario, a SelfTest asserts a *degradation contract*: the
+    build may fail, but it must fail in a declared, bounded way -- no
+    traceback, no hang, no partial artifact.
+    """
+
+    id: str
+    failure_mode: str
+    summary: str
+    argv: Sequence[str] = field(default_factory=list)
+    stdin: Optional[str] = None
+    env: Dict[str, str] = field(default_factory=dict)
+    # statuses that count as a graceful degradation
+    acceptable_status: Sequence[int] = field(default_factory=lambda: (0, 2))
+    # must not appear on stderr when degrading
+    forbidden_stderr: Sequence[str] = field(default_factory=tuple)
+    # path that must NOT exist afterwards (no partial write)
+    must_not_exist: Sequence[str] = field(default_factory=tuple)
+    timeout: float = DEFAULT_SCENARIO_TIMEOUT
+    deterministic: bool = True
+    seed_of_historical_mode: bool = False
+
+
 # --------------------------------------------------------------------------
 # seeded scenarios (22)
 # --------------------------------------------------------------------------
@@ -112,62 +174,4 @@ def _huge_payload(n_bytes: int = 5_000_000) -> str:
 SCENARIOS: List[Scenario] = [
     # ---------------- malformed input ----------------
     Scenario(
-        id="malformed-01-truncated-json",
-        category="malformed_input",
-        summary="stdin is a JSON document truncated mid-token",
-        argv=["ingest", "--stream"],
-        stdin='{"records": [{"id": 1, "name": "alpha"}, {"id": 2, "na',
-        expected_status=2,
-        expected_tool_sequence=["validate", "ingest"],
-        tags=["json", "truncated"],
-    ),
-    Scenario(
-        id="malformed-02-empty-stdin",
-        category="malformed_input",
-        summary="zero-byte stdin must not be treated as an empty batch",
-        argv=["ingest", "--stream"],
-        stdin="",
-        expected_status=2,
-        expected_tool_sequence=["validate"],
-        tags=["json", "empty"],
-    ),
-    Scenario(
-        id="malformed-03-wrong-arity",
-        category="malformed_input",
-        summary="flag supplied without its required value",
-        argv=["ingest", "--limit"],
-        stdin=None,
-        expected_status=2,
-        expected_tool_sequence=["validate"],
-        tags=["cli", "arity"],
-    ),
-    Scenario(
-        id="malformed-04-unknown-flag",
-        category="malformed_input",
-        summary="unknown flag must be rejected before any tool runs",
-        argv=["ingest", "--nope", "--limit", "5"],
-        stdin=None,
-        expected_status=2,
-        expected_tool_sequence=[],
-        tags=["cli", "unknown-flag"],
-    ),
-    Scenario(
-        id="malformed-05-nested-cycles",
-        category="malformed_input",
-        summary="deeply self-referential structure blows the decoder",
-        argv=["ingest", "--stream"],
-        stdin='{"a": {"a": {"a": {"a": ' + "[" * 400 + "]" * 400 + "}}}",
-        expected_status=2,
-        expected_tool_sequence=["validate"],
-        tags=["json", "deep"],
-    ),
-    Scenario(
-        id="malformed-06-nul-in-field",
-        category="malformed_input",
-        summary="raw NUL byte inside a string field",
-        argv=["ingest", "--stream"],
-        stdin='{"id": 1, "name": "a\x00b"}',
-        expected_status=2,
-        expected_tool_sequence=["validate", "ingest"],
-        tags=["binary", "nul"],
-   
+        id="malformed-01-truncated-json

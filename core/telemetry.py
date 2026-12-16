@@ -1,6 +1,6 @@
 """Metrics layer for task execution telemetry.
 
-Records one JSON line per task to ``metrics/tasks.jsonl`` and maintains a
+Records one JSON line per task to ``data/metrics/tasks.jsonl`` and maintains a
 rolling daily summary at ``metrics/summary_<date>.json`` containing p50/p95
 duration, mean tokens, mean cost, mean self_score, retry rate and a
 per-task-type breakdown.  ``report(window='7d')`` prints a today-vs-prior-
@@ -17,6 +17,13 @@ zero tool calls / zero output tokens is marked *suspect* rather than failed.
 Suspects are appended to ``metrics/suspect.jsonl``, rendered by the
 ``suspects`` dashboard widget and excluded from the headline success rate
 until they are reviewed.  ``system metrics --replay <task_id>`` re-runs one.
+
+Per-task telemetry (``duration_ms``, ``tool_call_count``, ``token_in``,
+``token_out``, ``retry_count``, ``cache_hit``) is appended for *every* task by
+:func:`record_telemetry` to ``data/metrics/tasks.jsonl``.  ``metrics report``
+prints p50/p95/p99 latency per task type, throughput per hour and cost per
+task; :func:`status_line` extends the status output with a 7-day sparkline of
+task volume next to the success rate.
 """
 
 from __future__ import annotations
@@ -30,7 +37,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-METRICS_DIR = Path(os.environ.get("METRICS_DIR", "metrics"))
+METRICS_DIR = Path(os.environ.get("METRICS_DIR", "data/metrics"))
 TASKS_FILE = METRICS_DIR / "tasks.jsonl"
 SUSPECT_FILE = METRICS_DIR / "suspect.jsonl"
 SUSPECT_REVIEW_FILE = METRICS_DIR / "suspect_reviewed.json"
@@ -54,16 +61,4 @@ COST_PER_1K_TOKENS = float(os.environ.get("METRICS_COST_PER_1K_TOKENS", "0.0"))
 # A task is *suspect* (never "failed") when it reports success but one of the
 # heuristics below trips.  Suspects are logged to ``suspect.jsonl``, shown in
 # the dashboard widget and excluded from the headline success rate until
-# someone reviews them.
-SUSPECT_MIN_OUTPUT_CHARS = int(os.environ.get("METRICS_SUSPECT_MIN_OUTPUT_CHARS", "16"))
-SUSPECT_MIN_DURATION_RATIO = 0.01  # <1% of the task type's p50 duration
-SUSPECT_MIN_TOOL_CALLS = 1
-SUSPECT_MIN_OUTPUT_TOKENS = 1
-
-# Per-task-type overrides; any key may be absent and falls back to the
-# module-level defaults above.
-SUSPECT_THRESHOLDS: Dict[str, Dict[str, float]] = {
-    "chat": {"min_output_chars": 8},
-    "extract": {"min_output_chars": 64, "min_tool_calls": 1},
-    "refactor": {"min_output_chars": 128, "min_tool_calls": 2},
-    "search": {"min_output_chars": 32
+#
