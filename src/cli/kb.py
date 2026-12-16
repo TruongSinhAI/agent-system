@@ -130,3 +130,12 @@ Knowledge-base CLI surface (add / search / list / prune / export):
         hit count, and a freshly minted id.
 
     python -m src.cli
+
+kb -- knowledge-base command group (add / search / promote / retire / stats).
+
+    python -m src.cli kb add --type <t> --trigger <sig> --action <text>
+                             [--tags a,b]
+        Write one knowledge entry. `--type <t>` is the entry kind
+        (pattern|rule|fact), `--trigger <sig>` is the signature the entry
+        fires on, `--action <text>` is the rule body, and `--tags a,b` is
+        the

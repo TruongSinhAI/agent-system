@@ -175,7 +175,3 @@ monitors:
   # A task can finish green while barely holding together. Any of one retry,
   # a fallback path, or execution past 80% of the time budget is a task that
   # succeeded by luck rather than by fit, and it is the first place a future
-  # failure will come from.
-  - metric: near_miss
-    description: >
-      Task
