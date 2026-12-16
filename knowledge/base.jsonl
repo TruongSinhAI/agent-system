@@ -90,7 +90,3 @@ pattern.
 The empty base is now seeded by an auto-ingestion pipeline: after every completed task a JSONL record
 
 Seed the empty knowledge base with an automatic post-task capture pipeline: after each task completes, write a JSONL record {id, ts, task_type, prompt_hash, plan, tool_calls[], duration_ms, tokens_in, tokens_out, outcome, tags[]} to knowledge/base.jsonl, and append a distilled one-line 'lesson' when duration or token count exceeds the 30-day p90 for that task_type. Add a bootstrap step that backfills the last 463 tasks from the run log so the KB is not empty at t=0.
-
-Bootstrap the empty knowledge base with an auto-seeding pipeline: add `kb_seed.py` that runs at end-of-day and writes one JSONL record per
-
-Seed the empty knowledge base by back-filling it from the last 

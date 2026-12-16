@@ -118,3 +118,41 @@ System dashboard (telemetry widget)
 
 Dashboard (health widget with coverage gaps)
 --------------------------------------------
+
+DashboardWidget 'Signal Coverage'
+---------------------------------
+
+:class:`DashboardWidget` named ``Signal Coverage`` reports, per monitored
+metric, whether the metric is still *reading* at all.  It tracks six metrics:
+
+  * ``success_rate``
+  * ``failure_count``
+  * ``latency``
+  * ``cost``
+  * ``kb_hit_rate``
+  * ``kb_growth``
+
+For each metric the widget reports three things:
+
+  1. Current value   -- the latest reading, rendered ``n/a`` when the metric
+     has never been sampled.
+  2. Non-trivial history -- whether the metric has *ever* produced a
+     non-trivial reading (a value that is not zero, not empty, and not the
+     default placeholder), rendered as ``yes`` / ``never``.
+  3. Blind spot flag -- set when the metric has been constant or empty for
+     more than 7 consecutive days, i.e. the series has stopped carrying
+     information even though it still reports a number.
+
+Rendering is a table with one row per metric and the columns ``METRIC``,
+``CURRENT``, ``SEEN``, ``BLIND SPOT``, ``ACTION``.  Blind spots carry a red
+badge (``[BLIND]`` in colour terminals, ``!!`` in plain text), and every row
+carries a recommended action string, for example:
+
+  success_rate   -> "inject a canary task that is expected to fail"
+  failure_count  -> "replay the last regression suite to prove the counter"
+  latency        -> "sample p95 on a synthetic 30s task"
+  cost           -> "run one billed task to re-establish token accounting"
+  kb_hit_rate    -> "query a known pattern to confirm retrieval is wired"
+  kb_growth      -> "seed one knowledge entry from today's near miss"
+
+The widget exits 1 when
