@@ -108,3 +108,39 @@ The retrieval-facing verbs added for the dispatcher integration are:
                                         stale entries with zero hits in 30 days.
   kb inject --task-type <t> [--top-k 3]
                                         emit a ready-to-paste context block for
+
+The dispatcher-facing ``kb`` group adds four verbs of its own:
+
+  kb search <query> [--k 5]
+                                        hybrid retrieval over the knowledge
+                                        base: BM25 over the query terms is
+                                        fused with a dense embedding cosine
+                                        score, and the fused ranking is
+                                        printed one line per hit carrying the
+                                        rank, the combined score and the
+                                        ``task_id`` the entry was mined from,
+                                        so an operator can trace any result
+                                        back to the originating trace.
+                                        ``--k`` controls how many hits are
+                                        printed (default 5).
+  kb stats [--json]                     reports the total entry count, the
+                                        index growth rate per day, the top 10
+                                        most-retrieved entries and the stale
+                                        entries that have not been hit in over
+                                        30 days.
+  kb promote <entry_id>
+                                        mark a raw telemetry record as a
+                                        curated ``lesson``: the record is
+                                        lifted out of the raw trace store and
+                                        flagged so that it is always injected
+                                        into prompts, independent of any
+                                        retrieval score.
+  kb export --format jsonl
+                                        serialise the index as newline-
+                                        delimited JSON for backup and
+                                        portability; one JSON object per line,
+                                        stable ordering, no trailing newline.
+
+The group is registered next to the existing command groups in the shared
+argparse entrypoint (:func:`register_all`) and in the Click entrypoint
+(``src/cli/main.py:register(kb_command)``).

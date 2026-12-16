@@ -148,6 +148,17 @@ kb_search_mandatory:
         tag the task with kb_gap: true
         # the tag is carried on the task record into post_task hooks
 
+prompt_assembly_retrieval:
+  before_task:
+    mandatory: true
+    retrieval: {query: task.description, k: 3, min_score: 0.72}
+    inject:
+        as: '<prior_experience>' delimited block in the system prompt
+        budget_tokens: 400   # hard cap; truncate rather than exceed
+        if no entry clears min_score: inject nothing (never pad with weak matches)
+    log:
+        kb_entry_ids: [ids of injected entries]   # so hit-rate is measurable
+
 kb_gap_stub_write:
   after_task:
     if task.kb_gap == true:
@@ -161,47 +172,4 @@ playbook_precedence:
   before_planning:
     playbooks = knowledge.query_by_signature(task_signature, k=1)
     if playbooks AND playbooks[0].seen_count >= 5 AND playbooks[0].similarity >= 0.85:
-        reuse playbooks[0].step_sequence
-        skip re-derivation
-        inject playbook_text capped at 800 tokens
-    else:
-        run normally; auto_capture records the new trace
-  after_task:
-    if task.deviated_from_playbook:   # extra tool calls OR retries OR quality_score < 0.6
-        append deviation note to the matched entry
-
-kb_retrieve_and_cite:
-  before_planning:
-    entries = knowledge.query_by_signature(task_signature, k=1)
-    if entries AND entries[0].hit_count >= 3:
-        inject entries[0].winning_plan as preferred_plan_prefix
-        require agent to either:
-            follow the prefix verbatim
-            OR emit plan_divergence: <reason>
-        if plan_divergence absent AND prefix not followed: reject plan
-
-kb_retrieve_and_cite_indexed:
-  before_task:
-    query knowledge/entries.jsonl for matching task_type AND input_signature
-    if match AND match.seen_count >= 3:
-        apply match.winning_approach
-        record knowledge_id in the result
-  after_task:
-    if duration_ms > match.recorded_duration * 1.5:
-        flag result with stale_knowledge=true
-  result_contract:
-    never emit a result without a task_type classification   # so every task is indexable
-
-kb_non_failure_lesson:
- 
-
-post_task_reflection:
-  after_task:
-    mandatory: true
-    emit a one-line reflection object on the trace:
-        {task_type, what_worked, reusable: bool, kb_candidate: bool}
-    if reusable == true AND kb_candidate == true:
-        append the reflection to the collector queue
-    enforce: warn   # for the first 14 days after rollout
-    enforce_after: {at: rollout_date + 14d, value: error}   # then the reflection becomes non-skippable
-    # a missing or malformed reflection object is logged as reflection_skipped
+       
