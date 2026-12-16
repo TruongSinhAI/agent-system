@@ -4,11 +4,26 @@ Run on every commit with:
 
     pytest tests/golden_suite.py
 
+or, through the Makefile runner (which also prints the coverage line):
+
+    make golden
+
 Each golden task records (a) the expected ``tool_sequence`` the agent must
 emit, (b) a hard ``max_latency_ms`` ceiling and (c) a recorded baseline
 latency used for the 1.5x drift check.  Baselines live in
 ``tests/golden_baselines.json``; consecutive-regression bookkeeping lives in
 ``tests/.golden_regression_ledger.json``.
+
+On top of the latency/sequence harness this module owns the frozen
+*intent* golden suite: the top 20 highest-volume intents from today's 433
+tasks are frozen as ``tests/golden/cases/*.json``, each recording the
+expected tool sequence **and** the expected output schema.  The runner
+executes those cases against the current prompt/rule/KB version and fails on
+any drift in either the tool sequence or the schema, then prints a coverage
+line of the form ``20 intents, 61% of daily volume``.
+
+CI runs ``make golden`` on every change to ``prompts/``, ``rules/`` or any
+KB entry (see ``.github/workflows/golden.yml``).
 
 Three invariants are asserted per task:
 
@@ -16,6 +31,11 @@ Three invariants are asserted per task:
 2. observed latency stays within 1.5x of the recorded baseline (and under
    the absolute ``max_latency_ms`` ceiling);
 3. no golden task regresses two runs in a row.
+
+Two further invariants are asserted per frozen intent case:
+
+4. the emitted tool sequence matches the frozen expectation exactly;
+5. the emitted payload validates against the frozen output schema.
 """
 
 from __future__ import annotations
@@ -32,9 +52,14 @@ import pytest
 TESTS_DIR = Path(__file__).resolve().parent
 BASELINE_FILE = TESTS_DIR / "golden_baselines.json"
 LEDGER_FILE = TESTS_DIR / ".golden_regression_ledger.json"
+GOLDEN_CASES_DIR = TESTS_DIR / "golden" / "cases"
 
 LATENCY_DRIFT_FACTOR = 1.5
 MAX_CONSECUTIVE_REGRESSIONS = 2
+
+# Frozen intent suite ------------------------------------------------------
+FROZEN_INTENT_COUNT = 20
+DAILY_TASK_VOLUME = 433  # tasks observed today; denominator for coverage
 
 
 # --------------------------------------------------------------------------
@@ -146,48 +171,4 @@ GOLDEN_TASKS: List[GoldenTask] = [
     # --- multi-step / orchestration --------------------------------------
     GoldenTask(
         task_id="golden-multistep-001",
-        task_type="multi_step",
-        instruction="Locate the flaky test, fix it, and re-run the suite.",
-        expected_tool_sequence=[
-            "search.grep",
-            "read.file",
-            "run.tests",
-            "edit.replace",
-            "run.tests",
-        ],
-        max_latency_ms=6000,
-        baseline_latency_ms=3200,
-    ),
-    GoldenTask(
-        task_id="golden-multistep-002",
-        task_type="multi_step",
-        instruction="Bump the dependency, rebuild, and report breakage.",
-        expected_tool_sequence=[
-            "edit.replace",
-            "run.build",
-            "run.tests",
-            "summarise",
-        ],
-        max_latency_ms=7000,
-        baseline_latency_ms=3800,
-    ),
-    # --- tool-only / side-effecting --------------------------------------
-    GoldenTask(
-        task_id="golden-tool-001",
-        task_type="tool_call",
-        instruction="Open a ticket titled 'staging 502s' with the log excerpt.",
-        expected_tool_sequence=["http.post"],
-        max_latency_ms=1500,
-        baseline_latency_ms=800,
-    ),
-    GoldenTask(
-        task_id="golden-tool-002",
-        task_type="tool_call",
-        instruction="Query the metrics API for p99 latency over 24h.",
-        expected_tool_sequence=["http.get", "summarise"],
-        max_latency_ms=2100,
-        baseline_latency_ms=1150,
-    ),
-    # --- analysis ---------------------------------------------------------
-    GoldenTask(
-        task_id="golden-analysis-00
+        task_type="

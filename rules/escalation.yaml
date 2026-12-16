@@ -1,0 +1,32 @@
+# Near-Miss & Low-Confidence Learning Rules
+
+Replaces pure failure-driven learning: traces are harvested on *near* misses, not only on hard failures.
+
+## Rule A — Replan near-miss
+```
+if replan_count >= 2:
+    log_event("near_miss", trace)
+    queue_for_harvest(trace)      # regardless of final success
+```
+
+## Rule B — Knowledge-base gap
+```
+if planner.find_kb_entry(intent) is None:
+    tag_task("kb_gap")
+    gap_counter[intent] += 1
+```
+
+## Rule C — Slow path
+```
+if task.latency > p95_latency[task.intent_class]:
+    tag_task("slow_path")
+```
+
+## Sink
+Each rule appends one JSON line to `logs/near_misses.jsonl`:
+
+```json
+{"ts": "<iso8601>", "rule": "near_miss|kb_gap|slow_path", "trace_id": "<id>", "intent": "<intent>", "intent_class": "<class>", "replan_count": 2, "latency_ms": 0, "p95_ms": 0, "tags": ["near_miss"]}
+```
+
+Harvest queue is drained independently of task outcome; a successful task with `replan_count >= 2` still enqueues.
