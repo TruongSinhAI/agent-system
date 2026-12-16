@@ -26,8 +26,15 @@
 # task to `degraded`) and `alert_on_perfect_streak` (a 100% success rate for 3
 # consecutive days is logged as a warning that the success definition may be
 # too weak to be meaningful).
+#
+# NOTE (v8): failures are no longer binary. A `soft_failure` rule class is now
+# defined alongside the hard-failure class: a task that ends in `success` is
+# still logged as a soft_failure when it needed a retry, required schema
+# repair, blew its step budget, or ran > 3x its trailing median duration.
+# Soft failures are routed into the same 7-day failure report and into the
+# `learn distill` input stream, and the report command accepts `--include-soft`.
 
-schema_version: 7
+schema_version: 8
 
 task_record:
   required_fields:
@@ -57,6 +64,12 @@ task_record:
       - assertion_failure
       - unknown
     validation_result: [pass, fail, skipped, empty_output, too_short]
+    failure_class: [hard, soft]
+    soft_failure_reason:
+      - tool_retried
+      - schema_repaired
+      - step_budget_exceeded
+      - duration_over_median
 
   fields:
     task_id:
@@ -83,7 +96,10 @@ task_record:
         verification but breaches a degraded threshold is recorded as
         `degraded` (it still counts toward the success rate). A task whose
         output is empty or below its per-task-type minimum length is likewise
-        recorded as `degraded` under `rules.require_output_nonempty`.
+        recorded as `degraded` under `rules.require_output_nonempty`. A task
+        that ends in `success` or `degraded` but matches any
+        `rules.soft_failure` condition is recorded as a `soft_failure` in
+        addition to its terminal status; it is never re-labelled.
     started_at:
       type: timestamp
     finished_at:
@@ -97,7 +113,8 @@ task_record:
       description: >
         End-to-end wall-clock duration of this task. Must be present on every
         record; a record without it is rejected at ingest. Compared against the
-        per-task_type rolling p50 by the slow-path alert.
+        per-task_type rolling p50 by the slow-path alert, and against 3x the
+        trailing median by `rules.soft_failure`.
     tokens_in:
       type: integer
       unit: tokens
@@ -115,7 +132,8 @@ task_record:
       default: 0
       description: >
         Number of retries attempted before the terminal outcome. Any value
-        greater than zero fires the near-miss alert.
+        greater than zero fires the near-miss alert and, per
+        `rules.soft_failure`, marks the task as a soft_failure.
     tool_call_count:
       type: integer
       unit: calls
@@ -133,4 +151,4 @@ task_record:
         tool-breadth baselines and for near-miss clustering.
     validation_result:
       type: enum
-      values
+      values: [pass

@@ -24,6 +24,8 @@ exposes them through five surfaces:
     ``--json`` for cron capture and ``--diff`` against the prior day's
     snapshot.
   * CLI  -- ``system-health``, the top-level sparkline widget described below.
+  * CLI  -- ``system --dashboard``, the health dashboard widget described
+    below, with ``--json`` for monitoring capture.
   * UI   -- :func:`render_health_widget`, the dashboard panel body.
 
 Integrity signals implemented:
@@ -135,22 +137,3 @@ without disturbing the metrics pipeline.
      reporting green.
   3. KB growth curve -- entries added per day across the window with the
      running total, plus the current candidate count (entries awaiting
-     promotion from ``kb/``), so a growing-but-unpromoted KB is distinguishable
-     from a flat one.
-  4. Top task types -- the top 5 task types by volume and, separately, the top
-     5 by latency cost (tasks x p95 duration), each with its share of the
-     window, so expensive-but-rare work is not hidden behind busy-but-cheap
-     work.
-
-``--json`` emits the same payload as a single object (``throughput``,
-``degradation``, ``kb_growth``, ``top_task_types``) for piping into
-monitoring.
-
-System health dashboard
------------------------
-
-``system health dashboard`` renders the health dashboard as four panels,
-followed by a single signal-coverage line:
-
-  1. Throughput sparkline -- tasks per hour over the trailing 24 hours, drawn
-     with eight-level braille blocks and annotated with the 2

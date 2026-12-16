@@ -98,3 +98,5 @@ is appended to `knowledge/base.jsonl`, and a dedup step keyed on a normalized ha
 
 The empty base is now bootstrapped by an auto-capture pipeline: after every successful task a structured record
 `{task_id, timestamp, intent, tools_used,
+
+The empty base is now seeded by an automatic post-task
