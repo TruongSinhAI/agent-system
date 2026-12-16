@@ -1,0 +1,45 @@
+```yaml
+# Canary monitoring rules
+canary:
+  schedule: "*/15 * * * *"
+  tasks:
+    - canary.echo_roundtrip
+    - canary.tool_invoke
+    - canary.kb_write_read
+  alert_if:
+    success_rate_lt: 1.0
+    consecutive_failures: 2
+  assert_output_nonempty: true
+
+  # canary.kb_write_read: writes a probe entry, reads it back, then deletes it
+  kb_write_read:
+    probe_key: "canary/probe/{{ run_id }}"
+    steps:
+      - write
+      - read
+      - delete
+    verify:
+      read_back_matches_write: true
+      deleted_after_read: true
+
+  # Alerts wire to the existing notification channel
+  alerts:
+    channel: notification_channel   # existing channel, reused
+    on:
+      - success_rate_lt
+      - consecutive_failures
+      - empty_output
+
+  # Results recorded in the same metrics store, surfaced in the quality matrix
+  metrics:
+    store: metrics_store            # existing store, reused
+    emit:
+      - canary.success
+      - canary.success_rate
+      - canary.latency_ms
+      - canary.failures_consecutive
+    dimensions:
+      - task
+      - run_id
+    surface_in: quality_matrix
+```

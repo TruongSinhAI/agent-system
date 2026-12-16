@@ -149,3 +149,10 @@ A write is gated on three conditions, all of which must hold:
 * ``duration_ms`` falls inside the p50–p90 band for that ``task_type``, excluding both trivially fast
   and pathologically slow runs;
 * ``retry_count`` is 0, since a
+
+Success-path compact trace capture
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A sixth hook closes the gap left by the above: it captures on the *success* path only, so that the
+knowledge base -- which currently holds 0 entries and has no failures to learn from -- has a signal
+source at all. It fires after every task that

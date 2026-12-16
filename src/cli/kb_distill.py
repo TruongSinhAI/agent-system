@@ -109,7 +109,7 @@ Flags:
 
 * ``--window 7d`` — window of stored traces to consider when
   clustering;
-* ``--min-count 3`` — minimum number of occurrences a cluster must have
+* ``--min-support 3`` — minimum number of occurrences a cluster must have
   before a candidate playbook entry is emitted;
 * ``--apply`` — commit the proposed playbook entries to
   ``knowledge/playbooks.md``.
@@ -124,3 +124,55 @@ Reports, for the current knowledge base:
 * the entry count in ``knowledge/base.jsonl``;
 * the hit rate (entries retrieved and used over entries retrieved);
 * the top playbooks, ranked by occurrence count.
+
+``kb-distill`` — n-gram clustered playbooks with staging
+--------------------------------------------------------
+
+``kb-distill [--since 7d] [--min-support 5] [--dry-run] [--report]``
+
+New CLI command that reads the captured success traces, clusters them by
+``task_type`` + tool-sequence n-gram, and emits markdown playbook
+entries into ``knowledge/playbooks/<task_type>.md``.
+
+Behavior:
+
+1. read the captured success traces;
+2. restrict the input to records at or after ``--since`` (default
+   ``7d``);
+3. cluster the remaining records by ``task_type`` combined with the
+   tool-sequence n-gram, so that clusters share both a task type and a
+   tool order;
+4. for every cluster, emit a markdown playbook entry into
+   ``knowledge/playbooks/<task_type>.md`` with the following sections:
+
+   * **Trigger** — the intent patterns observed for the cluster;
+   * **Procedure** — the canonical tool sequence for the cluster;
+   * **Observed params** — median and percentiles for the parameters
+     seen in the cluster's runs;
+   * **Support count** — the number of runs backing the cluster.
+
+5. entries whose support is below ``--min-support`` (default 5) are not
+   promoted; they are written to the ``candidates/`` staging folder
+   (``knowledge/playbooks/candidates/<task_type>.md``) for review;
+6. print a summary of the entries promoted and the entries staged.
+
+Flags:
+
+* ``--since 7d`` — window of captured traces to consider when
+  clustering;
+* ``--min-support 5`` — minimum support a cluster must have before its
+  entry is promoted into ``knowledge/playbooks/<task_type>.md``;
+* ``--dry-run`` — compute the clusters and print the playbook entries
+  and the summary without writing to ``knowledge/playbooks/`` or
+  ``knowledge/playbooks/candidates/``.
+
+``kb-distill --report`` — cluster coverage report
+-------------------------------------------------
+
+``kb-distill --report``
+
+Prints, for the current set of captured traces:
+
+* the cluster count;
+* the coverage %, i.e. the share of traces that fall into a cluster;
+* the top un-clustered intents, ranked by occurrence count.
