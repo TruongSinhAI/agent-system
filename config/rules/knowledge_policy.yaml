@@ -1,0 +1,52 @@
+# KB-First Policy
+
+## 1. `pre_task` — Knowledge Retrieval Before Execution
+
+Before executing **any** task, the agent must:
+
+1. Query `kb search` using the task description as the query string.
+2. Evaluate returned entries for relevance and confidence.
+3. If **any** entry has `confidence >= 0.7`, inject that entry into the system prompt under a dedicated header:
+
+```
+## Prior Knowledge
+<entry content, highest confidence first>
+```
+
+4. Record the matched entry identifiers in the task record:
+
+```yaml
+kb_hits: [kb_0142, kb_0087]
+```
+
+If no entry meets the `0.7` confidence threshold, no injection occurs and `kb_hits` is recorded as an empty list.
+
+## 2. `post_task` — Mandatory Capture
+
+After every task completes, the agent **always** calls:
+
+```
+KnowledgeCurator.capture(...)
+```
+
+Capture is unconditional — it runs on success, failure, and partial completion alike, so that near-misses and resolutions are both retained.
+
+## 3. `escalation` — Recurring Near-Miss Promotion
+
+If a given task type accumulates **>= 3 `near_miss` events within a rolling 24h window**, the agent auto-opens an improvement proposal in `data/improvement_queue.yaml`. The proposal must name:
+
+- the **task type**
+- the **dominant reason code** for the near misses
+
+```yaml
+- id: imp_0031
+  task_type: <task type>
+  dominant_reason_code: <reason code>
+  near_miss_count: 3
+  window: 24h
+  opened_at: <timestamp>
+```
+
+## 4. `guardrail` — Context Bloat Cap
+
+Injected KB context is capped at **800 tokens** total. Entries are ordered **highest-confidence-first** and appended until the cap is reached; remaining entries are dropped rather than truncated mid-entry. This prevents context bloat from degrading task performance.

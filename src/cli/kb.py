@@ -125,3 +125,17 @@ Subcommand group added for the operator surface:
 
     python -m src.cli kb add --text "..." [--tags a,b] [--source <task_id>]
         Write one entry from
+
+Subcommand group added for backfill, pitfall triage, and growth reporting:
+
+    python -m src.cli kb bootstrap --days 30 --limit 500 [--apply]
+        Backfill entries from historical task logs using the same
+        extractor as auto_capture, so the store is seeded with the
+        precedents that were already earned by past runs rather than only
+        the ones captured after the fact. `--days 30` is the lookback
+        window over the task logs and `--limit 500` caps how many log
+        records are fed through the extractor. Bootstrap runs in dry-run
+        mode by default: it reports what would be written and touches
+        nothing on disk until `--apply` is passed, which commits the new
+        entries under `kb/entries/`. Either way it prints a dedup report
+        listing the entries skipped as duplicates of

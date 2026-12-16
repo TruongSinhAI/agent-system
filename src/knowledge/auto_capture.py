@@ -117,4 +117,16 @@ as the same learning. A match does **not** insert a duplicate; it increments ``s
 as first recorded. Only entries below the threshold are appended.
 
 Writes are append-only to ``knowledge/entries.jsonl``, one JSON object per line, with the schema
-``{id, signature, plan, tools, latency_ms, tokens, seen_count, created_at
+``{id, signature, plan, tools, latency_ms, tokens, seen_count, created_at``
+
+KnowledgeCurator
+^^^^^^^^^^^^^^^^
+
+The post-task hook is implemented by a single class, ``KnowledgeCurator``, which the orchestrator
+calls from its post-task hook as ``curator.capture(task, outcome)``. It replaces the ad-hoc writer
+above: the extraction is outcome-aware rather than uniform, and the store path and dedup threshold are
+the ones recorded here.
+
+Extraction branches on ``outcome``. On ``success`` the curator pulls the reusable shape of the run --
+``task_type``, the normalized ``prompt_pattern``, the ``tool_sequence`` actually taken, and
+``params_that_worked`` (the argument values that survived into the successful attempt). On

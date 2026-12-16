@@ -1,4 +1,3 @@
-```python
 """Task outcome classification, quality scoring, and ledger persistence.
 
 Replaces the previous binary pass/fail signal. The old detector reported a
@@ -18,6 +17,16 @@ checks, and self-verification assertions.
 
 ``degraded`` and ``low_quality_score`` events are emitted to the same stream
 currently used for failures.
+
+On top of that tiering, ``evaluate(task, result)`` runs an explicit set of
+post-condition assertions (artifacts present and non-empty, nothing
+swallowed, schema/validity per task type, latency and token cost inside the
+p95 baseline) and returns a three-tier outcome of ``success`` /
+``near_miss`` / ``failure``. Every ``near_miss`` is appended to
+``data/telemetry/outcomes.jsonl`` with machine-readable reason codes
+(``retried``, ``empty_output``, ``schema_mismatch``, ``slow``,
+``truncated``), and a daily ``detection_confidence`` metric is emitted as the
+fraction of tasks for which at least one post-condition check actually ran.
 """
 
 from __future__ import annotations
@@ -27,6 +36,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 
@@ -37,12 +47,31 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 class Outcome(str, Enum):
     SUCCESS = "success"
     DEGRADED = "degraded"
+    NEAR_MISS = "near_miss"
     FAILURE = "failure"
 
 
 SUCCESS = Outcome.SUCCESS
 DEGRADED = Outcome.DEGRADED
+NEAR_MISS = Outcome.NEAR_MISS
 FAILURE = Outcome.FAILURE
+
+
+# ---------------------------------------------------------------------------
+# Near-miss reason codes
+# ---------------------------------------------------------------------------
+
+class ReasonCode(str, Enum):
+    RETRIED = "retried"
+    EMPTY_OUTPUT = "empty_output"
+    SCHEMA_MISMATCH = "schema_mismatch"
+    SLOW = "slow"
+    TRUNCATED = "truncated"
+    SWALLOWED = "swallowed"
+    CRITERIA_UNMET = "criteria_unmet"
+
+
+REASON_CODES = frozenset(rc.value for rc in ReasonCode)
 
 
 # ---------------------------------------------------------------------------
@@ -76,158 +105,3 @@ class QualityThresholds:
         )
         if total <= 0:
             raise ValueError("quality weights must sum to a positive value")
-        return QualityThresholds(
-            retry_penalty=self.retry_penalty,
-            low_quality_floor=self.low_quality_floor,
-            min_output_chars=self.min_output_chars,
-            min_length_ratio=self.min_length_ratio,
-            weight_retries=self.weight_retries / total,
-            weight_length=self.weight_length / total,
-            weight_self_verification=self.weight_self_verification / total,
-        )
-
-
-DEFAULT_THRESHOLDS = QualityThresholds().normalised()
-
-
-# ---------------------------------------------------------------------------
-# Task result envelope
-# ---------------------------------------------------------------------------
-
-@dataclass
-class SelfVerification:
-    """Result of the task's own self-verification assertions."""
-
-    assertions: List[Dict[str, Any]] = field(default_factory=list)
-
-    def add(self, name: str, passed: bool, detail: str = "") -> "SelfVerification":
-        self.assertions.append({"name": name, "passed": bool(passed), "detail": detail})
-        return self
-
-    @property
-    def total(self) -> int:
-        return len(self.assertions)
-
-    @property
-    def passed(self) -> int:
-        return sum(1 for a in self.assertions if a["passed"])
-
-    @property
-    def ratio(self) -> float:
-        if self.total == 0:
-            return 1.0
-        return self.passed / self.total
-
-    @property
-    def all_passed(self) -> bool:
-        return self.total > 0 and self.passed == self.total
-
-
-@dataclass
-class TaskResult:
-    """Raw signal collected from a single task execution."""
-
-    task_id: str
-    task_name: str
-    raised: Optional[BaseException] = None
-    output: Any = None
-    expected_output_chars: Optional[int] = None
-    retries: int = 0
-    used_fallback: bool = False
-    partial: bool = False
-    acceptance_criteria: List[Dict[str, Any]] = field(default_factory=list)
-    self_verification: SelfVerification = field(default_factory=SelfVerification)
-    started_at: float = field(default_factory=time.time)
-    finished_at: float = field(default_factory=time.time)
-    metadata: Dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def duration_s(self) -> float:
-        return max(0.0, self.finished_at - self.started_at)
-
-
-# ---------------------------------------------------------------------------
-# Acceptance criteria evaluation
-# ---------------------------------------------------------------------------
-
-def evaluate_acceptance_criteria(
-    criteria: Sequence[Mapping[str, Any]], result: TaskResult
-) -> Dict[str, Any]:
-    """Return ``{met, total, unmet}`` for the task's acceptance criteria."""
-    total = len(criteria)
-    unmet: List[str] = []
-    for criterion in criteria:
-        name = str(criterion.get("name", "unnamed"))
-        check: Optional[Callable[[Any], bool]] = criterion.get("check")
-        try:
-            if check is None:
-                passed = bool(criterion.get("expected", True))
-            else:
-                passed = bool(check(result.output))
-        except Exception as exc:  # a broken criterion is not a pass
-            passed = False
-            unmet.append(f"{name}: error {exc!r}")
-        else:
-            if not passed:
-                unmet.append(name)
-    return {"met": total - len(unmet), "total": total, "unmet": unmet}
-
-
-# ---------------------------------------------------------------------------
-# Quality score
-# ---------------------------------------------------------------------------
-
-def output_length_score(result: TaskResult, thresholds: QualityThresholds) -> float:
-    """Sanity-check output length; 1.0 means healthy, 0.0 means empty/truncated."""
-    output = result.output
-    if output is None:
-        return 0.0
-    if isinstance(output, (str, bytes, bytearray)):
-        length = len(output)
-    elif isinstance(output, (list, tuple, set, dict)):
-        length = len(output)
-    else:
-        length = len(str(output))
-
-    if length == 0:
-        return 0.0
-
-    score = 1.0
-    if isinstance(output, str) and length < thresholds.min_output_chars:
-        score -= 0.4
-    expected = result.expected_output_chars
-    if expected and expected > 0:
-        ratio = length / expected
-        if ratio < thresholds.min_length_ratio:
-            score -= max(0.0, 1.0 - ratio)
-    return max(0.0, min(1.0, score))
-
-
-def retry_score(result: TaskResult, thresholds: QualityThresholds) -> float:
-    """1.0 for a clean first attempt, decaying by ``retry_penalty`` per retry."""
-    if result.retries <= 0:
-        return 1.0
-    return max(0.0, 1.0 - thresholds.retry_penalty * result.retries)
-
-
-def self_verification_score(result: TaskResult) -> float:
-    return max(0.0, min(1.0, result.self_verification.ratio))
-
-
-def compute_quality_score(
-    result: TaskResult, thresholds: QualityThresholds = DEFAULT_THRESHOLDS
-) -> Dict[str, Any]:
-    """Compute the 0-1 quality score and its component breakdown."""
-    parts = {
-        "retries": retry_score(result, thresholds),
-        "output_length": output_length_score(result, thresholds),
-        "self_verification": self_verification_score(result),
-    }
-    score = (
-        thresholds.weight_retries * parts["retries"]
-        + thresholds.weight_length * parts["output_length"]
-        + thresholds.weight_self_verification * parts["self_verification"]
-    )
-    return {
-        "quality_score": round(max(0.0, min(1.0, score)), 4),
-        "components": {k: round(v, 4) for k, v in parts
