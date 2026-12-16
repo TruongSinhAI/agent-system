@@ -1,0 +1,8 @@
+# Preflight Rules
+
+## KB Lookup (preflight)
+
+Before executing any task, query the knowledge base for entries matching the task_type.
+
+- If a match exists with `seen_count >= 3`: inject its `proven prompt_template` and tool sequence into the plan, and log `kb_hit: true` on the task record.
+- If no match exists: log `kb_miss: true` on the task record.

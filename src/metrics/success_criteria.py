@@ -52,24 +52,37 @@ Records are persisted to an ``outcomes`` table:
 plus auxiliary tables for per-task-type budgets and for the
 downstream-consumption graph, which is needed to answer "did anything ever
 read this output?".
+
+Self-evaluation
+---------------
+On top of the externally measured outcome, every completed task is scored by
+the task itself along three axes, and the weighted composite is written back
+into the task record as ``self_eval_score``:
+
+    correctness  -- verification_score blended with rubric_score, discounted
+                    by the outcome (FAILED -> 0, PARTIAL -> capped at 0.5,
+                    RETRIED_SUCCESS -> x0.9)
+    steps        -- ``minimum_expected / steps_used``, capped at 1.0, so a
+                    task that used more steps than the minimum it declared
+                    pays for the extra work
+    wall_time    -- ``budget_s / wall_time_s``, capped at 1.0
+
+The composite is ``sum(weight * axis_score)`` over
+:class:`SelfEvalWeights` (default 0.60 / 0.25 / 0.15), clipped to 0-1.  A
+score is only written when the task terminated; a task that never completed
+carries ``self_eval_score = None`` and is excluded from averages.
+
+Reporting
+---------
+``metrics report --window 7d --format md`` renders a per-task-type table of
+``task_type``, ``count``, ``avg_score`` and a regression flag.  A row is
+flagged when its average score drops by more than 15% (relative) against the
+immediately preceding window of the same length; the previous average and the
+relative delta are included so the flag is auditable rather than opaque.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
-import sqlite3
-import time
-from dataclasses import dataclass, field
-from enum import Enum
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
-
-__all__ = [
-    "Outcome",
-    "OutcomeRecord",
-    "OutcomeMetrics",
-    "OutcomeScorer",
-    "Budget",
-    "Validator",
-    "AcceptanceCheck",
-    "SilentFailureError",
-    "SOFT_FAILURE_WINDOW_S
+import
