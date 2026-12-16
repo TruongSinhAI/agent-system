@@ -1,4 +1,3 @@
-```python
 """Executor instrumentation: per-task structured traces.
 
 Records one trace record per task into an append-only ``traces/`` store and
@@ -12,12 +11,18 @@ Design notes
   keeps the store append-only and cheap to compact.
 * ``compact()`` enforces a 30-day retention window and is safe to run from a
   scheduler or at executor startup.
+* A template cache keyed by a normalized ``task_signature`` lets repeated tasks
+  replay a stored step sequence instead of re-planning. The fast path is only
+  taken when the cached KB entry is fresh (confidence > 0.85, hit_count > 5)
+  and the stored steps contain no free-form generation step; any step error or
+  tool-schema mismatch falls back to full planning.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -30,6 +35,12 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 TRACE_DIR = Path(os.environ.get("EXECUTOR_TRACE_DIR", "traces"))
 RETENTION_DAYS = int(os.environ.get("EXECUTOR_TRACE_RETENTION_DAYS", "30"))
 _TRACE_LOCK = threading.Lock()
+
+# Fast-path gates for the template cache.
+TEMPLATE_MIN_CONFIDENCE = 0.85
+TEMPLATE_MIN_HITS = 5
+# A stored step of this kind forces full planning: its output cannot be replayed.
+FREE_FORM_GENERATION_STEPS = frozenset({"generate", "generate_text", "llm_generate", "compose"})
 
 
 def new_trace_id() -> str:
@@ -72,6 +83,9 @@ class TaskTrace:
     kb_entries_injected: List[str] = field(default_factory=list)
     finished_at: str = ""
     schema_version: int = 1
+    cache_hit: bool = False
+    task_signature: str = ""
+    fast_path: str = ""  # "replay" | "planned" | "replay_fallback" | ""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), separators=(",", ":"), default=str)
@@ -179,75 +193,9 @@ class TraceStore:
 STORE = TraceStore()
 
 
-class TracedExecutor:
-    """Wraps a task runner, recording a trace per task and a trace_id per tool."""
+# ------------------------------------------------------------- template cache
+def normalize_signature(task_type: str, params: Optional[Dict[str, Any]] = None) -> str:
+    """Collapse a task type plus its parameters into a stable cache key.
 
-    def __init__(
-        self,
-        store: TraceStore = STORE,
-        on_quality: Optional[Callable[[str], Optional[float]]] = None,
-    ):
-        self.store = store
-        self.on_quality = on_quality
-
-    def run(self, task_type: str, run_fn: Callable[..., Any], **kwargs: Any) -> Any:
-        trace_id = new_trace_id()
-        started = _utcnow()
-        t0 = time.monotonic()
-        rec = TaskTrace(
-            trace_id=trace_id,
-            task_type=task_type,
-            started_at=started.isoformat(),
-            duration_ms=0,
-        )
-        try:
-            result = run_fn(trace_id=trace_id, **kwargs)
-        finally:
-            rec.duration_ms = int((time.monotonic() - t0) * 1000)
-            rec.finished_at = _utcnow().isoformat()
-            try:
-                if self.on_quality is not None:
-                    rec.quality_score = self.on_quality(trace_id)
-            except Exception:
-                rec.quality_score = None
-            self.store.append(rec)
-        return result
-
-    # Tool invocations call this to attach the propagated trace id.
-    def tool_trace(
-        self,
-        trace_id: str,
-        name: str,
-        fn: Callable[..., Any],
-        *args: Any,
-        token_in: int = 0,
-        token_out: int = 0,
-        retry_of: Optional[str] = None,
-        **kwargs: Any,
-    ) -> Any:
-        t0 = time.monotonic()
-        ok, err = True, None
-        try:
-            return fn(*args, trace_id=trace_id, **kwargs)
-        except Exception as exc:  # recorded, then re-raised by the caller
-            ok, err = False, f"{type(exc).__name__}: {exc}"
-            raise
-        finally:
-            try:
-                self.store.append(
-                    TaskTrace(
-                        trace_id=trace_id,
-                        task_type=f"tool:{name}",
-                        started_at=_utcnow().isoformat(),
-                        duration_ms=int((time.monotonic() - t0) * 1000),
-                        tool_calls=[
-                            {
-                                "name": name,
-                                "ok": ok,
-                                "error": err,
-                                "token_in": token_in,
-                                "token_out": token_out,
-                                "retry_of": retry_of,
-                            }
-                        ],
-                        token_in=token_in,
+    Volatile values (ids, timestamps, free text) are dropped; the remainder is
+    lower-cased, punctuation-normalized and hashed so the key is short and

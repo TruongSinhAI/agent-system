@@ -82,22 +82,38 @@ The snapshot is persisted to ``data/metrics/daily-YYYY-MM-DD.json``
 (override with ``$TASK_METRICS_DAILY_PATH``), one file per UTC day, written
 atomically via a temp file and rename so a partial write is never visible.
 
-## Metrics API queries
+## QualityMetrics collector
 
-Two queries are added to the metrics API over the rolling window of daily
-snapshots and per-day shards::
+A second collector, ``QualityMetrics``, records one row per task — not per day — so
+that per-task efficiency can be re-aggregated over any window without re-reading the
+telemetry shard.  For every completed task it writes:
 
-    task metrics slow_tasks [--domain D] [--threshold-ms N] [--limit N]
-    task metrics high_retry_tasks [--domain D] [--min-retries N] [--limit N]
+- ``duration_ms`` — wall-clock duration of the task, copied from the telemetry row.
+- ``token_in`` and ``token_out`` — the two component token counts, never the
+  pre-summed ``tokens_used``, so medians over either component are computable.
+- ``tool_call_count`` — the number of tool invocations the task issued (the same
+  counter written to the shard as ``tool_calls_count``).
+- ``retry_count`` — the retry counter written alongside ``outcome``.
+- ``quality_score`` — a composite score in ``[0, 1]``, computed at write time from
+  three terms: a penalty scaled by ``retry_count`` (each retry subtracts a fixed
+  weight), a penalty for ``tool_call_count`` exceeding the median tool-call count
+  for the task's domain (scaled by how far the task sits above that median, and
+  zero at or below it), and a penalty applied when a human or user correction flag
+  is supplied for the task.  The three penalties are summed and subtracted from
+  ``1.0``, then clamped to ``[0, 1]``.  When no correction flag is supplied the
+  third term contributes nothing and the score is not renormalized, so flagged and
+  unflagged tasks remain comparable.
 
-``slow_tasks`` returns tasks whose ``duration_ms`` exceeds the p95 for their domain
-over the trailing window, or an explicit ``--threshold-ms`` when given, ordered
-slowest first.  ``high_retry_tasks`` returns tasks whose ``retry_count`` is at least
-``--min-retries`` (default ``1``), ordered by retry count then by recency.  Both
-accept ``--domain`` to restrict to one task domain and ``--limit`` to cap the
-result; both read only, and neither writes to ``data/metrics/``.
+Rows are appended to ``metrics/daily/YYYY-MM-DD.jsonl`` (override with
+``$TASK_QUALITY_METRICS_DAILY_PATH``), one line per task, keyed by the UTC date of
+``finished_at``.  The collector is append-only and never rewrites a day's file;
+windows longer than one day are formed by reading the relevant daily files in date
+order.
 
-## Regression guard
+## Dashboard: Efficiency Drift
 
-After each daily snapshot is written, the collector compares the p95 duration of
-every task domain against the same domain's p95 in
+The ``Efficiency Drift`` widget reads the ``QualityMetrics`` daily files over a
+7-day rolling window and reports, per task domain:
+
+- the rolling median ``duration_ms`` per task,
+- the rolling median tokens per task (``token_in`` and

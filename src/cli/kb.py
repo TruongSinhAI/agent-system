@@ -5,33 +5,30 @@ New top-level command group `kb`, registered on the root parser in
 `src/cli/main.py` alongside the existing top-level commands so it
 appears in `--help`. It owns the recipe store in `knowledge/base.jsonl`
 (one JSON object per line, each carrying `id`, `signature`, `note`,
-`tags`, `occurrences`, `weight`, `domain`, `last_used`, `status`, and
-`created_at`) and exposes exactly four subcommands. Every subcommand
-also accepts `--json` so it can be driven from scripts and pipelines:
+`tags`, `hit_count`, `confidence`, `domain`, `last_used`, `status`, and
+`created_at`) and exposes exactly four subcommands. The `kb report`
+subcommand is additionally invoked by the daily summary job so the
+store's health lands in the morning digest.
 
-    python -m src.cli kb search "<query>" [--top-k 5] [--embed] [--json]
-        Hybrid retrieval over the store: BM25 scoring over signatures
-        and notes, optionally blended with an embedding similarity when
-        `--embed` is passed. Returns the `--top-k 5` best hits, each
-        with its score and the winning strategy. `--json` emits the
-        ranked hits as a JSON array for scripting.
+    python -m src.cli kb harvest [--since 7d] [--dry-run]
+        Batch-distills recent task logs into KB entries. `--since 7d`
+        bounds the window (any duration suffix: `d`, `h`, `m`), and
+        `--dry-run` prints the entries that would be filed without
+        writing them to the store.
 
-    python -m src.cli kb add --signature <s> --note <text> --tags <csv> [--json]
-        Files a manual entry: `--signature <s>` is the canonical
-        signature, `--note <text>` the free-form strategy note, and
-        `--tags <csv>` the comma-separated tag list. `--json` prints the
-        stored entry as JSON.
+    python -m src.cli kb search <query> [--domain X] [--top 5]
+        Prints the matching entries, best first, each with its score,
+        `hit_count`, and `confidence`. `--domain X` restricts the scan
+        to one domain and `--top 5` caps the printed results.
 
-    python -m src.cli kb promote <entry_id> [--json]
-        Mark the entry named by `<entry_id>` as a verified playbook and
-        bump its weight, making it eligible for injection into prompts
-        and exempt from the eviction sweep. `--json` prints the updated
-        entry as JSON.
+    python -m src.cli kb promote <id> <id>
+        Merges two duplicate entries: the surviving entry sums the two
+        `hit_count` values and averages their `confidence`, then the
+        absorbed entry is dropped from the store.
 
-    python -m src.cli kb stats [--json]
-        Prints the entry count, the top-10 most frequent signatures, the
-        average duration per domain, and the stale entries not seen in
-        30 days. `--json` renders the same report as a JSON object.
+    python -m src.cli kb report
+        Prints the entry count, the top-10 most-hit entries, the
+        orphaned/never-retrieved entries, and coverage by domain.
 
 `kb search` is also wired into the task planner: before execution, the
 single top matching entry is injected into the system prompt so the plan
