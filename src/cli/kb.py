@@ -101,39 +101,3 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
     python -m src.cli kb export --format md [--out <path>]
         Serialise the whole store. `--format json` writes a JSON array of
         entry objects; `--format jsonl` writes one entry per line, which
-        is the shape `kb/base.jsonl` and the offline reindex jobs expect;
-        `--format md` renders a Markdown reference document with one
-        section per entry kind and each entry as a headed block carrying
-        its signature, tags, hit count, and body, so the KB can be pasted
-
-    python -m src.cli kb search <query>
-
-The `kb` command group is the operator-facing surface over the knowledge
-store. It exposes four subcommands:
-
-    python -m src.cli kb search <query>
-        Rank the store against `<query>` and print the top 5 hits.
-        Matching is BM25 over the indexed fields with a substring
-        fallback, so a literal phrase still lands even when no scored
-        overlap exists. Each line is printed with its `seen_count` so the
-        operator can see how often the precedent has already been reused.
-
-    python -m src.cli kb stats
-
-Knowledge-base CLI surface (add / search / list / prune / export):
-
-    python -m src.cli kb add --intent "..." --tags a,b --body
-
-`kb` command group (recall / add / stats / export), registered in the main
-argparse/click entrypoint alongside the existing command groups:
-
-    python -m src.cli kb recall <query> [--k 5]
-        Hybrid retrieval over `kb/entries.jsonl`: a BM25 pass over the
-        indexed fields is blended with an embedding cosine pass when an
-        embedder is configured. Prints the top-k entries, highest score
-        first, each line carrying its blended score and its reuse count,
-        so the operator can see both how close the match is and how often
-        the precedent has already paid off. `--k` caps the result set and
-        defaults to 5.
-
-    python -m

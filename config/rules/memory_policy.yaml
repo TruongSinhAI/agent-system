@@ -1,0 +1,20 @@
+# Memory Rules (Mandatory)
+
+## 1. PRE-RETRIEVAL
+Before planning any task, always query the knowledge base with the task signature.
+If a match scores **>= 0.7**, reuse its recorded plan instead of re-planning.
+
+## 2. POST-TASK WRITE
+Any task that:
+- used more than **6 tool calls**,
+- hit a **retry**, or
+- took longer than **2x the p95 latency** for its category,
+
+must emit a candidate KB entry — **even on success**.
+
+## 3. FAILURE TAXONOMY
+Every future failure must be tagged with exactly one of:
+
+`{tool_error, timeout, bad_params, permission, ambiguous_input, unknown}`
+
+That tag must be stored on the entry, so failures become searchable classes rather than one-off strings.
