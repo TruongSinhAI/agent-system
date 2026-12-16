@@ -86,4 +86,10 @@ appended to `knowledge/base.jsonl`, a `kb capture --task <id>` hook is invoked f
 that record, and a dedup step hashes (`task_type` + normalized prompt) so repeat occurrences are merged into a single
 entry
 
+The empty base is now bootstrapped by an auto-ingestion pipeline: after every completed task a structured record
+`{task_id, timestamp, task_type, prompt_hash, tools_used, input_signature, output_signature, duration_ms, success}` is
+appended to `knowledge/base.jsonl`, a `kb ingest --since 24h` CLI command dedupes by `prompt_hash` and promotes
+recurring task signatures (seen >= 3 times) into reusable `playbook` entries carrying a canonical solution template,
+and the store is seeded today by backfilling from the 379 tasks run today.
+
 The store is empty (0 entries) while the system executes ~1

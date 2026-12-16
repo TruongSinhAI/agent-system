@@ -33,6 +33,8 @@ exposes them through five surfaces:
   * CLI  -- ``system-health``, the top-level sparkline widget described below.
   * CLI  -- ``system --dashboard``, the health dashboard widget described
     below, with ``--json`` for monitoring capture.
+  * CLI  -- ``dashboard``, the four-panel health view described below, with
+    ``--format json`` for external monitoring.
   * UI   -- :func:`render_health_widget`, the dashboard panel body.
 
 Integrity signals implemented:
@@ -138,3 +140,11 @@ page with ``--html``, built on the same integrity signals:
 non-zero when the knowledge hit-rate drops below 0.5 or when any quality gate
 fires (``SATURATED_METRIC``, ``EMPTY_KB``, ``UNVERIFIED_RATIO``), so it can be
 left running under cron or a supervisor as a
+
+Dashboard (four-panel health view)
+----------------------------------
+
+``dashboard`` renders a four-panel health view of the trailing window,
+defaulting to 30 days and overridable with ``--window``:
+
+  1. Success/failure trend -- a sparkline of per-day success vs
