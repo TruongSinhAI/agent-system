@@ -193,20 +193,4 @@ kb_retrieve_and_cite_indexed:
     never emit a result without a task_type classification   # so every task is indexable
 
 kb_non_failure_lesson:
-  after_grading:
-    if task.graded_outcome in [success_with_retry, partial, degraded]:
-        append lesson entry to data/kb/entries.jsonl:
-            trigger        = <non_failure_outcome>
-            outcome        = task.graded_outcome
-            lesson         = task.recovered_from | task.degraded_scope
-            confidence     = 0.5
-        # fires even though the task did not fail
-
-post_task_trace:
-  after_task:
-    mandatory: true
-    emit trace object on every completion:
-        task_type         = task.task_type
-        tool_chain        = task.tool_call_sequence
-        inputs_hash       = sha256(task.inputs)
-        duration_ms
+ 

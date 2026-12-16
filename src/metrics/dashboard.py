@@ -71,6 +71,29 @@ Every panel is rendered by `render_four_panel()` and is reachable two ways:
 same window is used by both entry points so the widget and the CLI never
 disagree.
 
+Saturation & Latency widget (`SaturationLatencyWidget`)
+-------------------------------------------------------
+Success rate is pinned at 100.0% in this repo, so a success-rate headline is
+pure decoration. The `Saturation & Latency` widget drops it entirely and
+replaces it with four metrics that still move when the system degrades:
+
+  cell (0,0)  latency          p50/p95/p99 task duration, per task_type and
+                               overall, with a 7-day sparkline of p95
+  cell (0,1)  task mix         histogram of tasks by intent/tool, with a
+                               7-day sparkline of the dominant intent share
+  cell (1,0)  retry-and-recover  tasks that succeeded only after an internal
+                               retry or a fallback path, with a 7-day sparkline
+  cell (1,1)  near-miss        tasks where a tool returned a non-fatal error
+                               or an empty result, or the agent needed more
+                               than `--near-miss-steps` steps, with a sparkline
+
+The four cells are laid out as a 2x2 grid by `render_saturation_grid()`, and
+each cell carries its own trailing-7-day sparkline so a cell can be read as
+"now vs. last week" without opening a second view. The widget is reachable as
+`metrics dashboard --panel saturation-latency`, as
+`SaturationLatencyWidget().render()`, and as the `saturation_latency` key of
+the `--json` payload.
+
 Telemetry backing store (`src/metrics/collector.py`)
 ----------------------------------------------------
 Panels are backed by `MetricsCollector`, which appends one row per task to
@@ -81,6 +104,12 @@ the in-repo mirror of `src/metrics/collector.py`; `record()` is called on
 every task completion, and `rows()` is the single read path used by all four
 panels. When no database exists yet the collector falls back to the JSON
 `--source` file so the widget still renders.
+
+`SaturationLatencyWidget` reads the same `rows()` path. Retry-and-recover is
+derived from `retry_count > 0` on a row whose `exit_code == 0`; near-miss is
+derived from `nonfatal_errors > 0`, `output_bytes == 0`, or
+`steps > near_miss_steps`. All four cells share one window (`--window`,
+default 7d) so the grid never mixes horizons.
 """
 
 from __future__ import annotations
@@ -98,3 +127,12 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 SPARK_RAMP = " .:-=+*#%@"
 CURRENCY = os.environ.get
+
+
+# --------------------------------------------------------------------------
+# Saturation & Latency widget
+# --------------------------------------------------------------------------
+
+SATURATION_CELLS: Tuple[Tuple[int, int, str], ...] = (
+    (0, 0, "latency"),
+    (0, 1, "task_mix"),

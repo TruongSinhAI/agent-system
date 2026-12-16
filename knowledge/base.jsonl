@@ -95,3 +95,5 @@ entry carrying an `occurrence_count` field
 The empty base is now bootstrapped by an auto-extraction pipeline: after each successful task a trace record
 `{task_id, intent, tool_sequence, args_hash, duration_ms, tokens, outcome}` is written to `logs/traces.jsonl`, and a
 nightly distillation job clusters those traces by intent and emits
+
+The empty base is now bootstr
