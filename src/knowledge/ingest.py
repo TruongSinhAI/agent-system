@@ -172,3 +172,5 @@ Nine responsibilities live in this module:
 13. **End-of-day auto-extraction pipeline** --
 
 14. **Automatic post-task
+
+15. **Post-task memory capture hook

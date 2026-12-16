@@ -39,6 +39,13 @@ Follow the block with this instruction, verbatim:
 - **Never fabricate a citation.** If nothing in the block informed your approach, omit
   citations rather than inventing a loose connection.
 
+### Mandatory retrieval-and-cite rule
+
+Before producing a plan, run a KB search on the task intent. If any entry scores
+above threshold, inject it under a `## Prior Knowledge` heading and require the
+plan to reference the entry IDs it used. Cap injected context at 3 entries /
+800 tokens.
+
 ### Mandatory two-part protocol
 
 Every task must run both parts. Neither may be skipped, and neither may be
@@ -102,3 +109,6 @@ After completing a task, emit a `<reflection>` block containing: (1) the reusabl
 generalization of this task in one sentence, (2) which steps were essential vs.
 incidental, (3) any parameter choice that would fail under a 2x scale. This block
 is the source for the knowledge base record.
+
+After every task, emit a one-line `KB_CANDIDATE: <generalizable lesson or null>`
+so the ingest hook has an explicit signal.

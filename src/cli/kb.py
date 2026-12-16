@@ -122,18 +122,4 @@ store. It exposes four subcommands:
 
 Knowledge-base CLI surface (add / search / list / prune / export):
 
-    python -m src.cli kb add --intent "..." --tags a,b --body "..."
-        Write one knowledge entry. `--intent "..."` is the human-readable
-        intent the entry encodes, `--tags a,b` is the comma-separated tag
-        list it is filed under, and `--body "..."` is the rule text. The
-        entry is appended to `kb/entries/` with status `candidate`, a zero
-        hit count, and a freshly minted id.
-
-    python -m src.cli kb harvest --since 7d [--dry-run]
-    python -m src.cli kb search <query> [--top-k N]
-    python -m src.cli kb stats
-    python -m src.cli kb prune --older-than 90d --min-reuse 0
-        New CLI command group `kb` with four subcommands: `kb harvest
-        --since 7
-
-    python -
+    python -m src.cli kb add --intent "..." --tags a,b --body

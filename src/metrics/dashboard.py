@@ -35,6 +35,17 @@ knowledge entries added/promoted today — each with a 7-day sparkline, and
 persists the snapshot to metrics/history/YYYY-MM-DD.json so trends stay
 queryable. `--stale-knowledge` appends a section listing entries with
 hit_count == 0 for 30+ days, flagged for archival.
+
+`MetricsDashboard` is the object-oriented surface for the same widget set. It
+renders four panels beyond the success-rate line:
+  1. latency p50/p95 per task_type
+  2. token cost per task_type and daily spend
+  3. retry/attempt-count distribution
+  4. a "silent failure" detector flagging tasks marked SUCCESS that ran
+     > 3x p95 for their task_type, made zero tool calls on a task_type that
+     normally uses tools, or produced empty output
+It is exposed both as `metrics dashboard --window 7d` and as a `GET /metrics`
+JSON endpoint (see `serve_metrics`).
 """
 
 from __future__ import annotations
@@ -70,6 +81,10 @@ RESET = "\033[0m"
 # Daily report / knowledge defaults.
 HISTORY_DIR = os.environ.get("METRICS_HISTORY_DIR", "metrics/history")
 STALE_KNOWLEDGE_DAYS = 30      # hit_count == 0 for this long → archival candidate
+
+# Silent-failure detector tuning.
+SILENT_DURATION_MULTIPLE = 3.0   # duration > 3x p95 for the task_type
+SILENT_MIN_SAMPLES = 4           # p95 needs at least this many runs to be trusted
 
 
 # --------------------------------------------------------------------------- #
@@ -182,4 +197,4 @@ def sparkline(values: Sequence[float]) -> str:
 
 
 def money(amount: float) -> str:
-    return f"{CURRENCY}
+    return f"{CURRENCY} {amount / 
