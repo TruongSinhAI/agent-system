@@ -108,12 +108,32 @@ previously appended file. The scheduled form is installed with
 `report weekly --kb`), and the same command can be run ad hoc with `--dry-run`
 to render to stdout without appending.
 
+`report digest --week <n>` renders the four-panel digest to
+`reports/digest-<week>.md` and prints a single-line delta versus the prior
+week (e.g. `digest 2024-W08: vol +12%, kb_cov 81% (+4pts)`). The four panels
+are:
+
+  1. a task_type volume bar chart for the trailing 7 days
+  2. the top 10 knowledge entries by `hits`, each with its mean duration
+  3. a soft-failure signal breakdown sourced from `soft_failure.py`
+  4. a `knowledge coverage` gauge — the fraction of today's task_types that
+     have at least one matching KB entry
+
+The same four panels are rendered by the dashboard widget in
+`src/dashboard/widgets/digest_panels.py`, which reads the digest's panel
+payload so the widget and the markdown file never diverge. The unattended
+form runs at the week boundary and is installed with `--install-report-digest-cron`
+/ `--report-digest-cron-line` (Monday 05:30, running `report digest --week
+current`); `--week` accepts an ISO week (`2024-W08`) or `current`.
+
 Usage:
     python scripts/weekly_digest.py                 # digest current week
     python scripts/weekly_digest.py --week 2024-W07 # digest a specific week
     python scripts/weekly_digest.py --dry-run       # print
     python scripts/weekly_digest.py report weekly --channel   # post + archive
     python scripts/weekly_digest.py report weekly --kb        # kb digest
+    python scripts/weekly_digest.py report digest --week 2024-W08   # 4-panel digest
     python scripts/weekly_digest.py reports digest --week current   # scheduled digest
     python scripts/weekly_digest.py --install-reports-digest-cron   # Monday 09:00
+    python scripts/weekly_digest.py --install-report-digest-cron   # Monday 05:30
     python scripts/weekly_digest.py --install-kb-cron             # Monday 10:00

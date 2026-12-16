@@ -74,6 +74,30 @@ exists with hit_count >= 3, reuse its recorded tool sequence and skip explorator
 steps; note the reused entry ID in the result. If no match, execute normally and let
 auto_capture record the trace.
 
+## 0.3 Two-Phase Memory Protocol (mandatory)
+
+This protocol applies to every task, without exception. It has two phases: one
+before acting and one after acting.
+
+### Phase 1 — Before acting (retrieval)
+
+Retrieve up to 3 knowledge entries matching this task's `task_type` and
+`trigger_pattern`. If any retrieved entry has `hits >= 3`, follow its `steps` order
+and reuse its `tools_used` list, unless you have concrete evidence that the entry is
+stale. State which entry ids you are following before you begin execution.
+
+### Phase 2 — After acting (capture)
+
+Emit the post-task capture record. If you deviated from a retrieved entry's `steps`,
+add a `deviation` field explaining why.
+
+### Staleness rule
+
+An entry older than 30 days with no hits in the last 14 days is treated as
+**advisory only**, not authoritative: you may consult it for hints, but it does not
+override your own observation or the current task input, and it does not by itself
+justify skipping exploratory steps.
+
 ## 1. Execute the Task
 
 <existing task instructions continue here>
@@ -162,5 +186,4 @@ ones, and must contain exactly these fields:
 
 ```result
 task_type: <task_type>
-outcome: success|partial|failure
-duration_ms:
+outcome: success|partial|

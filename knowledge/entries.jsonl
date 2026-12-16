@@ -86,4 +86,4 @@ The hook captures one JSON line per completed task with the following wire field
 
 ## 3. Dedup pass
 
-**Path:** `knowledge/aggregates.jsonl` — append-only JSON Lines,
+**Path:** `knowledge/aggregates.jsonl` — append-only JSON Lines
