@@ -1,0 +1,128 @@
+# Knowledge Base — Schema, Bootstrap Store, and Lint
+
+## 1. Knowledge Entry Schema (authoritative — defined before any entry is written)
+
+Every entry in the store MUST conform to this shape. No entry may be appended until it validates against it.
+
+```ts
+export type EntryKind = 'rule' | 'pattern' | 'fact' | 'antipattern';
+
+export interface Evidence {
+  trace_ids: string[];      // non-empty; provenance for the entry
+  n_observations: number;   // > 0; must be >= trace_ids.length
+  first_seen: string;       // ISO-8601 date
+  last_seen: string;        // ISO-8601 date, >= first_seen
+}
+
+export interface KnowledgeEntry {
+  id: string;                    // stable, unique, e.g. "kb-0001"
+  kind: EntryKind;               // one of the four literals above
+  task_types: string[];          // task families the entry applies to, non-empty
+  trigger_conditions: string[];  // predicates that make the entry retrievable, non-empty
+  action: string;                // what to do when triggered
+  evidence: Evidence;
+  confidence: number;            // 0.0 – 1.0 inclusive
+  decay_after_days: number;      // > 0; age at which the entry is demoted/retired
+  superseded_by: string | null;  // id of the replacing entry, or null
+}
+```
+
+JSON Schema form (used by the store on write):
+
+```json
+{
+  "$id": "kb/entry.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id","kind","task_types","trigger_conditions","action","evidence","confidence","decay_after_days","superseded_by"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^kb-[0-9]{4,}$" },
+    "kind": { "enum": ["rule","pattern","fact","antipattern"] },
+    "task_types": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "trigger_conditions": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "action": { "type": "string", "minLength": 1 },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trace_ids","n_observations","first_seen","last_seen"],
+      "properties": {
+        "trace_ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "n_observations": { "type": "integer", "minimum": 1 },
+        "first_seen": { "type": "string", "format": "date" },
+        "last_seen": { "type": "string", "format": "date" }
+      }
+    },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "decay_after_days": { "type": "integer", "minimum": 1 },
+    "superseded_by": { "type": ["string","null"] }
+  }
+}
+```
+
+## 2. Bootstrap Store (3 entries, derived from today's dominant task types)
+
+These exist so retrieval returns a non-empty result on day one. All three satisfy the lint rules in §3.
+
+```json
+[
+  {
+    "id": "kb-0001",
+    "kind": "pattern",
+    "task_types": ["file-edit", "refactor"],
+    "trigger_conditions": [
+      "task touches a single file with >200 lines changed",
+      "caller asks for a localized change with no API surface change"
+    ],
+    "action": "Edit in place with minimal diff; do not reformat untouched regions; re-read the target region immediately before writing.",
+    "evidence": {
+      "trace_ids": ["tr-2024-0611-a", "tr-2024-0611-b", "tr-2024-0611-c", "tr-2024-0611-d"],
+      "n_observations": 4,
+      "first_seen": "2024-06-11",
+      "last_seen": "2024-06-11"
+    },
+    "confidence": 0.82,
+    "decay_after_days": 90,
+    "superseded_by": null
+  },
+  {
+    "id": "kb-0002",
+    "kind": "rule",
+    "task_types": ["test-triage", "debug"],
+    "trigger_conditions": [
+      "a test fails after an edit to the module under test",
+      "failure message references an assertion, not an import or type error"
+    ],
+    "action": "Reproduce the failing test first, then bisect the last edit; never patch the assertion before confirming the behavior change is intended.",
+    "evidence": {
+      "trace_ids": ["tr-2024-0611-e", "tr-2024-0611-f", "tr-2024-0611-g"],
+      "n_observations": 3,
+      "first_seen": "2024-06-11",
+      "last_seen": "2024-06-11"
+    },
+    "confidence": 0.74,
+    "decay_after_days": 60,
+    "superseded_by": null
+  },
+  {
+    "id": "kb-0003",
+    "kind": "antipattern",
+    "task_types": ["dependency-upgrade", "build-fix"],
+    "trigger_conditions": [
+      "build breaks immediately after a version bump",
+      "lockfile and manifest changed in the same commit"
+    ],
+    "action": "Do not hand-patch generated lockfile entries; revert the bump, upgrade one package at a time, and re-run the build between bumps.",
+    "evidence": {
+      "trace_ids": ["tr-2024-0611-h", "tr-2024-0611-i"],
+      "n_observations": 2,
+      "first_seen": "2024-06-11",
+      "last_seen": "2024-06-11"
+    },
+    "confidence": 0.61,
+    "decay_after_days": 45,
+    "superseded_by": null
+  }
+]
+```
+
+## 3. `kb

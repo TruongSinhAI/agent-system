@@ -1,0 +1,30 @@
+# Optimizer Mode Policy
+
+## Modes
+
+- `failure-driven` (default): optimizer slots are allocated primarily to failure analysis, root-cause triage, and remediation of failed tasks.
+- `efficiency-driven`: optimizer slots are allocated to cost/latency reduction work on the most expensive and slowest task types.
+
+## Mode-Switching Rule
+
+Switch the optimizer from `failure-driven` to `efficiency-driven` when **all** of the following hold for **3 consecutive days**:
+
+- `success_rate >= 0.99`
+- `failed_tasks_7d == 0`
+
+## Efficiency-Driven Behavior
+
+While in `efficiency-driven` mode, the optimizer MUST:
+
+1. **Stop allocating slots to failure analysis.** No slot may be reserved for failure triage; those slots are reclaimed for efficiency work.
+2. **Prioritize the highest-cost / highest-latency task types**, as ranked by the metrics in `src/metrics/cost_latency.py`. Ordering is by cost first, then latency, descending.
+3. **Require at least one harvested knowledge candidate per day.** If no candidate is harvested in a day, emit a daily knowledge-harvest deficiency warning and carry the requirement forward to the next day.
+
+## Revert Rule
+
+Revert automatically from `efficiency-driven` back to `failure-driven` when **either** condition occurs:
+
+- `success_rate < 0.95`
+- any near-miss rate exceeds `10%`
+
+On revert, failure-analysis slot allocation is restored immediately, and the 3-consecutive-day qualification counter resets to zero.
