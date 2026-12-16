@@ -85,6 +85,24 @@ kb_retrieve_before_act:
     log kb_followed: <true | false> on the trace   # whether the planner used the preferred_path
     never gate execution on retrieval: a miss is normal, especially while the KB is cold
 
+knowledge_retrieval:
+  before_task:
+    results = kb_capture.query(task_signature, k=3)
+    if any result.seen_count >= 2:
+        inject a 'Prior successful approach' section into the system prompt:
+            stored_tool_sequence = matched_entry.tool_sequence
+            stored_params        = matched_entry.params
+        rule: prefer_cached_plan: true   # reuse the proven plan instead of re-planning
+        log kb_hit: true
+        log kb_entry_ids: [matched entry ids]
+    else:
+        proceed without injection
+        log kb_hit: false
+  fallback:
+    if the retrieved plan fails on first attempt:
+        abandon the cached plan and re-plan from scratch
+        log kb_entry_invalidated: <entry id>
+
 kb_write_on_novelty:
   after_task:
     if kb_hit == false AND task.graded_outcome in [success, success_with_retry]:
@@ -191,9 +209,4 @@ post_task_trace:
         task_type         = task.task_type
         tool_chain        = task.tool_call_sequence
         inputs_hash       = sha256(task.inputs)
-        duration_ms       = task.duration_ms
-        cost              = task.cost_usd
-        verified          = task.graded_outcome in [success, success_with_retry]
-        reuse_of_playbook = <matched playbook id | null>
-    if trace object missing OR any field absent:
-        log trace_missing
+        duration_ms

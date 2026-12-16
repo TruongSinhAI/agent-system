@@ -1,0 +1,8 @@
+Before returning, confirm (a) every requested output field is present, (b) no tool call returned an error or empty result that went unhandled, (c) the answer addresses the literal request rather than an approximation. If any check fails, state the gap explicitly in a `confidence` field with values high/medium/low rather than reporting silent success.
+
+Task output schema:
+- result: <requested output>
+- confidence: high | medium | low
+- confidence_gap: <explicit statement of the failed check, present when confidence != high>
+
+Routing: results with `confidence: low` are appended to the near-miss log in quality_signals.py.

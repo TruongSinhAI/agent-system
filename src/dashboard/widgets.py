@@ -42,6 +42,16 @@
         "learning.curve.cumulative",
         "pattern.leaderboard"
       ]
+    },
+    {
+      "id": "learning_quality",
+      "label": "Learning & Quality",
+      "order": 6,
+      "widgets": [
+        "knowledge-growth",
+        "near-miss",
+        "throughput"
+      ]
     }
   ],
   "widgets": {
@@ -154,20 +164,3 @@
           "metric": "tasks.kb_hit",
           "window": "90d",
           "granularity": "1d",
-          "source": "metrics/telemetry.jsonl",
-          "formula": "tasks_matched_prior_entry / tasks_total",
-          "numerator": {
-            "source": "metrics/telemetry.jsonl",
-            "filter": "kb_match_id != null",
-            "window": "90d"
-          },
-          "denominator": {
-            "source": "metrics/telemetry.jsonl",
-            "window": "90d"
-          },
-          "format": "0.0%",
-          "color": "#4C8BF5"
-        }
-      ],
-      "overlay": "dual-axis",
-      "thresholds": { "warn": 0.35, "critical": 0.2 },
