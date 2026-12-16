@@ -1,4 +1,3 @@
-```python
 """
 Post-task hooks and knowledge-base maintenance.
 
@@ -13,6 +12,16 @@ duration.
 
 The knowledge base is capped at KB_MAX_ENTRIES (500) with LRU-by-recency
 eviction.
+
+`kb_writer.record(task)` is the automatic Knowledge Base writer. It is
+called from the task executor's `finally` block, so it runs at the end of
+every task regardless of outcome. It extracts (task_type, tool_sequence,
+inputs_hash, duration_ms, outcome) and upserts a JSON entry into
+`knowledge/entries.jsonl` with the schema
+`{id, created_at, task_signature, strategy, params, result_summary, reuse_count}`.
+Entries are deduplicated by `task_signature` (normalised task text + tool
+set): a repeat of an existing signature increments `reuse_count` and
+refreshes `result_summary` instead of appending a duplicate line.
 """
 
 from __future__ import annotations
@@ -22,6 +31,7 @@ import json
 import os
 import statistics
 import time
+import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -34,9 +44,11 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 KB_DIR = Path(os.environ.get("KB_DIR", "knowledge"))
 TASKS_JSONL = KB_DIR / "tasks.jsonl"
+ENTRIES_JSONL = KB_DIR / "entries.jsonl"
 PATTERNS_DIR = KB_DIR / "patterns"
 
 KB_MAX_ENTRIES = 500          # cap on tasks.jsonl records
+KB_MAX_ENTRIES_TOTAL = 2000   # cap on entries.jsonl entries
 MIN_CLUSTER_SIZE = 3          # n >= 3 successes to promote a pattern
 MINHASH_NUM_PERM = 128        # permutations for MinHash
 MINHASH_BANDS = 32            # LSH bands -> b = n_permm / bands rows per band
@@ -56,6 +68,16 @@ RECORD_FIELDS = (
     "success",
     "artifact_path",
     "one_line_summary",
+)
+
+ENTRY_FIELDS = (
+    "id",
+    "created_at",
+    "task_signature",
+    "strategy",
+    "params",
+    "result_summary",
+    "reuse_count",
 )
 
 
@@ -87,6 +109,20 @@ def normalize_intent(text: str) -> str:
     """Lowercase, strip punctuation, collapse whitespace."""
     cleaned = "".join(c if c.isalnum() or c.isspace() else " " for c in (text or ""))
     return " ".join(cleaned.split()).lower()
+
+
+def _inputs_hash(task: Any) -> str:
+    """Stable hash of the task's inputs (prompt + payload + arguments)."""
+    parts: List[str] = []
+    for key in ("prompt", "inputs", "payload", "arguments", "args"):
+        val = task.get(key) if isinstance(task, dict) else getattr(task, key, None)
+        if val is None:
+            continue
+        try:
+            parts.append(json.dumps(val, sort_keys=True, default=str))
+        except (TypeError, ValueError):
+            parts.append(str(val))
+    return _stable_hash("|".join(parts))[:16] if parts else ""
 
 
 # ---------------------------------------------------------------------------
@@ -122,123 +158,4 @@ class MinHasher:
     def signature(self, text: str) -> List[int]:
         sh = _shingles(text)
         sig = []
-        for i in range(self.num_perm):
-            h = min(
-                ((self._a[i] * self._hash_token(t) + self._b[i]) & self._m) for t in sh
-            )
-            sig.append(h)
-        return sig
-
-    def _hash_token(self, token: str) -> int:
-        return int(hashlib.md5(token.encode("utf-8")).hexdigest()[:15], 16)
-
-    def bands_of(self, sig: Sequence[int]) -> List[Tuple[int, Tuple[int, ...]]]:
-        return [
-            (b, tuple(sig[b * self.rows : (b + 1) * self.rows]))
-            for b in range(self.bands)
-        ]
-
-
-def jaccard(a: set, b: set) -> float:
-    if not a and not b:
-        return 1.0
-    if not a or not b:
-        return 0.0
-    return len(a & b) / len(a | b)
-
-
-# ---------------------------------------------------------------------------
-# Record store (append-only JSONL with LRU-by-recency cap)
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class TaskRecord:
-    task_id: str
-    ts: str
-    task_type: str
-    normalized_intent: str
-    tools_used: List[str]
-    prompt_hash: str
-    input_tokens: int
-    output_tokens: int
-    duration_ms: int
-    retry_count: int
-    success: bool
-    artifact_path: Optional[str]
-    one_line_summary: str
-    prompt_template: str = ""
-
-    def to_json(self) -> Dict[str, Any]:
-        d = {f: getattr(self, f) for f in RECORD_FIELDS}
-        if self.prompt_template:
-            d["prompt_template"] = self.prompt_template
-        return d
-
-    @classmethod
-    def from_json(cls, d: Dict[str, Any]) -> "TaskRecord":
-        return cls(
-            task_id=d.get("task_id", ""),
-            ts=d.get("ts", ""),
-            task_type=d.get("task_type", "unknown"),
-            normalized_intent=d.get("normalized_intent", ""),
-            tools_used=list(d.get("tools_used") or []),
-            prompt_hash=d.get("prompt_hash", ""),
-            input_tokens=int(d.get("input_tokens") or 0),
-            output_tokens=int(d.get("output_tokens") or 0),
-            duration_ms=int(d.get("duration_ms") or 0),
-            retry_count=int(d.get("retry_count") or 0),
-            success=bool(d.get("success")),
-            artifact_path=d.get("artifact_path"),
-            one_line_summary=d.get("one_line_summary", ""),
-            prompt_template=d.get("prompt_template", ""),
-        )
-
-
-def _read_all_records() -> List[TaskRecord]:
-    if not TASKS_JSONL.exists():
-        return []
-    out: List[TaskRecord] = []
-    with TASKS_JSONL.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                out.append(TaskRecord.from_json(json.loads(line)))
-            except json.JSONDecodeError:
-                continue
-    return out
-
-
-def _write_all_records(records: Iterable[TaskRecord]) -> None:
-    _ensure_dirs()
-    tmp = TASKS_JSONL.with_suffix(".jsonl.tmp")
-    with tmp.open("w", encoding="utf-8") as fh:
-        for r in records:
-            fh.write(json.dumps(r.to_json(), ensure_ascii=False, sort_keys=True) + "\n")
-    tmp.replace(TASKS_JSONL)
-
-
-def _evict_lru(records: List[TaskRecord], cap: int = KB_MAX_ENTRIES) -> List[TaskRecord]:
-    """Keep the `cap` most recent records by `ts` (LRU-by-recency eviction)."""
-    if len(records) <= cap:
-        return records
-    ordered = sorted(records, key=lambda r: r.ts, reverse=True)
-    return ordered[:cap]
-
-
-# ---------------------------------------------------------------------------
-# Hook: record_task_outcome
-# ---------------------------------------------------------------------------
-
-
-def record_task_outcome(task: Any) -> Dict[str, Any]:
-    """Append a structured record for a completed task.
-
-    `task` may be a dict or an object exposing the same attributes.
-    Returns the record that was written.
-    """
-
-    def get(name: str, default: Any = None) -> Any:
-        if isinstance(task, dict):
+        for

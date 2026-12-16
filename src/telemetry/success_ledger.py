@@ -18,9 +18,20 @@ Outputs:
   * reports/weekly_ledger.json        — machine-readable report
   * registers itself as a scheduled task (cron) via --install-cron
 
+Success-path telemetry ledger:
+  Every successful task run is appended to metrics/hourly.jsonl, one JSON object per
+  (hour, task_type) bucket, carrying duration_ms, tool_calls, retries and token_cost
+  aggregates plus the failure count (which stays 0 on the success path).
+
+Dashboard widget 'Efficiency Drift':
+  Renders a 7-day rolling z-score of duration_ms and tool-calls-per-task per
+  task_type, alerting when z > 2 even though failures remain 0.
+
 Usage:
     python success_ledger.py [--days 7] [--traces PATH] [--reports-dir DIR]
                              [--install-cron] [--cron-spec "0 6 * * 1"]
+                             [--metrics-dir DIR] [--drift-window-days 7]
+                             [--z-threshold 2.0] [--no-hourly]
 """
 
 from __future__ import annotations
@@ -48,6 +59,15 @@ DEFAULT_REPORTS_DIR = Path("reports")
 DEFAULT_BASELINE_TOKENS = 4096
 DEFAULT_CRON_SPEC = "0 6 * * 1"  # Mondays 06:00
 SLOW_BUT_STABLE_RATIO = 2.0
+
+# Success-path telemetry ledger
+DEFAULT_METRICS_DIR = Path("metrics")
+HOURLY_LEDGER_NAME = "hourly.jsonl"
+
+# 'Efficiency Drift' dashboard widget
+DRIFT_WIDGET_NAME = "Efficiency Drift"
+DEFAULT_DRIFT_WINDOW_DAYS = 7
+DEFAULT_Z_THRESHOLD = 2.0
 
 # ---------------------------------------------------------------------------
 # Model
@@ -97,116 +117,44 @@ class ClassStats:
             self.flag = "slow-but-stable"
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+@dataclass
+class SuccessTelemetry:
+    """One successful task run, as recorded on the success path."""
+
+    task_id: str
+    task_type: str
+    started_at: datetime
+    duration_ms: float
+    tool_calls: int
+    retries: int
+    token_cost: int
+    failed: bool = False
 
 
-def _percentile(values: Iterable[float], pct: float) -> float:
-    vals = sorted(values)
-    if not vals:
-        return 0.0
-    if len(vals) == 1:
-        return float(vals[0])
-    k = (len(vals) - 1) * (pct / 100.0)
-    lo = int(k)
-    hi = min(lo + 1, len(vals) - 1)
-    frac = k - lo
-    return float(vals[lo] * (1 - frac) + vals[hi] * frac)
+@dataclass
+class HourlyBucket:
+    """Hourly aggregation of the success-path telemetry ledger."""
 
+    hour: datetime
+    task_type: str
+    runs: int = 0
+    duration_ms_total: float = 0.0
+    tool_calls_total: int = 0
+    retries_total: int = 0
+    token_cost_total: int = 0
+    failures: int = 0
 
-def signature_of(tool_sequence: list[str]) -> str:
-    """Tool-sequence signature used as the clustering key for a task class."""
-    return "->".join(tool_sequence) if tool_sequence else "<no-tools>"
+    @property
+    hour_key(self) -> str:
+        return self.hour.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:00:00Z")
 
+    @property
+    mean_duration_ms(self) -> float:
+        return self.duration_ms_total / self.runs if self.runs else 0.0
 
-def parse_trace(raw: dict) -> Optional[Trace]:
-    try:
-        started = datetime.fromisoformat(raw["started_at"].replace("Z", "+00:00"))
-        if started.tzinfo is None:
-            started = started.replace(tzinfo=timezone.utc)
-        return Trace(
-            task_id=str(raw["task_id"]),
-            started_at=started,
-            latency_s=float(raw["latency_s"]),
-            tokens=int(raw["tokens"]),
-            tool_sequence=[str(t) for t in raw.get("tool_sequence", [])],
-            baseline_tokens=int(raw.get("baseline_tokens", DEFAULT_BASELINE_TOKENS)),
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
+    @property
+    tool_calls_per_task(self) -> float:
+        return self.tool_calls_total / self.runs if self.runs else 0.0
 
-
-def load_traces(path: Path, since: datetime) -> Iterator[Trace]:
-    if not path.exists():
-        return
-    with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                raw = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            trace = parse_trace(raw)
-            if trace is not None and trace.started_at >= since:
-                yield trace
-
-
-def aggregate(traces: Iterable[Trace]) -> list[ClassStats]:
-    buckets: dict[str, ClassStats] = defaultdict(lambda: ClassStats(signature=""))
-    for trace in traces:
-        sig = signature_of(trace.tool_sequence)
-        bucket = buckets[sig]
-        bucket.signature = sig
-        bucket.count += 1
-        bucket.latencies.append(trace.latency_s)
-        bucket.tokens.append(trace.tokens)
-        bucket.baseline_tokens.append(trace.baseline_tokens)
-    stats = list(buckets.values())
-    for bucket in stats:
-        bucket.finalize()
-    stats.sort(key=lambda s: (-s.count, s.signature))
-    return stats
-
-
-# ---------------------------------------------------------------------------
-# Reporting
-# ---------------------------------------------------------------------------
-
-
-def render_markdown(stats: list[ClassStats], window_days: int, now: datetime) -> str:
-    lines = [
-        "# Success Ledger",
-        "",
-        f"Window: last {window_days} days (through {now:%Y-%m-%d %H:%M %Z})",
-        f"Generated: {now.isoformat()}",
-        f"Task classes: {len(stats)}",
-        "",
-        "| Class (tool-sequence signature) | Count | p50 latency (s) | p95 latency (s) | Mean tokens | Efficiency score | Flag |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
-    ]
-    for s in stats:
-        lines.append(
-            f"| `{s.signature}` | {s.count} | {s.p50_latency_s:.2f} | "
-            f"{s.p95_latency_s:.2f} | {s.mean_tokens:.1f} | "
-            f"{s.efficiency_score:.3f} | {s.flag or '—'} |"
-        )
-    flagged = [s for s in stats if s.flag == "slow-but-stable"]
-    lines += [
-        "",
-        "## Flags",
-        "",
-        f"`slow-but-stable` — p95 latency exceeds {SLOW_BUT_STABLE_RATIO:g}x p50 latency.",
-        "",
-    ]
-    if flagged:
-        for s in flagged:
-            lines.append(
-                f"- `{s.signature}`: p50 {s.p50_latency_s:.2f}s vs p95 "
-                f"{s.p95_latency_s:.2f}s ({s.p95_latency_s / max(s.p50_latency_s, 1e-9):.2f}x)"
-            )
-    else:
-        lines.append("- None.")
-    lines.append("")
+    @property
+    retries_per

@@ -16,6 +16,22 @@ in your summary. If you discover a new reusable fact not covered by any
 entry, append it as a FINAL_LINE: LEARNING: <fact>.
 """
 
+SELF_CRITIQUE = """\
+## Self-Critique (required after every task)
+
+Once the task is complete, emit a final section of exactly 1-3 lines named
+PLAYBOOK. Each line must name the reusable strategy in imperative form,
+for example:
+
+    PLAYBOOK: fetch -> dedupe by id -> batch write
+
+The PLAYBOOK note is passed to kb_writer.record() for reuse, so keep it
+tool-agnostic and free of task-specific identifiers.
+
+If no KNOWLEDGE section was injected above, write the single line
+"PLAYBOOK: novel" instead of inventing a strategy.
+"""
+
 
 def render_knowledge_section(entries: Iterable[str]) -> str:
     """Render retrieved entries under a KNOWLEDGE header.
@@ -34,17 +50,38 @@ def build_prompt(task_text: str, store: KnowledgeStore) -> str:
     """Compose the executor prompt, injecting retrieved knowledge when present."""
     entries: List[str] = store.retrieve(task_text, k=5)
     knowledge = render_knowledge_section(entries)
-    parts = [CONTEXT_INJECTION]
+    parts = [CONTEXT_INJECTION, SELF_CRITIQUE]
     if knowledge:
         parts.append(knowledge)
     parts.append(f"## TASK\n{task_text}\n")
     return "\n".join(parts)
 
 
-def execute(task_text: str, store: KnowledgeStore) -> str:
-    """Retrieve context, then plan and act against the task."""
+def extract_playbook(result: str) -> str:
+    """Pull the PLAYBOOK note out of a run result.
+
+    Falls back to "novel" when the executor omitted the section, which is the
+    same wording it is instructed to use when no prior KB match was injected.
+    """
+    for line in reversed(result.splitlines()):
+        stripped = line.strip()
+        if stripped.upper().startswith("PLAYBOOK:"):
+            note = stripped.split(":", 1)[1].strip()
+            return note or "novel"
+    return "novel"
+
+
+def execute(task_text: str, store: KnowledgeStore, kb_writer=None) -> str:
+    """Retrieve context, then plan and act against the task.
+
+    The trailing PLAYBOOK note is handed to kb_writer.record() so the strategy
+    is available to future runs.
+    """
     prompt = build_prompt(task_text, store)
-    return run_plan(prompt)
+    result = run_plan(prompt)
+    if kb_writer is not None:
+        kb_writer.record(extract_playbook(result))
+    return result
 
 
 def run_plan(prompt: str) -> str:  # pragma: no cover - delegated to planner

@@ -27,6 +27,12 @@ Before decomposing any task, run `kb search` against the task description.
 
 Ties are broken by highest similarity, then by highest `seen`.
 
+## Pre-Plan Retrieval Rule
+
+Before emitting a plan, the planner must query the KB for the top-3 nearest task signatures (by embedding or token-overlap similarity) and inject them into the prompt under a `PRIOR SUCCESSFUL APPROACHES` block.
+
+If similarity < 0.6, tag the task as novel and set `retrieval_confidence=low` so the executor logs an explicit `no prior art` marker.
+
 ## Retrieval-First Planning Rule
 
 Before emitting a plan, the planner must call `kb search` on the task description. If any result scores above 0.75 similarity, reuse that result's stored approach rather than planning afresh, and set `reused_from: <task_id>` in the task record, where `<task_id>` is the identifier of the task the retrieved approach originated from.
