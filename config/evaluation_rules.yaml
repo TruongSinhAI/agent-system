@@ -9,8 +9,15 @@
 #     re-plans, truncated/regenerated output, low self-reported confidence),
 #     recorded to failures/soft_<date>.jsonl and surfaced as 'near-misses'
 #     in the daily summary without affecting the headline success rate.
+# v6: redefined the soft_failure class so 100% success stops being blind:
+#     triggers are now retry_count >= 2, duration_ms > 3x rolling p95 for
+#     task_type, confidence_score < 0.6 despite passing output length/schema
+#     validation, or a required fallback tool path. Soft failures are counted
+#     separately, reported on the daily summary line as
+#     `success: 100.0% | soft: 3.1%`, and a task_type whose soft_failure rate
+#     exceeds 10% for 3 consecutive days raises an alert requiring rule review.
 
-success_definition_version: 5
+success_definition_version: 6
 
 success_criteria:
   quality_score:
@@ -154,41 +161,23 @@ soft_failure_detection:
     for the same window as quality_score.
 
 # Soft-failure class: sits alongside hard failures as a distinct outcome
-# class. A task in this class is not a hard failure and not a clean success;
-# it is reported separately so near-miss signal is not lost.
+# class so that a 100% hard success rate stops being blind. A task in this
+# class is not a hard failure and not a clean success; it is counted
+# separately and reported next to the headline rate.
 soft_failure_class:
   enabled: true
   alongside: hard_failures
   affects_headline_success_rate: false
+  counted_in: soft_failure_count
+  description: >
+    Any task that fires one or more of the triggers below is classified as a
+    soft_failure for that day, per task_type. The classification is
+    independent of the hard success verdict.
   triggers:
-    retry_count_gt_zero:
+    retry_count_gte_2:
       type: integer
       min: 0
-      condition: retry_count > 0
+      threshold: 2
+      condition: retry_count >= 2
       description: >
-        Any retry at any level of the task counts; the trigger fires from the
-        first retry onward.
-    re_plans_gt_once:
-      type: integer
-      min: 0
-      condition: re_plan_count > 1
-      description: >
-        The agent re-plans more than once within the same task.
-    output_truncated_or_regenerated:
-      type: boolean
-      condition: output_truncated == true or output_regenerated == true
-      description: >
-        Output ends mid-structure, or a deliverable was regenerated after an
-        initial attempt was discarded.
-    self_reported_confidence_below:
-      type: float
-      range: [0.0, 1.0]
-      threshold: 0.7
-      condition: self_reported_confidence < 0.7
-      description: >
-        The agent's own confidence in its result is below 0.7.
-  recording:
-    path: failures/soft_<date>.jsonl
-    format: jsonl
-    one_record_per_task: true
-    append_only: true
+       

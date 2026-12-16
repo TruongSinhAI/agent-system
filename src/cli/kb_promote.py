@@ -20,6 +20,9 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote --min-uses 3 --top 10
     agent kb promote [--min-count 3] [--task-type X]
     agent kb promote [--min-count 3] [--min-success 1.0] [--top N]
+    agent kb promote [--window 7d] [--min-count 3] [--dry-run]
+    agent kb promote --apply 1,4,7
+    agent kb promote --stats
     agent kb demote --stale-days 90
     agent kb demote --stale-days 30
     agent kb prune --stale 90d
@@ -131,18 +134,3 @@ Supporting flags for the dedupe form:
 
     --min-count <n>   minimum number of entries sharing a dedupe_key
                       required for promotion (default 3)
-    --min-success <f> minimum success rate over the grouped entries
-                      (default 1.0)
-    --top <n>         cap the number of promoted patterns, ordered by group
-                      size (default: no cap)
-    --dry-run         print the diff of new/updated entries to stdout; write
-                      nothing
-
-The dedupe form is registered in the CLI entrypoint alongside the existing
-`kb` subcommands, so it is reachable as `agent kb promote` with no additional
-wiring.
-
-`kb stats` prints the top-10 patterns by observed count, the coverage
-percentage of today's tasks that matched a promoted rule, and the count of
-stale rules.  It exits non-zero when coverage is below 20% of today's tasks,
-so it can be

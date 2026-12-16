@@ -154,10 +154,4 @@ The score is persisted per task in the same log as the success/failure record
 (``metrics/task_outcomes.jsonl``), as an additional ``quality`` field on the
 existing line -- no separate log is written, so success/failure and quality
 stay in lockstep for every task. Records missing any of the four inputs
-(e.g. no ``p50`` for an unseen task type, or no ``human_correction`` field)
-are scored on the available axes with the missing weight redistributed
-proportionally, and are tagged ``quality_partial: true``.
-
-Surfacing:
-
-    stats --quality                 per-task
+(e.g. no ``p50``

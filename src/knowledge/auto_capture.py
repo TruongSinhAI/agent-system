@@ -112,3 +112,40 @@ the knowledge base::
 
     {
       "id":                "kn_01JQZ...",
+
+AutoCapture pipeline
+^^^^^^^^^^^^^^^^^^^^
+
+A fifth hook, the AutoCapture pipeline, runs at the end of every completed task and writes a
+structured knowledge entry only when the task matches a reusable pattern. It is wired into the task
+lifecycle hook in ``src/core/executor.py`` as::
+
+    on_task_complete -> auto_capture.ingest(task_trace)
+
+``ingest`` receives the full task trace and emits an entry of this shape::
+
+    {
+      "id":                    "kn_01JQZ...",
+      "task_type":             "apply_edit",
+      "intent_signature":      "sha1:7c4e1b...::entity[repo, path]",
+      "winning_prompt_variant": "v3-concise",
+      "tool_sequence":         ["read_file", "apply_edit", "run_shell"],
+      "params":                {"strict": true, "timeout_ms": 30000},
+      "duration_ms":           2914,
+      "token_cost":            5994,
+      "retry_count":           0,
+      "created_at":            "2024-05-14T09:12:44Z",
+      "use_count":             1,
+      "success_count":         1
+    }
+
+``intent_signature`` is the hash of the normalized prompt with entity slots kept as named placeholders
+(``{repo}``, ``{path}``, …), so two runs that differ only in the file they touched collapse to one
+signature while genuinely different intents do not.
+
+A write is gated on three conditions, all of which must hold:
+
+* the ``task_type`` has been seen at least twice, so a one-off shape is not promoted;
+* ``duration_ms`` falls inside the p50–p90 band for that ``task_type``, excluding both trivially fast
+  and pathologically slow runs;
+* ``retry_count`` is 0, since a
