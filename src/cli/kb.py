@@ -3,35 +3,36 @@
 
 New top-level command group `kb`, registered on the root parser in
 `src/cli/__main__.py` so it appears in `--help` alongside the other
-top-level commands. It owns the entry tree in `kb/entries/` (one JSON file
-per entry) and the compact retrieval index in `kb/base.jsonl`, and it
-exposes exactly four subcommands:
+top-level commands. It owns the knowledge store in `knowledge/base.jsonl`
+(one JSON object per line, each carrying `id`, `intent`, `body`, `tags`,
+and `ingested_at`) and exposes exactly four subcommands:
 
-    python -m src.cli kb add <text> [--tags a,b] [--source path]
-        Append one entry to the store. `<text>` is the rule body,
-        `--tags a,b` takes the comma-separated tags to file it under, and
-        `--source path` records where the entry came from so provenance
-        survives promotion. The entry lands under `kb/entries/` with status
-        `candidate`, hit count zero, and a freshly minted id.
+    python -m src.cli kb add --intent TEXT --body TEXT --tags a,b
+        Ingest one entry. `--intent TEXT` is the short statement of what
+        the entry is for, `--body TEXT` is the rule body that gets injected
+        into prompts, and `--tags a,b` takes the comma-separated tags to
+        file it under. The entry is appended to `knowledge/base.jsonl`
+        with a freshly minted id and `ingested_at` stamped to now.
 
-    python -m src.cli kb search <query> [--limit N]
-        Rank the store against `<query>` and print the hits highest score
-        first. Each line carries its rank, its blended score, and the full
-        `action_sequence` of the entry, so the operator can inspect exactly
-        what the system would have recalled for this query. `--limit N`
-        caps the result set and defaults to `TOP_K_DEFAULT`.
+    python -m src.cli kb search <query> --top-k 5
+        Retrieve against `<query>` using BM25 over the store, falling back
+        to embedding cosine when an embedding is available for the corpus.
+        Each hit is printed as its score followed by its entry id,
+        highest score first; `--top-k 5` caps the result set.
 
     python -m src.cli kb stats
-        Print the store census: entry count, tag distribution, the top 10
-        entries by hit_count, and the oldest untouched entry (the oldest
-        one still at hit count zero).
+        Print the store census: entry count, tag histogram, last-ingest
+        date, and average body length.
 
-    python -m src.cli kb prune --unused-days 90 --dry-run
-        Drop entries that no longer earn their place. `--unused-days 90` is
-        the age threshold for entries that have never been hit, and
-        `--dry-run` prints the entries that would be removed and writes
-        nothing; without it the removal is applied.
+    python -m src.cli kb prune --older-than 90d --dry-run
+        Drop entries that have gone stale. `--older-than 90d` is the age
+        threshold measured from `ingested_at`, and `--dry-run` prints the
+        entries that would be removed and writes nothing; without it the
+        removal is applied.
 
-`kb stats` is also called from the daily summary, so KB growth is reported
-alongside the task counts rather than only on demand.
+`kb search` is also wired into the task executor: before planning, the
+top-3 matching entries for the task description are injected into the
+system prompt, and the entry ids that were injected are logged as
+`retrieved_kb_ids` on the task record so retrieval is auditable after the
+fact.
 """

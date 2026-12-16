@@ -1,0 +1,33 @@
+# Post-Execution Quality Rule
+
+## Rule: `quality.self_critique`
+
+After a task completes, run a single cheap self-critique call that scores the task on three axes, each on a 1-5 scale:
+
+1. **completeness** — how fully the result satisfies the stated intent of the task.
+2. **evidence** — whether the result cites concrete evidence (files, outputs, diffs, logs) for each claim.
+3. **unnecessary_steps** — inverse of wasted work; 5 = no redundant or extraneous steps taken.
+
+The call is a single invocation (no per-axis calls) and writes the resulting score to the task record as:
+
+```
+quality_score: <int 1-5>
+```
+
+## Sampling thresholds
+
+Score a task if **any** of the following hold:
+
+- **Duration < 500ms** → sample **100%** of such tasks.
+- **Duration >= 500ms** → sample **25%** of such tasks.
+- **Re-run guard** → force-score any task whose `params_hash` would be re-run within the last **24h**, regardless of duration or sampling bucket.
+
+## Routing
+
+Any task with `quality_score <= 2` is routed to the review queue:
+
+```
+reviews/queue.jsonl
+```
+
+Each routed entry is appended as one JSON line containing at minimum: `task_id`, `params_hash`, `quality_score`, `duration_ms`, the three axis scores, and `queued_at`.

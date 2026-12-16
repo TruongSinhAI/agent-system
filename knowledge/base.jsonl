@@ -97,6 +97,4 @@ schema
 the store is seeded retroactively from the existing task log for the last 7 days (1,344 tasks) so it is non-empty on day
 one
 
-A 'Success Distiller' pass now runs at end of day and auto-writes one knowledge entry per completed task with the schema
-`{id, task_signature (normalized task text + tool sequence), task_type, tools_used[], duration_ms, token_cost, outcome, reusable_pattern, created_at}`,
-and
+A '

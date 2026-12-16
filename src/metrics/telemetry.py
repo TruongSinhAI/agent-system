@@ -75,3 +75,29 @@ appends one JSON object per line to ``metrics/runs.jsonl``:
     task; the full distribution is kept so p50/p95/p99 can be computed at
     query time rather than pre-baked
   * ``step_count`` (
+
+Latency and throughput layer
+----------------------------
+Alongside the binary success metric, a latency/throughput telemetry layer
+records four raw figures per task into ``metrics/telemetry.jsonl``:
+``duration_ms``, ``tokens_used``, ``tool_call_count``, and ``retry_count``.
+Each line is one JSON object carrying ``ts``, ``task_id``, ``task_type``,
+``success``, and those four counters; nothing is pre-aggregated at write time,
+so percentiles and per-task ratios are always recomputed from the raw samples
+over the requested window.
+
+``metrics report --window 7d`` reads that file and prints:
+
+  * p50 / p95 / p99 of ``duration_ms`` over the window, computed from the raw
+    per-task samples
+  * tokens per successful task: ``sum(tokens_used)`` divided by the count of
+    tasks with ``success == true`` in the window
+  * tool calls per task: ``sum(tool_call_count)`` divided by the total task
+    count in the window
+  * a day-over-day delta table, one row per day, showing the change in each of
+    the above against the previous day
+
+``--baseline`` compares the requested window against the immediately prior
+window of equal length (the 7d window against the preceding 7d) and flags any
+p95 duration regression over 25% as ``REGRESSION``, printing both p95 values
+and the percentage change alongside the flag.
