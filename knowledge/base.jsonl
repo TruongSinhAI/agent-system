@@ -95,8 +95,4 @@ An auto-write hook is now registered that appends exactly one entry per complete
 schema
 `{task_id, ts, task_type, prompt_hash, tool_calls[], args, duration_ms, tokens_in, tokens_out, cost_usd, retries, success}`,
 the store is seeded retroactively from the existing task log for the last 7 days (1,344 tasks) so it is non-empty on day
-one,
-
-The knowledge base is now seeded and auto-populated by a post-task capture hook: after every successful task a record
-`{task_id, timestamp, task_type, tools_used, params_hash, duration_ms, outcome_summary, reusable_pattern}` is appended
-to `knowledge/base.jsonl`, a retrieval step at task start runs a BM2
+one

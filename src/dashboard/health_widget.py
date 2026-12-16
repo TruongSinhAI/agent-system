@@ -28,6 +28,8 @@ exposes them through five surfaces:
     snapshot.
   * CLI  -- ``dashboard``, the single-screen health panel described below,
     with exit code 1 when KB growth stalls for three consecutive days.
+  * CLI  -- ``dashboard``, the terminal + HTML health widget described below,
+    with ``--html`` for browser capture and ``--json`` for monitoring.
   * CLI  -- ``system-health``, the top-level sparkline widget described below.
   * CLI  -- ``system --dashboard``, the health dashboard widget described
     below, with ``--json`` for monitoring capture.
@@ -82,6 +84,31 @@ same integrity signals:
 ``--json`` emits the same payload as a single object (``success_rate``,
 ``latency_p95``, ``kb_growth``, ``canary``) for piping into monitoring.
 
+Dashboard (terminal + HTML health widget)
+-----------------------------------------
+
+``dashboard`` renders a health widget to the terminal, or to a standalone
+HTML page with ``--html``, built on the same integrity signals:
+
+  1. Throughput sparkline -- tasks per day over the trailing 14 days, drawn
+     with braille blocks and annotated with the 14-day total and the peak day,
+     so a flat or collapsing run is visible at a glance.
+  2. Quality-score histogram -- the distribution of per-task quality scores
+     read from ``telemetry/quality.jsonl``, bucketed into ten bins, so a run
+     that is uniformly "fine" but never excellent is distinguishable from a
+     bimodal one.
+  3. Knowledge base growth curve -- cumulative KB entries over the same 14-day
+     window, with the top 5 task_types ranked by ``kb_hit`` rate beneath it, so
+     a growing-but-unused KB is distinguishable from a flat one.
+  4. Stale signals banner -- fires when ``failures == 0`` *and* ``kb entries
+     == 0`` *and* quality-score variance is low for 7 consecutive days, and
+     warns that observability has gone flat: the run is neither failing nor
+     learning, so the success rate no longer carries information.
+
+``--json`` emits the same payload as a single object (``throughput``,
+``quality_histogram``, ``kb_growth``, ``stale_signals``) for piping into
+monitoring.
+
 System dashboard (telemetry widget)
 -----------------------------------
 
@@ -100,8 +127,4 @@ a shell or cron.
   3. Top task types -- the top 5 ``task_type`` values by volume, each row
      labelled with its p50 and p95 latency so a single slow type cannot hide
      behind an aggregate mean.
-  4. Knowledge base growth -- entries added per day with the running total,
-     plus the KB hit rate over the same window, so a flat KB is
-     distinguishable from a KB that is growing but unused.
-
-``--json`` emits the same payload
+ 

@@ -66,4 +66,51 @@ Post-task scorer
 `score_post_task` runs after the success flag has been set and reduces the
 same run to a 1-5 grade from four weighted signals: verifier/assertion pass
 rate on the output, retry or self-correction count, latency against the p50
-for the task type, and token
+for the task type, and token cost against the per-type budget. The grade is
+advisory only and never rewrites `status`.
+
+Post-task quality scorer
+------------------------
+`score_task_quality` is the per-task scorer that complements the binary
+success flag. It runs once per completed task, before the record is
+flushed, and returns a single 0-1 quality value built from four signals:
+
+a. tool_efficiency -- tool calls made against the minimal number of calls
+                     the task needed (`minimal_tool_calls`, taken from the
+                     task plan or, when absent, from the per-type floor).
+                     1.0 when calls <= minimal, decaying to 0 at 3x minimal.
+b. retries         -- retry/self-correction count; 0 scores 1.0, decaying
+                     to 0 at RETRY_BUDGET.
+c. conformance     -- output length and format checked against the task's
+                     expected schema (`expected_schema`): schema match,
+                     required fields present, and length inside the
+                     per-type expected band. Full conformance scores 1.0;
+                     a schema mismatch scores 0 outright, and a length
+                     outside the band decays symmetrically to 0 at 2x the
+                     band edge.
+d. wall_clock      -- wall-clock latency against the per-task-type p50
+                     baseline; at or under the p50 scores 1.0, decaying to
+                     0 at 3x the p50.
+
+Aggregation:
+`task_quality = 0.30 * tool_efficiency + 0.25 * retries
+                + 0.30 * conformance + 0.15 * wall_clock`
+
+Conformance and tool efficiency dominate because they are the two signals
+that separate a clean run from a run that merely reported success; retries
+are next; wall clock is the lightest weight because a slow-but-correct run
+is still a correct run.
+
+Every scored task is appended to `telemetry/quality.jsonl` as one JSON
+object per task carrying `task_id`, `task_type`, `status`, the raw signals
+(`tool_calls`, `minimal_tool_calls`, `retries`, `output_length`,
+`wall_clock_ms`, `schema_ok`), the per-signal scores, the composite
+`task_quality` in 0-1, and a `trace` reference to the run's trace file.
+
+CLI
+---
+`metrics quality --last 7d --by task_type` reads `telemetry/quality.jsonl`,
+filters to the trailing window and groups by the requested key, then prints
+a distribution table (count, mean, p10, p50, p90, min, max and the share of
+tasks below QUALITY_FLOOR (0.6)) followed by the 10 worst-scoring task IDs
+with their traces, newest first.

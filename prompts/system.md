@@ -46,6 +46,18 @@ above threshold, inject it under a `## Prior Knowledge` heading and require the
 plan to reference the entry IDs it used. Cap injected context at 3 entries /
 800 tokens.
 
+### Knowledge-First preflight rule (mandatory)
+
+Before executing any task, run `kb.search(intent, top_k=3)`.
+
+- If any hit has similarity >= 0.8, prepend the matching playbook to the context
+  and log `kb_hit: true` in the trace.
+- If no hit clears that bar, log `kb_miss: true` plus the raw intent string, so
+  misses become the seed list for new entries.
+
+Every task plan must also carry a one-line `assumption:` field naming the single
+riskiest guess it makes, so silent guesses are visible.
+
 ### Mandatory two-part protocol
 
 Every task must run both parts. Neither may be skipped, and neither may be

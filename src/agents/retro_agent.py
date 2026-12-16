@@ -117,4 +117,35 @@ failure_policy:
   on_missing_input: abort_and_notify
   on_partial_window: annotate report with "insufficient baseline"
   notify: [ops-channel]
-```
+
+# ---------------------------------------------------------------------------
+# Nightly retro agent
+# ---------------------------------------------------------------------------
+nightly:
+  name: retro-nightly
+  description: >
+    Nightly retrospective agent. Reads the last 24h of telemetry/quality.jsonl
+    and task logs, clusters them by task_type, and emits a dated daily report
+    plus a ranked proposal queue for human approval.
+  schedule:
+    cron: "0 2 * * *"          # nightly, 02:00 local
+    timezone: local
+    on_missed_run: skip        # do not backfill more than one run
+
+  inputs:
+    - path: telemetry/quality.jsonl
+      format: jsonl
+      required: true
+      window_hours: 24
+      fields: [ts, task_id, task_type, score, status, retries, tool_errors,
+               fallback_used, duration_s, model, actor]
+    - path: logs/runs/*.jsonl
+      format: jsonl
+      required: true
+      window_hours: 24
+      fields: [ts, task_id, task_type, signature, tools, status, retries,
+               duration_s]
+
+  cluster_by: task_type
+
+  outputs
