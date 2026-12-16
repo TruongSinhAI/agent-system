@@ -4,6 +4,7 @@ kb -- knowledge-base CLI.
 
 Commands
 --------
+  kb harvest [--auto] [--since 7d]
   kb harvest [--dry-run] [-n N] [--min-successes K] [--since DAYS]
              [--quality-threshold F] [--quiet] [--install-cron]
   kb harvest [--window 7d] [--min-count 3] [--dry-run] [--promote <slug>]
@@ -14,7 +15,11 @@ Commands
   kb harvest --min-occurrences N --since 7d [--dry-run]
   kb harvest [--since 7d] [--dry-run]
   kb stats
+  kb list [--status candidate|live|rejected]
+  kb list --type <t>
   kb promote --intent <id>
+  kb promote <entry_id> --score <n>
+  kb dedupe
   kb kb-harvest [--min-occurrences N] [--since 7d] [--dry-run] [--promote]
                 [--quiet] [--install-cron]
   kb kb-harvest [-n N] [--since DAYS] [--min-cluster-size K] [--dry-run]
@@ -130,23 +135,4 @@ Only clusters with >= `--min-count` occurrences (default 3) earn a row.
 `--dry-run` prints the proposed entries and stops; without it, every surviving
 entry is committed to the KB via `auto_ingest.ingest_success`.
 
-`kb harvest --min-occurrences N --since 7d` is the end-of-day distiller. It runs
-at end-of-day (or from cron) and turns today's completed work into knowledge:
-
-  1. reads the task log and keeps only tasks with status=success in the window
-  2. groups them by task type / tool-chain signature
-  3. for each group with n >= `--min-occurrences` (default 3) occurrences, emits
-
-        {pattern, tool_sequence, avg_duration_ms, avg_tokens, success_count,
-         first_seen, last_seen, example_task_id}
-
-  4. writes the entries to `knowledge/success_patterns.jsonl` and upserts them
-     into the vector index so retrieval can match on them immediately
-  5. prints a diff of new vs. updated entries (an existing `pattern` is updated
-     in place rather than duplicated)
-
-`--dry-run` prints the entries and the diff without touching
-`knowledge/success_patterns.jsonl` or the index. This is the only way to
-populate a zero-entry knowledge base without waiting for failures to occur.
-
-`kb harvest --promote` marks every entry seen >= 5 times as `canonical`, making
+`kb harvest --min-

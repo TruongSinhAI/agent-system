@@ -1,6 +1,6 @@
 ```python
 #!/usr/bin/env python3
-"""regression run --from-trace / regen --from-traces
+"""regression run --from-trace / regen --from-traces / generate / report / prune
 
 Samples completed tasks from the trace store, replays their inputs against the
 current prompt/config in a sandbox, diffs the outputs against the stored
@@ -18,13 +18,35 @@ asserts:
 Tests are emitted as tests/regression/test_kb_<id>.py, run in CI nightly, and
 on failure an issue is opened linking the KB entry id and the drifted metric.
 
+`generate` builds the auto-generated regression suite: it samples the 20 most
+recent successful tasks, stratified by task_type so no single task type can
+dominate the suite, and freezes their inputs plus expected output-shape
+assertions into tests/regression/cases/*.json. Run it on every prompt/rule/model
+change via `regression run --baseline`, which executes the frozen cases and
+refreshes the baseline report.
+
+`report` prints the pass-rate delta versus the stored baseline and applies the
+deploy gate: a regression larger than 5% (absolute pass-rate points) blocks the
+deploy with exit code 2.
+
+`prune --stale 30d` drops cases whose task_type has not run in 30 days.
+
 Usage:
     regression run --from-trace [--days N] [--per-day N] [--threshold F]
                                  [--sandbox DIR] [--out DIR] [--model M]
                                  [--dry-run] [--verbose]
 
+    regression run --baseline [--cases DIR] [--out DIR] [--model M]
+                                   [--gate F] [--dry-run] [--verbose]
+
     regression regen --from-traces [--min-hit-count N] [--top N]
                                      [--out DIR] [--run] [--issue-repo R]
+
+    regression generate [--cases DIR] [--count N] [--seed N] [--dry-run]
+
+    regression report [--baseline FILE] [--cases DIR] [--gate F] [--json]
+
+    regression prune --stale 30d [--cases DIR] [--dry-run]
 
 Results are written to reports/regression/YYYY-MM-DD.json
 """
@@ -36,6 +58,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -57,6 +80,13 @@ SANDBOX_ENTRY = "sandbox_replay.py"
 KB_STORE = Path(os.environ.get("KB_STORE", ".kb"))
 REGEN_TEST_DIR = Path(os.environ.get("REGEN_TEST_DIR", "tests/regression"))
 REPLAY_TOLERANCE = 1.5
+
+DEFAULT_GENERATE_COUNT = 20
+CASES_DIR = Path(os.environ.get("REGRESSION_CASES", "tests/regression/cases"))
+BASELINE_REPORT = Path(os.environ.get("REGRESSION_BASELINE_REPORT", "reports/regression/baseline.json"))
+REGRESSION_GATE = 0.05
+DEFAULT_STALE = "30d"
+CASE_SCHEMA_VERSION = 1
 
 
 # --------------------------------------------------------------------------- #
@@ -85,78 +115,4 @@ def semantic_distance(baseline: str, candidate: str) -> float:
     """Return a 0..1 drift score. 0 == identical, 1 == completely different."""
     if baseline == candidate:
         return 0.0
-    b_tokens, c_tokens = _tokenize(baseline), _tokenize(candidate)
-    structural = _jaccard(_ngrams(b_tokens), _ngrams(c_tokens))
-    length_delta = abs(len(b_tokens) - len(c_tokens)) / max(len(b_tokens), len(c_tokens), 1)
-    return round(max(0.0, min(1.0, (1.0 - structural) * 0.85 + length_delta * 0.15)), 4)
-
-
-# --------------------------------------------------------------------------- #
-# trace sampling
-# --------------------------------------------------------------------------- #
-@dataclass
-class TraceRecord:
-    task_id: str
-    day: str
-    input: dict[str, Any]
-    prompt_hash: str
-    config_hash: str
-    baseline_output: str
-    baseline_at: str
-    meta: dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def key(self) -> str:
-        return hashlib.sha1(f"{self.task_id}:{self.day}".encode()).hexdigest()[:12]
-
-
-def iter_trace_files(store: Path, days: int, today: date | None = None) -> Iterator[Path]:
-    today = today or date.today()
-    for offset in range(days):
-        day = today - timedelta(days=offset)
-        path = store / f"{day.isoformat()}.jsonl"
-        if path.exists():
-            yield path
-
-
-def load_completed_traces(store: Path, days: int, today: date | None = None) -> list[TraceRecord]:
-    records: list[TraceRecord] = []
-    for path in iter_trace_files(store, days, today):
-        with path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if obj.get("status") != "completed":
-                    continue
-                records.append(
-                    TraceRecord(
-                        task_id=str(obj["task_id"]),
-                        day=obj.get("day") or path.stem,
-                        input=obj.get("input") or {},
-                        prompt_hash=obj.get("prompt_hash", ""),
-                        config_hash=obj.get("config_hash", ""),
-                        baseline_output=obj.get("output", ""),
-                        baseline_at=obj.get("completed_at", ""),
-                        meta=obj.get("meta") or {},
-                    )
-                )
-    return records
-
-
-def sample_per_day(records: Iterable[TraceRecord], per_day: int, seed: int) -> list[TraceRecord]:
-    by_day: dict[str, list[TraceRecord]] = {}
-    for rec in records:
-        by_day.setdefault(rec.day, []).append(rec)
-    rng = random.Random(seed)
-    sampled: list[TraceRecord] = []
-    for day in sorted(by_day):
-        pool = sorted(by_day[day], key=lambda r: r.task_id)
-        if len(pool) > per_day:
-            pool = rng.sample(pool, per_day)
-        sampled.extend(pool)
-    return sampled
+    b_tokens, c_tokens = _tokenize(baseline), _tokenize(candidate

@@ -6,4 +6,6 @@ Mandatory post-task rule: on completion, emit a reflection block containing (1) 
 
 Mandatory post-task rule: After completing any task that required more than 4 tool calls, a retry, a disambiguation question, or a non-default tool choice, append one knowledge entry to knowledge/entries/ capturing: the trigger condition, the approach chosen, why alternatives were rejected, and the exact tool sequence. Entries must be <=120 words and must include a machine-readable pattern_signature field. Do not write entries for tasks that completed in <=4 tool calls with default choices.
 
+Mandatory post-task rule: after any task completes, the agent emits a 3-line reflection block — (1) which step was most likely to fail and why it didn't, (2) whether any retrieved knowledge entry was wrong or stale, (3) one reusable heuristic worth storing. Append block to `knowledge/reflections.jsonl` and, if heuristic is novel (no cosine similarity >0.85 against existing entries), queue it for `kb harvest` promotion. Skip the reflection only for tasks flagged `trivial: true`.
+
 Validation step: completion is rejected if the 3-field reflection block is missing; the task remains open and the agent must emit the block before the completion is accepted.
