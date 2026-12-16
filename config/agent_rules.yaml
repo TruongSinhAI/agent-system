@@ -194,3 +194,14 @@ kb_retrieve_and_cite_indexed:
 
 kb_non_failure_lesson:
  
+
+post_task_reflection:
+  after_task:
+    mandatory: true
+    emit a one-line reflection object on the trace:
+        {task_type, what_worked, reusable: bool, kb_candidate: bool}
+    if reusable == true AND kb_candidate == true:
+        append the reflection to the collector queue
+    enforce: warn   # for the first 14 days after rollout
+    enforce_after: {at: rollout_date + 14d, value: error}   # then the reflection becomes non-skippable
+    # a missing or malformed reflection object is logged as reflection_skipped

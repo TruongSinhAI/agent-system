@@ -24,6 +24,9 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote --apply 1,4,7
     agent kb promote --stats
     agent kb promote --min-count 5 --window 7d
+    agent kb promote --min-seen 3 [--dry-run]
+    agent kb promote --list
+    agent kb promote --reject <id>
     agent kb demote --stale-days 90
     agent kb demote --stale-days 30
     agent kb prune --stale 90d
@@ -137,3 +140,5 @@ Supporting flags for the dedupe form:
                       required for promotion (default 3)
 
 `kb promote` has a sixth, windowed form that scans the knowledge
+
+`kb promote` has a seventh

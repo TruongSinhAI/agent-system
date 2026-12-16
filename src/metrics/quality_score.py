@@ -147,11 +147,4 @@ expensively, or only after a human fix still scores below a clean one:
 with default weights :data:`QUALITY_WEIGHTS` = ``[0.3, 0.3, 0.2, 0.2]``
 (latency, token cost, retries, human correction). Weights are overridable per
 call and via ``--quality-weights w1,w2,w3,w4``; they are normalized to sum to
-1.0 before use, and each inverted axis is clamped to ``[0.0, 1.0]`` so a
-pathologically fast task cannot inflate the composite.
-
-The score is persisted per task in the same log as the success/failure record
-(``metrics/task_outcomes.jsonl``), as an additional ``quality`` field on the
-existing line -- no separate log is written, so success/failure and quality
-stay in lockstep for every task. Records missing any of the four inputs
-(e.g. no ``p50``
+1.0 before use, and each inverted axis is clamped to
