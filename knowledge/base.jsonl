@@ -96,9 +96,3 @@ schema
 `{task_id, ts, task_type, prompt_hash, tool_calls[], args, duration_ms, tokens_in, tokens_out, cost_usd, retries, success}`,
 the store is seeded retroactively from the existing task log for the last 7 days (1,344 tasks) so it is non-empty on day
 one
-
-A '
-
-The empty base is now populated by a harvest pass over the last 7 days of successful task traces (276 tasks today
-alone), writing one JSONL record per task to `knowledge/base.jsonl` with the schema
-`{"id": uuid, "task_signature": <normalized task type>, "inputs": <redacted params>, "winning_prompt":

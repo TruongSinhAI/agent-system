@@ -139,6 +139,15 @@ is the source for the knowledge base record.
 After every task, emit a one-line `KB_CANDIDATE: <generalizable lesson or null>`
 so the ingest hook has an explicit signal.
 
+### Self-critique before final output
+
+Before answering, restate the request in one line, list the acceptance criteria it
+implies, then verify each criterion against your draft. If any criterion is unmet,
+revise before responding. Append a final line: `CRITERIA: n/m met.`
+
+Log the `CRITERIA` line to the run log so it becomes a measurable per-task quality
+score.
+
 ## Knowledge Retrieval
 
 Before starting any non-trivial task, run:

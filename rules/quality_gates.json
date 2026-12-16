@@ -1,0 +1,55 @@
+# Silent-Failure Detection Rules
+
+Applied to every completed task, **before** it is counted as a success. A task that trips any rule below is routed to the `verify` queue and is excluded from the success tally.
+
+## 1. Empty / Truncated Output
+
+- **Condition:** `len(final_output) == 0` **or** `len(final_output) < 20`
+- **Flag:** `EMPTY_OUTPUT`
+- **Note:** Length is measured on the final answer text after stripping whitespace. Tasks whose contract explicitly permits a null result (e.g. `--dry-run`, `noop`) are exempt only if that exemption is declared in the task manifest.
+
+## 2. Implausibly Short Duration
+
+- **Condition:** `duration_ms < 0.01 * p50_duration_ms(task_type)`
+- **Flag:** `TOO_FAST`
+- **Note:** `p50_duration_ms` is computed over the trailing window of completed tasks of the same `task_type`. If fewer than 10 samples exist for the type, fall back to the global p50 and mark the flag `TOO_FAST_LOW_CONFIDENCE`.
+
+## 3. Zero Tool Calls Where Tools Are Expected
+
+- **Condition:** `tool_call_count == 0` **and** `avg_tool_calls(task_type) > 2`
+- **Flag:** `NO_TOOLS`
+- **Note:** `avg_tool_calls` is the mean over the trailing window for the same `task_type`. A task type that historically averages ≤ 2 tool calls is never flagged by this rule.
+
+## 4. Artifact Not Referenced
+
+- **Condition:** the final answer contains no reference to the artifact requested by the task.
+- **Flag:** `ARTIFACT_UNREFERENCED`
+- **Match order:**
+  1. Exact artifact identifier or path from the task request.
+  2. Basename of that path.
+  3. Any alias listed in the task manifest for that artifact.
+- **Note:** A case-insensitive substring match is sufficient. If the request names no artifact, the rule does not apply.
+
+## Routing
+
+```
+for task in completed_tasks:
+    flags = []
+    if len(task.output) < 20:            flags.append("EMPTY_OUTPUT")
+    if task.duration < 0.01 * p50(task.type):
+        flags.append("TOO_FAST")
+    if task.tool_calls == 0 and avg_tools(task.type) > 2:
+        flags.append("NO_TOOLS")
+    if not references_artifact(task.answer, task.artifact):
+        flags.append("ARTIFACT_UNREFERENCED")
+
+    if flags:
+        verify_queue.push(task, flags=flags)   # not counted as success
+    else:
+        successes += 1
+```
+
+- Flagged tasks are pushed to `verify` with the full flag list attached.
+- A task may carry multiple flags; all are recorded.
+- Verification outcome (`pass` / `fail`) is recorded separately and does not retroactively alter the success count.
+- Success rate is computed as `successes / (successes + verify_queue.size + failures)`, so flagged tasks remain in the denominator.

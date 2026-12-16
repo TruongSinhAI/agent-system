@@ -52,6 +52,16 @@ learn promote <entry_id>
     an execution template.  Promoting the same ``entry_id`` twice replaces the
     previous template in place.
 
+learn promote --min-occurrences 5
+    Scans ``knowledge/base.jsonl`` and promotes every pattern that has been seen
+    at least ``--min-occurrences`` times with a 100% success rate into a curated
+    rules file (``rules/promoted.jsonl``).  Each promoted line records the
+    signature, occurrence count, success count and the winning tool sequence.
+    ``rules/promoted.jsonl`` is loaded into the system prompt at task start, so
+    promoted patterns are always in context.  Re-running with the same
+    ``--min-occurrences`` value rewrites the file in place rather than
+    duplicating entries.
+
 learn prune [--below-confidence 0.6] [--stale-days 30] [--json]
     Demotes entries whose confidence falls below the threshold and archives
     entries that have not been touched for ``--stale-days`` days.  Demoted
@@ -64,11 +74,19 @@ learn prune [--older-than 30d]
     moved out of the live index into ``.learn/archive.jsonl`` and dropped from
     injection.
 
-learn export --format md
-    Renders ``knowledge/compiled.yaml`` into ``docs/playbook.md`` as a
-    human-readable playbook (grouped by task type, with the promoted execution
-    templates first).  Other ``--format`` values (``yaml``, ``json``) write the
-    same document in the corresponding syntax.
+learn prune --stale-days 30
+    Archives entries that have recorded no retrieval hits in the last
+    ``--stale-days`` days.  Untouched entries are moved to
+    ``.learn/archive.jsonl`` (with their last-hit timestamp preserved) and are
+    removed from the live index, from injection and from ``rules/promoted.jsonl``
+    on the next load.  Entries with at least one retrieval hit inside the window
+    are left in place.
+
+learn report [--days N]
+    Prints a per-task-type health report covering the last ``--days`` days:
+    occurrence count, average duration, p50 and p95 latency, tool-call frequency
+    (per tool, ranked) and cost (median and total token cost).  Output is a
+    table by default and a machine-readable document with ``--json``.
 
 learn [--since 7d] [--min-frequency 3] [--dry-run] [--report] [--json]
     Scans the raw task traces (``.learn/traces.jsonl``), groups them by
@@ -78,6 +96,24 @@ learn [--since 7d] [--min-frequency 3] [--dry-run] [--report] [--json]
 Registration
 ------------
 The whole group is registered in the main argparse/click entrypoint alongside
-the existing commands as the ``learn`` sub-command, so that ``learn stats``,
-``learn promote <entry_id>``, ``learn prune --older-than 30d`` and
-``learn export --format md`` are all reachable from the top-level CLI.
+the existing commands as the ``learn`` sub-command, so that ``learn report
+--days N``, ``learn promote --min-occurrences 5``, ``learn prune --stale-days
+30``, ``learn stats``, ``learn promote <entry_id>``, ``learn prune
+--older-than 30d`` and ``learn export --format md`` are all reachable from the
+top-level CLI.
+
+Cron
+----
+``learn report``, ``learn promote`` and ``learn prune`` are wired into a single
+daily cron job so the knowledge base is measured, curated and pruned every
+night::
+
+    17 3 * * *  learn report --days 1 --json >> .learn/reports/health.jsonl && \
+                learn promote --min-occurrences 5 && \
+                learn prune --stale-days 30
+
+The job runs in the repository root, appends the report to
+``.learn/reports/health.jsonl``, rewrites ``rules/promoted.jsonl`` (which is
+reloaded into the system prompt on the next task) and archives stale entries to
+``.learn/archive.jsonl``.  Failures in any stage are logged to
+``.learn/cron.log`` and do not abort the remaining stages.
