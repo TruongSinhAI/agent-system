@@ -169,3 +169,7 @@ retirement::
 
     kb search <query>
     kb add <text
+
+Promotion, seeding, stats, and pruning
+--------------------------------------
+Four

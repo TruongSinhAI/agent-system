@@ -54,8 +54,8 @@ can be queried without touching the per-task history.  They are surfaced by
 success rate, ``first_try_rate``, p50 and p95 ``duration_ms``, mean ``attempts``
 and the top-5 slowest ``task_signature`` values over the requested window.
 
-A metrics collector now sits beside the telemetry writer and records the per-task
-non-binary signals to ``data/metrics/metrics.jsonl`` (override with
+A metrics collector now sits beside the telemetry writer and records the
+per-task, non-binary signals to ``data/metrics/daily.jsonl`` (override with
 ``$TASK_METRICS_PATH``), one line per completed task, keyed by the UTC timestamp
 of ``finished_at``::
 
@@ -64,45 +64,9 @@ of ``finished_at``::
       "task_id": "task-0187",
       "task_type": "refactor",
       "task_fingerprint": "refactor:src/cli/report_commands.py:render_row",
-      "duration_ms": 1284,
+      "latency_ms": 1284,
       "tokens_in": 3410,
       "tokens_out": 552,
+      "cost_usd": 0.01874,
       "tool_call_count": 6,
       "retry_count": 1,
-      "cache_hit": true
-    }
-
-``duration_ms`` and ``tokens_in``/``tokens_out`` are the same measurements the
-daily shard carries, split so that the prompt and completion halves can be priced
-separately; ``tool_call_count`` mirrors ``tools_called`` and ``retry_count`` is
-``attempts`` - 1, so a clean run is ``0``.  ``cache_hit`` records whether a KB
-entry was reused by the task, and is ``true`` when at least one lookup returned a
-usable entry and ``false`` otherwise; it is a per-task boolean, not a count, and
-is never derived from ``tool_call_count``.  The collector writes to its own file
-rather than appending to the daily shard, because the timeseries is read back in
-time order across day boundaries and the shard is not.
-
-Two helpers read that file and are the only sanctioned way to reduce it:
-``percentile(metric, p)``, which returns the p-th percentile of ``metric`` over
-the loaded window by linear interpolation between order statistics, and
-``trend(metric, window='7d')``, which returns the per-day mean of ``metric`` as a
-list of ``(date, value)`` pairs, oldest first.  Both take the metric name as a
-string and both raise ``UnknownMetric`` for a name that is not one of the seven
-recorded fields, so a typo in a caller cannot silently return an empty series.
-
-``src/cli/report_commands.py: stats`` is the command that consumes them.  With no
-arguments it prints a 7-day table — one row per ``task_type`` — giving the p50,
-p95 and p99 of ``duration_ms``, the total token spend (``tokens_in`` plus
-``tokens_out``) and a cost estimate derived from that spend by the per-model price
-
-``metrics summary --window 7d`` is the collector's own entry point and prints the
-four rollups that the collector exists to answer: p50 and p95 latency over
-``duration_ms``, mean ``tokens_in`` + ``tokens_out`` per task, and the retry rate,
-which is the share of tasks whose ``retry_count`` is greater than zero.  The
-window argument is the same ``--window`` grammar the daily shard uses, so a
-``7d`` summary and a ``7d`` quality report cover the same span, and both read the
-same collector file when they need latency.
-
-The existing task report is extended to carry these columns beside the success
-rate: ``quality_report`` now prints, per ``task_type``, the success rate it
-already reported together with p50 latency, mean tokens per task and retry rate

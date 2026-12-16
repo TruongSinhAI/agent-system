@@ -1,0 +1,31 @@
+# Near-Miss Rule
+
+## Trigger conditions
+Log a soft event (severity=warn) whenever a task completes successfully but only via one of:
+
+1. **Retry** — the task succeeds on an attempt after the first (attempt_index > 1).
+2. **Tool timeout** — a tool call exceeds its timeout budget and the task still completes.
+3. **Empty/ambiguous result** — a tool or query returns zero rows, a null payload, or a result below the confidence/ambiguity threshold, and an alternate interpretation or source is used to finish.
+4. **Fallback path** — a designated fallback (alternate tool, cached value, heuristic, manual default, degraded mode) is taken to reach success.
+
+## Event shape
+```
+{
+  "event": "near_miss",
+  "severity": "warn",
+  "task_id": "...",
+  "trigger": "retry | tool_timeout | empty_or_ambiguous | fallback",
+  "detail": { ... trigger-specific payload ... },
+  "outcome": "success"
+}
+```
+
+## Counting semantics
+- Near-misses **do not** increment the failure count.
+- A task may emit multiple near-miss events; each is logged independently.
+- Failure count is unaffected; success is recorded normally.
+
+## Digest
+- Near-miss events are aggregated into a **weekly near-miss digest**, grouped by `trigger` and by tool/task signature.
+- The digest is emitted to the SuccessPatternExtractor as **candidate KB entries**.
+- Candidate entries carry provenance (task_id, trigger, detail) so they can be promoted to KB only after confirmation.
