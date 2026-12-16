@@ -176,3 +176,11 @@ return or a raised exception:
         result = run(task)
     finally:
         reflect_on_task(task,
+
+Post-task success ingestion
+---------------------------
+A twelfth path ingests only *successful* work, in compact form, so the KB
+accumulates a cheap record of what actually worked. It runs after every task
+whose status is `success` and skips every other outcome:
+
+    orchestrator.register_hook("on

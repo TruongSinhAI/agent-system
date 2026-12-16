@@ -59,6 +59,24 @@ kb_retrieval_companion:
     inject entries as 'prior art' block in the system prompt
     if entries == 0: proceed without injection
 
+kb_retrieve_before_act:
+  before_task:
+    query knowledge by task_type AND intent_signature
+    if match AND match.seen_count >= 3:
+        inject match.tool_sequence and match.params into the planner context as preferred_path
+        log kb_hit: true
+    else:
+        proceed without injection
+        log kb_hit: false
+    log kb_followed: <true | false> on the trace   # whether the planner used the preferred_path
+    never gate execution on retrieval: a miss is normal, especially while the KB is cold
+
+kb_write_on_novelty:
+  after_task:
+    if kb_hit == false AND task.graded_outcome in [success, success_with_retry]:
+        flag trace for harvest: harvest_candidate: true
+        # harvest writes the trace into the KB as a new entry
+
 playbook_precedence:
   before_planning:
     playbooks = knowledge.query_by_signature(task_signature, k=1)
@@ -160,3 +178,5 @@ monthly_job: kb_prune
 
 - A mandatory pre-execution retrieval hook `pre_task_hook: kb_lookup` runs before planning: it queries the KB by `task_signature`, and if a runbook exists, injects it into the system prompt as `REFERENCE RUNBOOK (follow unless inputs differ)` and increments that runbook's `hits` counter; if nothing matches, `kb_miss: true` is set on the task record.
 - A mandatory `post_task_hook: kb_write` fires after every task to guarantee the write path never silently no-ops
+- `kb_retrieve_before_act` queries the KB by `task_type` and `intent_signature` before executing any task; if a matching entry with `seen_count >= 3` exists, its `tool_sequence` and `params` are injected into the planner context as a preferred path, and both `kb_hit=true|false` and `kb_followed=true|false` are logged on the trace. Retrieval never gates execution — misses are treated as normal while the KB is cold.
+- `kb_write_on_novelty` flags the trace for harvest when `kb_hit=false` and the task succeeded, so

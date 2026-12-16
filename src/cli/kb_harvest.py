@@ -10,7 +10,7 @@ Commands
   kb harvest [--days 7] [--min-count 3] [--dry-run]
   kb harvest --since 7d --min-occurrences 3 --out knowledge/base.jsonl
              [--dry-run] [--apply]
-  kb harvest [--since 7d] [--dry-run] [--min-count 3]
+  kb harvest [--since 7d] [--min-count 3] [--dry-run] [--promote]
   kb stats
   kb promote --intent <id>
   kb kb-harvest [--min-occurrences N] [--since 7d] [--dry-run] [--promote]
@@ -95,6 +95,23 @@ as already present -- before writing anything. `--dry-run` prints that diff and
 exits without touching the knowledge base; without it, the surviving entries are
 appended to `knowledge/base.jsonl` and the same diff is printed as a record of
 what changed.
+
+`kb harvest [--since 7d] [--min-count 3] [--dry-run]` is the task-type
+harvester. It scans recent task traces for the requested window (default `7d`),
+clusters them by `task_type`, and emits a ranked list of candidate knowledge
+entries -- highest occurrence count first -- where each row carries:
+
+    * pattern (the cluster's normalized task-type signature)
+    * occurrence count
+    * avg duration
+    * first_seen / last_seen
+
+Only clusters with >= `--min-count` occurrences (default 3) earn a row.
+`--dry-run` prints the proposed entries and stops; without it, every surviving
+entry is committed to the KB via `auto_ingest.ingest_success`.
+
+`kb harvest --promote` marks every entry seen >= 5 times as `canonical`, making
+it the preferred hit in retrieval ranking for matching tasks.
 
 `kb stats` reports the shape of the current knowledge base: the total entry
 count, the top-10 intents by frequency, and the median duration per intent.
