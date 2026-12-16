@@ -129,13 +129,9 @@ Knowledge-base CLI surface (add / search / list / prune / export):
         entry is appended to `kb/entries/` with status `candidate`, a zero
         hit count, and a freshly minted id.
 
-    python -m src.cli
-
-kb -- knowledge-base command group (add / search / promote / retire / stats).
-
-    python -m src.cli kb add --type <t> --trigger <sig> --action <text>
-                             [--tags a,b]
-        Write one knowledge entry. `--type <t>` is the entry kind
-        (pattern|rule|fact), `--trigger <sig>` is the signature the entry
-        fires on, `--action <text>` is the rule body, and `--tags a,b` is
-        the
+    python -m src.cli kb harvest --since 7d [--dry-run]
+    python -m src.cli kb search <query> [--top-k N]
+    python -m src.cli kb stats
+    python -m src.cli kb prune --older-than 90d --min-reuse 0
+        New CLI command group `kb` with four subcommands: `kb harvest
+        --since 7

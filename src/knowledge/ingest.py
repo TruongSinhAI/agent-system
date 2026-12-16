@@ -170,3 +170,5 @@ Nine responsibilities live in this module:
 12. **Automatic trace-to-knowledge pipeline**
 
 13. **End-of-day auto-extraction pipeline** --
+
+14. **Automatic post-task

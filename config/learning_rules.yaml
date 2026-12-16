@@ -29,6 +29,20 @@ no_signal_fallback:
       schema: same schema as real failures
       purpose: so the existing analysis pipeline still consumes it
 
+weak_signals:
+  purpose: learning does not depend solely on hard failures
+  trigger: task succeeds but exhibits any of the following
+  conditions:
+    - retried any step
+    - exceeded p95 latency for its task_signature
+    - required a clarification/disambiguation step
+    - used a tool outside the task's declared toolset
+  confidence:
+    weak_signal: 0.4-0.6
+    clean_success: 0.9
+  record_under: weak_signal
+  review_before_promotion: true
+
 success_sampling:
   sample_rate: 0.10
   always_capture:
