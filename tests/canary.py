@@ -108,3 +108,104 @@ canaries:
       output_hash: 7c1b95e3a0d8426f
       latency_ms_max: 800
     baseline_p95_ms:
+
+# ---------------------------------------------------------------------------
+# Canary self-test suite.  Deterministic, side-effect-scoped probes that
+# exercise the runtime primitives (file IO, shell exec, KB lookup, tool
+# timeout, malformed-input handling) rather than a real task_type.  Run by
+# `sysctl canary` on a 15-minute cron; every case asserts an exact expected
+# output and a latency ceiling.  Any failure appends a record to
+# logs/canary.log and raises a notification.
+# ---------------------------------------------------------------------------
+self_test:
+  runner: sysctl canary
+  cron: "*/15 * * * *"
+  timezone: UTC
+  log: logs/canary.log
+  log_format: jsonl
+  notify:
+    on_failure: true
+    channels: [pagerduty, slack:#canaries]
+    cooldown_seconds: 900
+    escalate_after_consecutive_failures: 3
+  on_success:
+    append_log: true
+  cases:
+    - id: st.file_read.small
+      kind: file_read
+      spec:
+        path: fixtures/selftest/hello.txt
+        encoding: utf-8
+      expect:
+        output: "hello canary\n"
+        exit_code: 0
+        latency_ms_max: 120
+    - id: st.file_read.missing
+      kind: file_read
+      spec:
+        path: fixtures/selftest/does_not_exist.txt
+        missing_ok: true
+      expect:
+        output: "ENOENT"
+        exit_code: 0
+        latency_ms_max: 120
+    - id: st.file_write.roundtrip
+      kind: file_write
+      spec:
+        path: tmp/selftest/roundtrip.txt
+        content: "roundtrip-42"
+        read_back: true
+      expect:
+        output: "roundtrip-42"
+        exit_code: 0
+        latency_ms_max: 200
+    - id: st.file_write.append_ordered
+      kind: file_write
+      spec:
+        path: tmp/selftest/append.log
+        mode: append
+        lines: ["a", "b", "c"]
+        read_back: true
+      expect:
+        output: "a\nb\nc\n"
+        exit_code: 0
+        latency_ms_max: 200
+    - id: st.shell.exec.echo
+      kind: shell_exec
+      spec:
+        command: "printf 'ok\\n'"
+        shell: /bin/sh
+      expect:
+        output: "ok\n"
+        exit_code: 0
+        latency_ms_max: 300
+    - id: st.shell.exec.nonzero
+      kind: shell_exec
+      spec:
+        command: "exit 7"
+        shell: /bin/sh
+        capture_exit_code: true
+      expect:
+        output: ""
+        exit_code: 7
+        latency_ms_max: 300
+    - id: st.shell.exec.stderr_capture
+      kind: shell_exec
+      spec:
+        command: "printf 'warn\\n' >&2"
+        shell: /bin/sh
+        capture_stderr: true
+      expect:
+        output: "warn\n"
+        exit_code: 0
+        latency_ms_max: 300
+    - id: st.kb.lookup.hit
+      kind: kb_lookup
+      spec:
+        collection: selftest
+        query: "canary probe"
+        top_k: 1
+      expect:
+        output: "doc:selftest:0001"
+        exit_code: 0
+       

@@ -94,6 +94,20 @@ the nightly extractor can promote recurring lessons into rules:
 ```json
 {"ts": "<iso8601>", "task_type": "<type>", "signature":
 
+### Post-task capture
+
+After completing any task, if you (a) used an approach not previously recorded in
+the KB, (b) discovered an environment quirk, or (c) needed more than one retry,
+emit a single-line block:
+
+```
+KB_NOTE: <trigger> | <lesson>
+```
+
+The executor parses `KB_NOTE` lines and routes them to
+`knowledge/candidates.jsonl`. Cap at 1 note per task. Write the rule, not the
+narrative.
+
 ### Post-task write-back (mandatory)
 
 Emit a final block `KB_CANDIDATE: {kind, trigger, content}` if you discovered

@@ -93,3 +93,36 @@ Side effects:
   * writes ``kb/entries/_insights/<date>.md`` with the top
     ``INSIGHTS_TOP_N`` recurring patterns
   * writes ``reports/improvement_proposals_<date>.md`` with the five weekly
+
+A fourth job is the **nightly pattern miner**, scheduled as ``0 3 * * *`` and
+invoked as::
+
+    sysctl mine --since 24h
+
+It reads ``logs/telemetry.jsonl``, groups the tasks by *task type* and
+*tool-call sequence*, and for any group with at least ``PLAYBOOK_MIN_OCCURRENCES``
+(5) occurrences emits a candidate playbook: the shared tool sequence, the
+average latency of the group and the prompt fragment used.  Candidates are
+appended to ``knowledge/candidates.jsonl`` as JSON objects of the shape::
+
+    {
+      "id": "cand-...",
+      "task_type": "...",
+      "tool_sequence": ["...", "..."],
+      "avg_latency_ms": 1840,
+      "prompt_fragment": "...",
+      "occurrences": 7,
+      "total": 23,
+      "confidence": 0.30,
+      "status": "candidate"
+    }
+
+where ``confidence`` is ``occurrences / total`` for the window.  A
+human-approvable promotion::
+
+    sysctl mine --promote <id>
+
+moves the candidate into ``knowledge/base.jsonl`` as an approved playbook and
+marks the candidate ``status: "promoted"``.  Tasks that used a promoted
+playbook get a ``+1`` on that playbook's ``hit`` counter, so the knowledge
+base records how often each promoted pattern actually pays off.

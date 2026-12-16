@@ -89,18 +89,4 @@ entry
 The store is empty (0 entries) while the system executes ~12
 
 An automatic post-task capture hook is now registered: after every completed task a structured record
-`{task_id, timestamp, intent, tool_calls[], params, outcome, duration_ms, retry_count, tokens}` is appended to
-`knowledge/base.jsonl`, and each record is seeded with a `task_signature` field derived from a normalized hash of the
-task intent so repeated intents can be clustered. The hook backfills from today's 81 tasks when run logs exist.
-
-The empty knowledge base is now seeded by back-filling
-
-The empty knowledge base is now seeded by an auto-populated task-outcome index: after every completed task a record
-`{task_id, timestamp, intent, tools_used[], input_hash, output_hash, duration_ms, retry_count, success}` is appended to
-`knowledge/base.jsonl`, and a `kb ingest` routine dedupes by `input_hash` and keeps the last 500 successful executions
-per intent cluster, so the KB goes from
-
-The empty knowledge base is now bootstrapped with a version
-
-The knowledge base store now exists with a fixed per-line schema
-`{id, created_at, task_type, trigger, inputs
+`{task_id, timestamp, intent, tool_calls[], params, outcome, duration_ms,
