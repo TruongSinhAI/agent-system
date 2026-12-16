@@ -79,3 +79,10 @@ ingestion hook in the task runner (`core/runner.py`, `post_execute()`) that appe
 task, and read back by `kb.query(task_type, top_k=3)` which injects the top matching entries into the system prompt as
 a `Relevant prior executions` block — with the store backfilled from the last 7 days of execution logs so the 1179
 tasks/day volume starts producing retrie
+
+The knowledge base is now initialized with an auto-populating capture pipeline: a post-task hook in
+`src/core/task_runner.py` writes one JSONL record per completed task —
+`{"id": uuid, "task_type": <category>, "prompt_hash": sha256(prompt)[:16], "steps": [...], "tools_used": [...], "duration_ms": int, "token_cost": int, "success": bool, "created_at": ISO8601}` —
+the store is seeded with the first 200 records from today's 412 tasks so it is never empty, and a nightly compaction
+job (`src/knowledge/compact.py`) dedupes by `prompt_hash`, keeping the highest-scoring variant of each recurring task
+pattern.

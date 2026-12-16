@@ -11,16 +11,30 @@ Panels
 4. Alerts      : knowledge growth 0 for 7 consecutive days,
                  task-type p90 drift > 20%, auto_capture disabled.
 
+``kb stats``
+------------
+A second widget rendered from ``knowledge/base.jsonl`` with four panels:
+
+1. Patterns    : top 10 recurring task patterns by ``prompt_hash`` with count
+                 and mean duration.
+2. Trend       : 7-day trend line of ``verified_success`` vs ``raw_success``.
+3. Token cost  : token cost per task type with p50/p95.
+4. Novel tasks : tasks flagged by the low-similarity retriever.
+
 Usage
 -----
     system dashboard
     system dashboard --json
     system dashboard --watch 5
+    kb stats
+    kb stats --export csv
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import os
 import statistics
@@ -42,6 +56,12 @@ DRIFT_THRESHOLD = 0.20          # p90 drift > 20 %
 STAGNATION_DAYS = 7             # zero knowledge growth for 7 consecutive days
 DEFAULT_WATCH_SECONDS = 5
 BAR_WIDTH = 28
+
+# ``kb stats`` widget
+KB_BASE_PATH = os.path.join("knowledge", "base.jsonl")
+PATTERN_TOP_N = 10              # top 10 recurring task patterns
+TREND_DAYS = 7                  # 7-day verified vs raw success trend
+NOVEL_SIMILARITY = 0.55         # retriever flags below this as novel
 
 
 # --------------------------------------------------------------------------- #
@@ -74,6 +94,27 @@ class Snapshot:
     knowledge_history: Dict[date, int] = field(default_factory=dict)
     auto_capture: bool = True
     quality_baseline: Dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class KbRecord:
+    """One line of ``knowledge/base.jsonl``."""
+    day: date
+    prompt_hash: str
+    task_type: str
+    duration_s: float
+    tokens: int
+    verified_success: bool
+    raw_success: bool
+    similarity: float
+    novel: bool
+
+
+@dataclass
+class KbStats:
+    """Everything the ``kb stats`` widget needs, gathered in one shot."""
+    today: date
+    records: List[KbRecord] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- #
@@ -113,94 +154,4 @@ def _demo_snapshot(today: date) -> Snapshot:
         day = today - timedelta(days=offset)
         for n in range(6, 22):
             seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
-            ok = (seed % 100) > 7
-            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
-            tasks.append(
-                TaskRecord(
-                    day=day,
-                    task_type=types[seed % len(types)],
-                    ok=ok,
-                    quality=40.0 + (seed % 55) + offset * 0.4,
-                    kb_miss=(seed % 7 == 0),
-                )
-            )
-
-    knowledge = [
-        KnowledgeEntry(f"kb-{i:04d}", f"entry {i}", hits=(i * 37) % 211,
-                       created=today - timedelta(days=30 - i))
-        for i in range(40)
-    ]
-    history = {today - timedelta(days=d): 120 + d * 3 for d in range(STAGNATION_DAYS + 1)}
-    return Snapshot(today=today, tasks=tasks, knowledge=knowledge,
-                    knowledge_history=history, auto_capture=True)
-
-
-# --------------------------------------------------------------------------- #
-# metrics
-# --------------------------------------------------------------------------- #
-
-def sparkline(values: Sequence[float]) -> str:
-    if not values:
-        return ""
-    lo, hi = min(values), max(values)
-    span = (hi - lo) or 1.0
-    out = []
-    for v in values:
-        idx = int((v - lo) / span * (len(SPARKLINE_RAMP) - 1))
-        out.append(SPARKLINE_RAMP[idx])
-    return "".join(out)
-
-
-def daily_throughput(snap: Snapshot) -> List[Tuple[date, int, int]]:
-    """(day, total, ok) for the last SPARKLINE_DAYS days, oldest first."""
-    buckets: Dict[date, List[int]] = {}
-    for t in snap.tasks:
-        b = buckets.setdefault(t.day, [0, 0])
-        b[0] += 1
-        b[1] += 1 if t.ok else 0
-    days = [snap.today - timedelta(days=i) for i in range(SPARKLINE_DAYS - 1, -1, -1)]
-    return [(d, *buckets.get(d, [0, 0])) for d in days]
-
-
-def success_rate(snap: Snapshot) -> float:
-    if not snap.tasks:
-        return 0.0
-    return 100.0 * sum(1 for t in snap.tasks if t.ok) / len(snap.tasks)
-
-
-def top_task_types(snap: Snapshot, n: int = TOP_N) -> List[str]:
-    counts: Dict[str, int] = {}
-    for t in snap.tasks:
-        counts[t.task_type] = counts.get(t.task_type, 0) + 1
-    return [k for k, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]]
-
-
-def quality_trend(snap: Snapshot, task_type: str) -> Tuple[float, float]:
-    """(p50, p90) quality score for a task type over QUALITY_WINDOW_DAYS."""
-    cutoff = snap.today - timedelta(days=QUALITY_WINDOW_DAYS)
-    scores = [t.quality for t in snap.tasks if t.task_type == task_type and t.day >= cutoff]
-    if not scores:
-        return 0.0, 0.0
-    scores.sort()
-    p50 = statistics.median(scores)
-    idx = min(len(scores) - 1, int(round(0.90 * (len(scores) - 1))))
-    return p50, scores[idx]
-
-
-def knowledge_stats(snap: Snapshot) -> Dict[str, Any]:
-    total = len(snap.knowledge)
-    window = [snap.today - timedelta(days=i) for i in range(STAGNATION_DAYS, -1, -1)]
-    series = [snap.knowledge_history.get(d, 0) for d in window]
-    delta = (series[-1] - series[0]) if series else 0
-    top_hits = sorted(snap.knowledge, key=lambda e: (-e.hits, e.entry_id))[:TOP_N]
-    misses: Dict[str, int] = {}
-    cutoff = snap.today - timedelta(days=QUALITY_WINDOW_DAYS)
-    for t in snap.tasks:
-        if t.kb_miss and t.day >= cutoff:
-            misses[t.task_type] = misses.get(t.task_type, 0) + 1
-    top_miss = sorted(misses.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_N]
-    return {
-        "entries": total,
-        "delta_7d": delta,
-        "series": series,
-        "top_hits": [(e.entry_id, e.title, e.hits) for e in
+            ok = (seed % 1

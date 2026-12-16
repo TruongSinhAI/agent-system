@@ -82,6 +82,28 @@ proceeding with no context.  At startup, if the corpus is empty while the run
 history already holds more than ``STARTUP_EMPTY_KB_THRESHOLD`` tasks, a single
 warning is emitted (once per process) so the operator learns that every task is
 being planned blind.
+
+``kb_search`` and the ``Precedents`` block
+------------------------------------------
+
+``kb_search(query, k=3)`` is the public retrieval API used by the prompt
+assembler.  It embeds ``query`` with the local embedding model, searches the
+vector index over ``knowledge/base.jsonl`` (sqlite-vec when available, otherwise
+FAISS, otherwise an in-process brute-force scan) and returns the top-``k``
+matches as ``KbHit`` records whose ``confidence`` is the raw cosine similarity
+in ``[0, 1]``.
+
+The index is refreshed on a 5-minute file-watch: ``_index_is_stale`` compares the
+corpus mtime against ``INDEX_REFRESH_SECONDS`` (300s) and rebuilds only when the
+file changed, so a long-running planner picks up newly appended lessons without
+re-embedding on every task.
+
+``render_precedents_block`` turns the hits into a ``Precedents`` block that is
+spliced into the system prompt before the task runs, hard-capped at
+``PRECEDENTS_TOKEN_BUDGET`` (800 tokens).  Confidence is exposed to the caller:
+when the best cosine similarity is below ``MIN_COSINE_SIMILARITY`` (0.62) the
+block is *skipped entirely* and a ``novel_task`` flag is logged, which marks the
+run as a knowledge-base candidate for new patterns.
 """
 
 from __future__ import annotations
@@ -93,9 +115,10 @@ import math
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -104,7 +127,8 @@ from typing import Dict, Iterable, List, Sequence, Tuple
 BASE_JSONL = Path("knowledge/base.jsonl")
 INDEX_CACHE = Path(".kb_index.json")
 FAISS_INDEX = Path("knowledge/index.faiss")
-INDEX_VERSION = 3
+SQLITE_VEC_TABLE = "kb_vectors"
+INDEX_VERSION = 4
 
 PRIOR_HEADING = "## Prior successful approaches"
 PRIOR_TOKEN_BUDGET = 400
@@ -115,66 +139,18 @@ SEMANTIC_WEIGHT = 0.6
 KEYWORD_WEIGHT = 0.4
 SUCCESS_WEIGHT = 0.4
 
-# Semantic/lexical fusion used by the retrieval path (0.7 *
+# Semantic/lexical fusion used by the retrieval path (0.7 * semantic +
+# 0.3 * lexical) is expressed here so both call sites agree.
+FUSED_SEMANTIC_WEIGHT = 0.7
+FUSED_LEXICAL_WEIGHT = 0.3
 
 # --------------------------------------------------------------------------
-# Cold-start configuration
+# kb_search / Precedents configuration
 # --------------------------------------------------------------------------
 
-MIN_RESULTS = 1
-STARTUP_EMPTY_KB_THRESHOLD = 100
-
-COLD_START_EVENT = "kb_cold_start"
-LOW_CONFIDENCE_EVENT = "kb_low_confidence"
-
-GENERIC_FALLBACK_STRATEGY = (
-    "No prior lesson matched this task. Decompose it into the smallest "
-    "verifiable steps, prefer the most standard tool for each step, and record "
-    "the outcome so the next run is not blind."
-)
-
-# --------------------------------------------------------------------------
-# Typed results
-# --------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class ColdStartResult:
-    """Returned in place of an empty result list.
-
-    Carrying the reason as a type (rather than ``[]``) forces every caller to
-    acknowledge that the prompt was assembled without prior experience.
-    """
-
-    query: str
-    reason: str
-    results: Tuple["KnowledgeEntry", ...] = ()
-    fallback_strategy: str = GENERIC_FALLBACK_STRATEGY
-
-    def __bool__(self) -> bool:
-        return False
-
-    @property
-    def is_cold_start(self) -> bool:
-        return True
-
-
-@dataclass
-class RetrievalOutcome:
-    """Uniform envelope for every retrieval path.
-
-    ``results`` is empty exactly when ``cold_start`` is true, so callers can
-    treat the two as a single branch.
-    """
-
-    results: List["KnowledgeEntry"]
-    scores: List[float]
-    cold_start: bool = False
-    reason: str = ""
-    fallback_strategy: str = GENERIC_FALLBACK_STRATEGY
-
-    @property
-    def is_cold_start(self) -> bool:
-        return self.cold_start
-
-    def as_cold_start(self, query: str)
+PRECEDENTS_HEADING = "Precedents"
+PRECEDENTS_TOKEN_BUDGET = 800
+MIN_COSINE_SIMILARITY = 0.62
+NOVEL_TASK_FLAG = "novel_task"
+INDEX_REFRESH_SECONDS = 300.0  # 5-minute file-watch interval.
+DEFAULT_K = 3

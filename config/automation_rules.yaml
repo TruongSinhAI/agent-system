@@ -21,3 +21,22 @@ On trigger, the system must:
 
 - The template remains a draft until a human runs `templates promote <signature>`.
 - Activation is tracked in `templates/registry.json`.
+
+## Pattern-Promotion Rule
+
+When any `prompt_hash` group in `knowledge/base.jsonl` satisfies **all** of the following:
+
+1. The group exceeds **20 occurrences** within a rolling **7-day window**.
+2. Its `verified_success` rate is **>= 0.95**.
+3. Its **p95 duration** is **under 30s**.
+
+then the system must:
+
+1. **Emit a `promotion_candidate` record** containing the `prompt_hash`, occurrence count, window bounds, `verified_success` rate, and p95 duration.
+2. **Append the pattern to `config/candidate_templates.yaml`** together with its **full step sequence**, preserving the original ordering of steps and any recorded tool arguments.
+
+## Weekly Review Job
+
+- A scheduled job runs **weekly** over `config/candidate_templates.yaml`.
+- It converts **approved candidates** into **reusable named task templates**.
+- Approved templates are invokable via `run --template <name>`.
