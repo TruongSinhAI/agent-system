@@ -18,6 +18,7 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote [--min-uses 3] [--min-success 0.9] --dry-run
     agent kb promote [--min-count 3] [--window 7d] [--dry-run]
     agent kb promote --min-uses 3 --top 10
+    agent kb promote [--min-count 3] [--task-type X]
     agent kb demote --stale-days 90
     agent kb demote --stale-days 30
     agent kb prune --stale 90d
@@ -91,3 +92,26 @@ instruction derived from the aggregated plan steps.  Candidates are capped at
     agent kb promote --min-hits 10 --top 5
     agent kb promote --apply
 
+`kb promote` has a fourth, success-log form that reads the raw success traces
+instead of the curated base.  It scans `kb/successes/*.jsonl`, groups records
+by the pair `(task_type, tool_sequence)`, and promotes any pattern that
+appears at least `--min-count` times (default 3) into a first-class knowledge
+entry at `kb/rules/<slug>.md`, where `<slug>` is derived from the task type
+and tool sequence.  Each written entry carries the fields `pattern`,
+`observed_count`, `avg_duration`, `last_seen`, and `confidence`.  With
+`--task-type X` the scan is restricted to a single task type.
+
+    agent kb promote --min-count 3
+    agent kb promote --min-count 3 --task-type deploy
+    agent kb promote --min-count 5 --task-type refactor
+
+Supporting flags for the success-log form:
+
+    --min-count <n>   minimum occurrences of a (task_type, tool_sequence)
+                      pattern required for promotion (default 3)
+    --task-type <x>   restrict the scan to one task type
+
+`kb stats` prints the top-10 patterns by observed count, the coverage
+percentage of today's tasks that matched a promoted rule, and the count of
+stale rules.  It exits non-zero when coverage is below 20% of today's tasks,
+so it can be used as a gate in CI.

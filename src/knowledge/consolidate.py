@@ -27,6 +27,14 @@ Behaviour:
      expensive task signatures, and any cluster whose success rate is
      degrading.
 
+Scheduled job: `kb consolidate --weekly`
+  Runs the weekly consolidation pass on a schedule. It clusters knowledge
+  entries by embedding similarity (cosine threshold 0.85) rather than by
+  task_signature Jaccard, merges each duplicate cluster into a single entry
+  with `observed_count` summed and `examples` unioned, and archives entries
+  untouched for 60 days into `kb/archive/`. A summary line carrying the
+  merged and archived counts is appended to `metrics/kb_consolidation.log`.
+
 `--dry-run` reports every action that would be taken and writes nothing.
 """
 
@@ -51,3 +59,10 @@ LOG_PATH = os.path.join("logs", "consolidation.log")
 JACCARD_THRESHOLD = 0.6
 STALE_DAYS = 30
 STALE_MIN_HITS = 3
+
+# Scheduled job: `kb consolidate --weekly`
+EMBEDDING_THRESHOLD = 0.85
+KB_ARCHIVE_DIR = os.path.join("kb", "archive")
+KB_METRICS_LOG = os.path.join("metrics", "kb_consolidation.log")
+KB_STALE_DAYS = 60
+```

@@ -129,3 +129,19 @@ merged into this row; ``times_used`` and ``last_used`` track how often and how r
 fired; ``confidence`` starts at 0.55 and rises with repetition.
 
 Deduplication is by ``trigger_pattern`` similarity, not by exact key. A new capture is embedded and
+
+Success capture hook
+^^^^^^^^^^^^^^^^^^^^
+
+A fifth hook, ``capture_success(task)``, is invoked at the end of every successful task and writes a
+structured entry to the knowledge base. Unlike the distilled captures above it records the run as it
+happened, so the raw shape of successful work is retained even when no reusable pattern is inferred::
+
+    {
+      "task_type":        "apply_edit",
+      "tool_sequence":    ["read_file", "apply_edit", "run_shell"],
+      "args_hash":        "sha1:7c41b0...",
+      "duration_ms":      2914,
+      "tokens_used":      5994,
+      "retry_count":      1,
+      "output_signature": "sha

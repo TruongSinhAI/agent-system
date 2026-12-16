@@ -2,12 +2,23 @@
  * Health Matrix — dashboard widget.
  *
  * Rows    : task_type
- * Columns : volume | success % | p95 latency | avg cost | KB entry count
+ * Columns : success % | p95_duration | avg_tokens | retry_rate | kb_hit_rate
  *
- * Rendered from the run ledger. Rows with volume > 20 and success < 100%
- * highlight red; rows with zero KB entries highlight amber and are labelled
- * "unlearned". Clicking a row drills into the last 10 raw runs for that
- * task type.
+ * Rendered from the run ledger over a rolling 7-day window. Cells are
+ * coloured red / amber / green:
+ *   - red   : success < 100% at volume >= RED_VOLUME_FLOOR, or
+ *             p95_duration > 3x the 30-day median for that task_type
+ *   - amber : p95_duration > 2x the 30-day median for that task_type, or
+ *             retry_rate > RETRY_RATE_CEILING (5%) — amber even at 100%
+ *             success, because retries are a leading indicator
+ *   - green : everything else
+ *
+ * The 30-day median per task_type is the baseline for the p95 multiplier;
+ * it is computed from `baseline` when supplied and otherwise derived from
+ * the supplied `tasks`.
+ *
+ * A footer line reports knowledge-base coverage:
+ *   "KB coverage: X% of tasks matched a rule"
  *
  * Two sparklines sit under the grid: knowledge_base_entries over time and
  * cumulative_proposals_pending.
@@ -17,8 +28,13 @@
  *
  * `--alert` makes the widget exit non-zero and print a line per firing rule:
  *   - any row with volume > 20 and success < 100%
+ *   - any row with p95_duration > 2x its 30-day median
+ *   - any row with retry_rate > 5%
  *   - any row with zero KB entries (unlearned)
  *   - knowledge_base_entries grows <5% week-over-week
+ *
+ * Registered in `src/dashboard/layout.py` under WIDGETS as
+ * `("health_matrix", HealthMatrix, span=2, row=1)`.
  */
 
 import React, {
@@ -59,11 +75,11 @@ export interface SeriesPoint {
 }
 
 export type MetricKey =
-  | "volume"
   | "successRate"
-  | "p95Latency"
-  | "avgCost"
-  | "kbEntryCount";
+  | "p95Duration"
+  | "avgTokens"
+  | "retryRate"
+  | "kbHitRate";
 
 /** true = bigger is worse, false = bigger is better. */
 type Direction = "up-is-bad" | "up-is-good";
@@ -76,10 +92,13 @@ interface MetricDef {
   format: (v: number) => string;
 }
 
+type CellFlag = "red" | "amber" | "green";
+
 interface CellValue {
   value: number;
-  /** True when the cell participates in a row-level highlight. */
-  hot: boolean;
+  flag: CellFlag;
+  /** Human-readable reason, empty for green cells. */
+  reason: string;
 }
 
 type RowFlag = "ok" | "red" | "amber";
@@ -88,9 +107,12 @@ export interface HealthMatrixRow {
   taskType: TaskType;
   volume: number;
   successRate: number;
-  p95Latency: number;
-  avgCost: number;
-  kbEntryCount: number;
+  p95Duration: number;
+  avgTokens: number;
+  retryRate: number;
+  kbHitRate: number;
+  /** 30-day median p95 for this task_type, used by the amber multiplier. */
+  p95Baseline: number;
   cells: Record<MetricKey, CellValue>;
   flag: RowFlag;
   /** "unlearned" when the row has zero KB entries. */
@@ -103,13 +125,23 @@ export interface Drilldown {
 }
 
 export interface Alert {
-  rule: "row-underperforming" | "row-unlearned" | "kb-entries-growth";
+  rule:
+    | "row-underperforming"
+    | "row-latency-drift"
+    | "row-retry-spike"
+    | "row-unlearned"
+    | "kb-entries-growth";
   message: string;
 }
 
 export interface HealthMatrixProps {
   tasks: RawTask[];
   kbEntries: KnowledgeEntry[];
+  /**
+   * Optional pre-computed 30-day p95 median per task_type. When omitted the
+   * baseline is derived from `tasks` itself.
+   */
+  baseline?: Record<TaskType, number>;
   /** knowledge_base_entries per day, oldest first. */
   kbEntriesSeries: SeriesPoint[];
   /** cumulative_proposals_pending per day, oldest first. */
@@ -124,13 +156,6 @@ export interface HealthMatrixProps {
 
 const METRICS: MetricDef[] = [
   {
-    key: "volume",
-    label: "Volume",
-    short: "Vol",
-    direction: "up-is-bad",
-    format: (v) => Math.round(v).toLocaleString(),
-  },
-  {
     key: "successRate",
     label: "Success %",
     short: "Succ",
@@ -138,44 +163,30 @@ const METRICS: MetricDef[] = [
     format: (v) => `${(v * 100).toFixed(1)}%`,
   },
   {
-    key: "p95Latency",
-    label: "p95 latency",
+    key: "p95Duration",
+    label: "p95 duration",
     short: "p95",
     direction: "up-is-bad",
     format: (v) => (v >= 1000 ? `${(v / 1000).toFixed(2)}s` : `${Math.round(v)}ms`),
   },
   {
-    key: "avgCost",
-    label: "Avg cost",
-    short: "Cost",
+    key: "avgTokens",
+    label: "Avg tokens",
+    short: "Tok",
     direction: "up-is-bad",
     format: (v) => Math.round(v).toLocaleString(),
   },
   {
-    key: "kbEntryCount",
-    label: "KB entry count",
+    key: "retryRate",
+    label: "Retry rate",
+    short: "Retry",
+    direction: "up-is-bad",
+    format: (v) => `${(v * 100).toFixed(1)}%`,
+  },
+  {
+    key: "kbHitRate",
+    label: "KB hit rate",
     short: "KB",
     direction: "up-is-good",
-    format: (v) => Math.round(v).toLocaleString(),
+    format: (v) => `${(v * 100).toFixed(1)}%`,
   },
-];
-
-const METRIC_BY_KEY: Record<MetricKey, MetricDef> = METRICS.reduce(
-  (acc, m) => {
-    acc[m.key] = m;
-    return acc;
-  },
-  {} as Record<MetricKey, MetricDef>,
-);
-
-const DRILLDOWN_LIMIT = 10;
-const RED_VOLUME_FLOOR = 20;
-const KB_GROWTH_FLOOR = 0.05;
-
-/* ------------------------------------------------------------------ */
-/* Small numeric helpers                                               */
-/* ------------------------------------------------------------------ */
-
-export function median(values: number[]): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((
