@@ -80,6 +80,23 @@ It is followed by a trailing instruction::
 budgeted at **200 tokens**; entries are dropped from the tail of the
 ranking until the rendered block fits within that budget.
 
+Playbook retrieval block before the task instructions
+------------------------------------------------------
+A fourth retrieval block is inserted immediately before the task
+instructions::
+
+    {% if kb_entries %}## Relevant prior playbooks
+    {% for e in kb_entries %}- [{{e.id}}] {{e.summary}} (used {{e.reuse_count}}x, conf {{e.confidence}})
+    {% endfor %}{% endif %}
+
+It is followed by a trailing instruction::
+
+    If you follow a playbook, cite its id in your final output as kb_used=<id>; if you deviate, state why in kb_deviation=<reason>.
+
+The executor is wired to call ``kb.query(task_intent, top_k=3)`` before
+rendering, so the block is populated with at most **top-3** playbooks and
+renders as an **empty string** when no playbook matches.
+
 Self-assessment footer
 ----------------------
 A mandatory self-assessment footer is appended to the execution prompt,

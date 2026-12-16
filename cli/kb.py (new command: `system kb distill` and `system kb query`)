@@ -1,0 +1,208 @@
+```python
+#!/usr/bin/env python3
+"""system CLI — knowledge-base operations.
+
+Subcommands
+-----------
+system kb distill [--window 7d] [--min-support 3] [--dry-run]
+    Runs the distillation job: collapses repeated trace patterns into KB
+    entries, prints a table of new/updated/merged entries and a diff for any
+    entry whose success rate dropped.
+
+system kb query "<natural language>" [--top-k 5] [--explain]
+    Returns ranked KB entries with signature, reuse_count and confidence.
+    --explain additionally lists the trace IDs that backed each entry.
+
+Both subcommands append a JSON line to logs/kb_operations.jsonl so that KB
+activity is itself measurable.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TRACE_STORE = REPO_ROOT / "traces" / "traces.jsonl"
+KB_STORE = REPO_ROOT / "kb" / "entries.json"
+OP_LOG = REPO_ROOT / "logs" / "kb_operations.jsonl"
+
+WINDOW_RE = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$", re.IGNORECASE)
+UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def parse_window(text: str) -> timedelta:
+    m = WINDOW_RE.match(text or "")
+    if not m:
+        raise argparse.ArgumentTypeError(
+            f"invalid window {text!r}; expected e.g. 7d, 36h, 30m, 2w"
+        )
+    return timedelta(seconds=int(m.group(1)) * UNIT_SECONDS[m.group(2).lower()])
+
+
+def ensure_parent(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def append_op_log(record: Dict[str, Any]) -> None:
+    """Append one JSON line to logs/kb_operations.jsonl (best effort)."""
+    record = {"ts": now_utc().isoformat(), "op_id": uuid.uuid4().hex[:12], **record}
+    try:
+        ensure_parent(OP_LOG)
+        with OP_LOG.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, sort_keys=True, default=str) + "\n")
+    except OSError as exc:  # never let logging break the command
+        print(f"warn: could not write {OP_LOG}: {exc}", file=sys.stderr)
+
+
+def read_jsonl(path: Path) -> List[Dict[str, Any]]:
+    if not path.exists():
+        return []
+    out: List[Dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                print(f"warn: skipping bad trace line {lineno} in {path}",
+                      file=sys.stderr)
+    return out
+
+
+def load_kb() -> Dict[str, Any]:
+    if not KB_STORE.exists():
+        return {"version": 1, "entries": []}
+    with KB_STORE.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    data.setdefault("version", 1)
+    data.setdefault("entries", [])
+    return data
+
+
+def save_kb(kb: Dict[str, Any]) -> None:
+    ensure_parent(KB_STORE)
+    tmp = KB_STORE.with_suffix(".json.tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
+        json.dump(kb, fh, indent=2, sort_keys=True, default=str)
+        fh.write("\n")
+    tmp.replace(KB_STORE)
+
+
+# --------------------------------------------------------------------------- #
+# domain
+# --------------------------------------------------------------------------- #
+@dataclass
+class KbEntry:
+    signature: str
+    intent: str
+    success_rate: float
+    reuse_count: int = 0
+    confidence: float = 0.0
+    trace_ids: List[str] = field(default_factory=list)
+    merged_from: List[str] = field(default_factory=list)
+    last_seen: str = ""
+    created_at: str = ""
+
+    @property
+    def id(self) -> str:
+        return self.signature
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "signature": self.signature,
+            "intent": self.intent,
+            "success_rate": round(self.success_rate, 4),
+            "reuse_count": self.reuse_count,
+            "confidence": round(self.confidence, 4),
+            "trace_ids": self.trace_ids,
+            "merged_from": self.merged_from,
+            "last_seen": self.last_seen,
+            "created_at": self.created_at,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Dict[str, Any]) -> "KbEntry":
+        return cls(
+            signature=raw["signature"],
+            intent=raw.get("intent", ""),
+            success_rate=float(raw.get("success_rate", 0.0)),
+            reuse_count=int(raw.get("reuse_count", 0)),
+            confidence=float(raw.get("confidence", 0.0)),
+            trace_ids=list(raw.get("trace_ids", [])),
+            merged_from=list(raw.get("merged_from", [])),
+            last_seen=raw.get("last_seen", ""),
+            created_at=raw.get("created_at", ""),
+        )
+
+
+def normalize(text: str) -> str:
+    text = text.lower()
+    text = re.sub(r"\b\d+\b", "<n>", text)
+    text = re.sub(r"[0-9a-f]{8,}", "<id>", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def signature_of(trace: Dict[str, Any]) -> str:
+    intent = normalize(trace.get("intent") or trace.get("query") or "")
+    tool = (trace.get("tool") or "none").lower()
+    return f"{tool}::{intent}"[:180]
+
+
+def confidence_of(success_rate: float, reuse_count: int) -> float:
+    """Bayesian-ish shrinkage: more reuse => closer to observed rate."""
+    prior, prior_n = 0.5, 4.0
+    return (prior * prior_n + success_rate * reuse_count) / (prior_n + reuse_count)
+
+
+def distill(traces: Sequence[Dict[str, Any]],
+            kb: Dict[str, Any],
+            min_support: int) -> Dict[str, Any]:
+    """Collapse traces into KB entries. Returns an action report."""
+    index = {e["signature"]: e for e in kb["entries"]}
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for t in traces:
+        buckets.setdefault(signature_of(t), []).append(t)
+
+    report: Dict[str, Any] = {
+        "new": [], "updated": [], "merged": [], "dropped": [], "diffs": [],
+    }
+    ts = now_utc().isoformat()
+
+    for sig, group in sorted(buckets.items()):
+        successes = sum(1 for t in group if t.get("ok"))
+        rate = successes / len(group) if group else 0.0
+        trace_ids = [t.get("trace_id", "") for t in group if t.get("trace_id")]
+        intents = [normalize(t.get("intent") or t.get("query") or "")
+                   for t in group if (t.get("intent") or t.get("query"))]
+        intent = max(set(intents), key=intents.count) if intents else sig
+
+        if sig not in index:
+            if len(group) < min_support:
+                report["dropped"].append({
+                    "signature": sig, "support": len(group),
+                    "reason": f"support {len(group)} < min_support {min_support}",
+                })
+                continue
+            entry = KbEntry(
+                signature=sig, intent=intent, success_rate=rate,
+                reuse_count=len(group), confidence=confidence_of(rate, len
