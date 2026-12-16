@@ -6,6 +6,33 @@ The `kb` group exposes the subcommands used both by operators and by the
 agent runtime, all over the entry tree in `kb/entries/`, one JSON file per
 entry, plus the compact retrieval index in `kb/base.jsonl`:
 
+    python -m src.cli kb search <query> [--k N]
+        Semantic + signature match over the entry store. `<query>` is
+        ranked against the indexed fields and, when an embedder is
+        available, against entry embeddings; entries whose `signature`
+        matches the query's trace signature are boosted. `--k N` caps the
+        result set (default `TOP_K_DEFAULT`) and returns the hits highest
+        score first, each with its `hit_count` and `signature`. This is
+        backed by the same embedding/index path the agent runtime uses at
+        run time, so operators and the agent share one retrieval
+        implementation and cannot drift apart.
+
+    python -m src.cli kb add --text "..." --tags a,b
+        Manual entry. `--text "..."` is the rule body and `--tags a,b`
+        takes the comma-separated tags to file it under. Writes one entry
+        under `kb/entries/` with status `candidate`, hit count zero, and a
+        freshly minted id.
+
+    python -m src.cli kb stats
+        Entry count, the top-20 entries by hit_count, and the stale
+        entries (hit_count == 0 and age > 30d). The same census is
+        rendered into the daily report.
+
+    python -m src.cli kb prune --stale-days 30 --dry-run
+        Drop stale entries. `--stale-days 30` is the age threshold and
+        `--dry-run` prints the entries that would be removed and writes
+        nothing; without it the removal is applied.
+
     python -m src.cli kb search <query> [--kind run_pattern|rule|fact]
                              [--limit N] [--json]
         Rank the store against `<query>` and return the top-N entries,
@@ -69,35 +96,4 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
 
     python -m src.cli kb retire <entry_id>
         Mark an entry `retired` so it drops out of retrieval and listing
-        defaults while its record stays on disk for audit. Idempotent.
-
-    python -m src.cli kb stats
-        Print the total entry count, the per-kind breakdown, the top-10
-        most-retrieved entries by hit_count, the store-wide hit rate
-        (entries with hit_count > 0 over all live entries), and the stale
-        entries (untouched for more than 30 days). The same census is
-        rendered into the daily report, so the KB's usefulness is visible
-        in the operator's normal read rather than hidden behind a command.
-
-    python -m src.cli kb stats [--by-tag] [--by-age] [--by-hits]
-        Store census. `--by-tag` groups entries by tag, `--by-age` buckets
-        them by age (0-7d, 8-30d, 31-90d, 90d+), and `--by-hits` prints the
-        hit-count histogram alongside the top entries by reuse. Also
-        reports the growth rate (entries added per day over the trailing
-        30 days), the top tags by entry count, and the oldest live entry
-        with its age, so an operator can see whether the store is still
-        compounding or has gone flat.
-
-    python -m src.cli kb prune --older-than 90d [--dry-run]
-    python -m src.cli kb prune --stale 30d [--min-confidence 0.3] [--dry-run]
-        Drop entries older than the given age. `--dry-run` prints the
-        entries that would be removed and writes nothing; without it the
-        removal is applied. `--stale` is the alias used by the nightly
-        job, and `--min-confidence` additionally drops entries whose
-        retrieval confidence never rose above the threshold.
-
-    python -m src.cli kb export --format json [--out <path>]
-    python -m src.cli kb export --format jsonl [--out <path>]
-    python -m src.cli kb export --format md [--out <path>]
-        Serialise the whole store. `--format json` writes a JSON array of
-        entry objects; `--format jsonl` writes one entry per line, which
+        defaults while its record stays on disk for audit. Id

@@ -12,27 +12,45 @@ bag-of-words embeddings (256 dims, L2-normalised) computed over
 index file stays small and diffable.  Swap ``_embed`` for a sqlite-vec / FAISS
 backed sentence-embedding backend without touching the store API.
 
+Auto-capture
+------------
+``record_completion`` is the single write path.  It derives a
+``task_signature`` from the normalized intent plus the ordered tool-call
+sequence, records ``prompt_template_id``, the tool sequence, ``latency_ms``,
+``token_count`` and a 1-2 sentence extracted ``approach_taken`` summary of how
+the task was solved, and appends it.  Repeats of an existing signature never
+append a duplicate row: they bump ``hits`` and refresh ``last_used_at``.
+
 Entry schema
 ------------
-``id``              int    monotonically increasing row id
-``task_signature``  str    normalized hash of task type + sorted tool set
-``prompt``          str    the task prompt / request that was executed
-``approach_taken``  str    what was actually done to satisfy it
-``tools_used``      list   tool names invoked during the task
-``duration_ms``     int    wall-clock duration
-``token_cost``      int    tokens consumed
-``outcome``         str    ``success`` | ``failure`` | ``partial``
-``retries``         int    retry attempts before completion
-``tags``            list   free-form labels
-``created_at``      float  unix timestamp of completion
-``confidence``      float  0.0..1.0 self-assessed reliability of the entry
+``id``                 int    monotonically increasing row id
+``task_signature``     str    normalized hash of intent + ordered tool sequence
+``prompt_template_id`` str    template the prompt was rendered from
+``prompt``             str    the task prompt / request that was executed
+``approach_taken``     str    1-2 sentence "how it was solved" summary
+``tools_used``         list   ordered tool names invoked during the task
+``latency_ms``         int    wall-clock duration
+``token_count``        int    tokens consumed
+``outcome``            str    ``success`` | ``failure`` | ``partial``
+``retries``            int    retry attempts before completion
+``tags``               list   free-form labels
+``hits``               int    times this signature has been observed
+``last_used_at``       float  unix timestamp of the most recent match
+``created_at``         float  unix timestamp of first capture
+``confidence``         float  0.0..1.0 self-assessed reliability of the entry
 
 Public API
 ----------
 ``store.upsert(entry)``
-    Insert or replace one entry, keyed on ``task_signature``.  Missing fields
-    are defaulted, ``id`` / ``created_at`` / ``task_signature`` are filled in.
-    Returns the stored entry.
+    Insert or replace one entry, keyed on ``task_signature``.  A repeat match
+    increments ``hits`` and sets ``last_used_at`` instead of appending.
+    Missing fields are defaulted, ``id`` / ``created_at`` / ``task_signature``
+    are filled in.  Returns the stored entry.
+
+``store.query(signature, k=3)``
+    Auto-capture lookup.  Exact signature matches first, then nearest
+    neighbours from the vector index; ordered by ``(hits desc, last_used_at
+    desc)``.  Returns up to *k* dicts, each with an extra ``score`` key.
 
 ``store.recall(query, k=3)``
     Cosine search over the vector index, blended with ``confidence`` and a mild
@@ -41,12 +59,12 @@ Public API
     dicts, each with an extra ``score`` key.
 
 ``store.stats()``
-    Counts by outcome / tag, averages for duration, token cost and retries,
+    Counts by outcome / tag, averages for latency, token count and retries,
     success rate, log size and index size.
 
 ``store.prune(stale_days=90)``
-    Drop entries older than *stale_days* days, rewriting log and index
-    atomically.  Returns the number of entries removed.
+    Drop entries older than *stale_days* days (measured on ``last_used_at``),
+    rewriting log and index atomically.  Returns the number of entries removed.
 
 ``backfill()``
     Replay the last 7 days of task logs and upsert every distinct
@@ -82,10 +100,4 @@ INDEX_VERSION = 1
 RECENCY_HALF_LIFE_DAYS = 30.0
 
 ENTRY_FIELDS = (
-    "id",
-    "task_signature",
-    "prompt",
-    "approach_taken",
-    "tools_used",
-    "duration_ms",
-    "token_cost
+   
