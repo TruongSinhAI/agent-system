@@ -86,23 +86,4 @@ appended to `knowledge/base.jsonl`, a `kb capture --task <id>` hook is invoked f
 that record, and a dedup step hashes (`task_type` + normalized prompt) so repeat occurrences are merged into a single
 entry
 
-The store is empty (0 entries) while the system executes ~1287 tasks/day, and it is now seeded by an auto-extraction
-pipeline: after each successful task a JSONL record
-`{"id", "task_signature" (normalized task type + key params hash), "inputs", "tool_calls
-
-The empty base is now bootstrapped by an auto-capture pipeline: after every task completes with `success=true`, a
-structured record
-`{task_id, timestamp, task_type, intent_keywords[], tools_invoked[], prompt_template_used, duration_ms, tokens_used, outcome_notes}`
-is appended to `knowledge/base.jsonl`, and a dedup step keyed on a normalized hash of (`task_type` +
-`intent_keywords`) collapses repeated task
-
-The empty base is now bootstrapped by an auto-capture pipeline: after every successful task a structured record
-`{task_id, timestamp, intent, tools_used,
-
-The empty base is now seeded by an automatic post-task
-
-Bootstrap the empty knowledge base with an auto-extraction pipeline:
-
-Bootstrap the empty knowledge base with an
-
-Initialize the
+The store is empty (0 entries) while the system executes ~12

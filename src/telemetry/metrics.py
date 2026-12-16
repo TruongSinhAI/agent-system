@@ -55,18 +55,9 @@ success rate, ``first_try_rate``, p50 and p95 ``duration_ms``, mean ``attempts``
 and the top-5 slowest ``task_signature`` values over the requested window.
 
 A metrics collector now sits beside the telemetry writer and records the
-per-task, non-binary signals to ``data/metrics/daily.jsonl`` (override with
-``$TASK_METRICS_PATH``), one line per completed task, keyed by the UTC timestamp
-of ``finished_at``::
+per-task, non-binary signals to a daily JSONL rollup at
+``metrics/daily/<date>.json`` (override with ``$TASK_METRICS_DAILY_PATH``), one
+line per completed task, keyed by the UTC timestamp of ``finished_at``::
 
     {
       "ts": "2024-05-17T09:12:44.512310Z",
-      "task_id": "task-0187",
-      "task_type": "refactor",
-      "task_fingerprint": "refactor:src/cli/report_commands.py:render_row",
-      "latency_ms": 1284,
-      "tokens_in": 3410,
-      "tokens_out": 552,
-      "cost_usd": 0.01874,
-      "tool_call_count": 6,
-      "retry_count": 1,
