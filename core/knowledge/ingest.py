@@ -1,31 +1,45 @@
-```python
-"""Automatic post-task knowledge capture and retrieval.
+"""Automatic post-task knowledge capture, embedding, and retrieval.
 
 After every task completes, a compact record of that task is serialized into
-``knowledge/entries.jsonl``.  Records are deduplicated by the signature
-``prompt_hash + tools_used`` and the store is capped at ``MAX_ENTRIES`` with
-LRU eviction (least-recently-*read* entries are dropped first).
+``kb/entries.jsonl`` together with a vector index at ``kb/index.faiss``.  The
+record is built from ``{task_type, prompt_template, tool_calls, args,
+duration_ms, token_cost, retry_count, outcome}``, and the ``task_type`` plus
+prompt fields are embedded with a local embedding model.
 
-The same store backs ``KnowledgeBase.query()``, which injects the top-3 most
-similar prior successes into the next task's system prompt.
+Records are deduplicated by the hash of ``(task_type, normalized_prompt)``: a
+repeated identical task updates the existing entry's ``seen_count`` and
+``avg_duration_ms`` instead of creating a duplicate.  The store is capped at
+``MAX_ENTRIES`` with LRU eviction (least-recently-*read* entries are dropped
+first, along with their index vectors).
+
+``KnowledgeBase.ingest(task_result)`` is the single ingestion hook and is
+called from the task executor's ``finally`` block.  ``KnowledgeBase.query()``
+uses the FAISS index to inject the top-``INJECT_TOP_N`` most similar prior
+successes into the next task's system prompt.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import time
 from collections import OrderedDict
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 # --------------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------------
 
-DEFAULT_KNOWLEDGE_PATH = Path("knowledge") / "entries.jsonl"
+KB_DIR = Path("kb")
+ENTRIES_PATH = KB_DIR / "entries.jsonl"
+INDEX_PATH = KB_DIR / "index.faiss"
+EMBED_MODEL = "local-all-minilm-l6-v2"
+EMBED_DIM = 384
 MAX_ENTRIES = 5000
 INJECT_TOP_N = 3
 SUMMARY_MAX_CHARS = 400
@@ -33,104 +47,31 @@ SUMMARY_MAX_CHARS = 400
 ENTRY_FIELDS: Tuple[str, ...] = (
     "task_type",
     "prompt_hash",
-    "tools_used",
-    "steps",
+    "prompt_template",
+    "tool_calls",
+    "args",
     "duration_ms",
-    "tokens",
-    "output_summary",
-    "success",
+    "token_cost",
+    "retry_count",
+    "outcome",
+    "seen_count",
+    "avg_duration_ms",
 )
 
+# Fields that contribute to the embedding vector, in order.
+EMBED_FIELDS: Tuple[str, ...] = ("task_type", "prompt_template")
+
 
 # --------------------------------------------------------------------------
-# Entry model
+# Helpers
 # --------------------------------------------------------------------------
 
 
-@dataclass
-class Entry:
-    """One captured task record."""
-
-    task_type: str
-    prompt_hash: str
-    tools_used: List[str] = field(default_factory=list)
-    steps: int = 0
-    duration_ms: int = 0
-    tokens: int = 0
-    output_summary: str = ""
-    success: bool = False
-    # bookkeeping (never serialized)
-    hits: int = 0
-    last_used: float = field(default_factory=time.time)
-
-    # -- construction -----------------------------------------------------
-
-    @classmethod
-    def from_capture(
-        cls,
-        task_type: str,
-        prompt: str,
-        tools_used: Iterable[str],
-        steps: int,
-        duration_ms: int,
-        tokens: int,
-        output_summary: str,
-        success: bool,
-    ) -> "Entry":
-        return cls(
-            task_type=str(task_type),
-            prompt_hash=hash_prompt(prompt),
-            tools_used=normalize_tools(tools_used),
-            steps=int(steps),
-            duration_ms=int(duration_ms),
-            tokens=int(tokens),
-            output_summary=truncate(output_summary, SUMMARY_MAX_CHARS),
-            success=bool(success),
-        )
-
-    @classmethod
-    def from_dict(cls, raw: Dict[str, Any]) -> "Entry":
-        known = {f.name for f in fields(cls)}
-        return cls(
-            task_type=str(raw.get("task_type", "")),
-            prompt_hash=str(raw.get("prompt_hash", "")),
-            tools_used=normalize_tools(raw.get("tools_used") or []),
-            steps=int(raw.get("steps") or 0),
-            duration_ms=int(raw.get("duration_ms") or 0),
-            tokens=int(raw.get("tokens") or 0),
-            output_summary=str(raw.get("output_summary") or ""),
-            success=bool(raw.get("success", False)),
-            hits=int(raw.get("hits") or 0),
-            last_used=float(raw.get("last_used") or time.time()),
-        )
-
-    # -- serialization ----------------------------------------------------
-
-    def to_dict(self, include_stats: bool = False) -> Dict[str, Any]:
-        data: Dict[str, Any] = {name: getattr(self, name) for name in ENTRY_FIELDS}
-        if include_stats:
-            data["hits"] = self.hits
-            data["last_used"] = self.last_used
-        return data
-
-    def to_jsonl(self) -> str:
-        return json.dumps(self.to_dict(), ensure_ascii=False, sort_keys=True)
-
-    # -- identity ---------------------------------------------------------
-
-    @property
-    def signature(self) -> str:
-        return dedup_signature(self.prompt_hash, self.tools_used)
-
-
-def dedup_signature(prompt_hash: str, tools_used: Iterable[str]) -> str:
-    """Stable dedup key: ``prompt_hash`` + sorted tool signature."""
-    tool_sig = "+".join(normalize_tools(tools_used))
-    return f"{prompt_hash}::{tool_sig}"
-
-
-def hash_prompt(prompt: str) -> str:
-    return hashlib.sha256((prompt or "").encode("utf-8")).hexdigest()[:16]
+def normalize_prompt(prompt: str) -> str:
+    """Collapse whitespace and case so near-identical prompts dedupe."""
+    text = (prompt or "").strip().lower()
+    text = re.sub(r"\s+", " ", text)
+    return text
 
 
 def normalize_tools(tools: Iterable[str]) -> List[str]:
@@ -149,95 +90,96 @@ def truncate(text: str, limit: int) -> str:
     return text[: limit - 3].rstrip() + "..."
 
 
+def hash_prompt(task_type: str, prompt: str) -> str:
+    """Stable dedup key: hash of ``(task_type, normalized_prompt)``."""
+    payload = f"{str(task_type or '').strip().lower()}::{normalize_prompt(prompt)}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 # --------------------------------------------------------------------------
-# Knowledge base
+# Local embedding model
 # --------------------------------------------------------------------------
 
 
-class KnowledgeBase:
-    """LRU-bounded, JSONL-backed store of prior task records."""
+class LocalEmbedder:
+    """Local embedding model with a deterministic hashing fallback.
 
-    def __init__(
-        self,
-        path: Optional[Path] = None,
-        max_entries: int = MAX_ENTRIES,
-        autoload: bool = True,
-    ) -> None:
-        self.path = Path(path) if path else DEFAULT_KNOWLEDGE_PATH
-        self.max_entries = int(max_entries)
-        self._entries: "OrderedDict[str, Entry]" = OrderedDict()
-        self._dirty = False
-        if autoload:
-            self._load()
+    Uses ``sentence-transformers`` when available; otherwise falls back to a
+    feature-hashing projection so the pipeline stays runnable offline.
+    """
 
-    # -- persistence ------------------------------------------------------
+    def __init__(self, model_name: str = EMBED_MODEL, dim: int = EMBED_DIM) -> None:
+        self.model_name = model_name
+        self.dim = int(dim)
+        self._model: Any = None
+        self._failed = False
+
+    def _ensure_model(self) -> Any:
+        if self._model is not None or self._failed:
+            return self._model
+        try:  # pragma: no cover - depends on environment
+            from sentence_transformers import SentenceTransformer
+
+            self._model = SentenceTransformer(self.model_name)
+        except Exception:
+            self._failed = True
+            self._model = None
+        return self._model
+
+    def embed(self, text: str) -> List[float]:
+        model = self._ensure_model()
+        if model is not None:  # pragma: no cover - depends on environment
+            vec = model.encode([text or ""], normalize_embeddings=True)
+            return [float(x) for x in vec[0]]
+        return self._hash_embed(text)
+
+    def embed_many(self, texts: Sequence[str]) -> List[List[float]]:
+        return [self.embed(t) for t in texts]
+
+    def _hash_embed(self, text: str) -> List[float]:
+        buckets = [0.0] * self.dim
+        for token in re.findall(r"[a-z0-9]+", (text or "").lower()):
+            digest = hashlib.sha256(token.encode("utf-8")).digest()
+            idx = int.from_bytes(digest[:4], "big") % self.dim
+            sign = 1.0 if digest[4] & 1 else -1.0
+            buckets[idx] += sign
+        norm = math.sqrt(sum(b * b for b in buckets)) or 1.0
+        return [b / norm for b in buckets]
+
+
+EMBEDDER = LocalEmbedder()
+
+
+# --------------------------------------------------------------------------
+# FAISS index
+# --------------------------------------------------------------------------
+
+
+class VectorIndex:
+    """Thin FAISS wrapper with an in-memory fallback."""
+
+    def __init__(self, dim: int = EMBED_DIM, path: Optional[Path] = None) -> None:
+        self.dim = int(dim)
+        self.path = Path(path) if path else INDEX_PATH
+        self._index: Any = None
+        self._ids: List[str] = []
+        self._vectors: List[List[float]] = []
+        self._load()
 
     def _load(self) -> None:
         if not self.path.exists():
             return
-        with self.path.open("r", encoding="utf-8") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    raw = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                entry = Entry.from_dict(raw)
-                self._entries[entry.signature] = entry
-        # keep only the newest max_entries if the file overshot
-        if len(self._entries) > self.max_entries:
-            for sig in list(self._entries)[: len(self._entries) - self.max_entries]:
-                del self._entries[sig]
+        try:  # pragma: no cover - depends on environment
+            import faiss
 
-    def flush(self) -> None:
-        if not self._dirty:
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".jsonl.tmp")
-        with tmp.open("w", encoding="utf-8") as handle:
-            for entry in self._entries.values():
-                handle.write(entry.to_jsonl() + "\n")
-        os.replace(tmp, self.path)
-        self._dirty = False
+            self._index = faiss.read_index(str(self.path))
+        except Exception:
+            self._index = None
 
-    # -- mutation ---------------------------------------------------------
+    def add(self, key: str, vector: Sequence[float]) -> None:
+        if self._index is not None:  # pragma: no cover - depends on environment
+            import numpy as np
 
-    def add(self, entry: Entry) -> bool:
-        """Insert or refresh an entry.  Returns True when the store changed."""
-        sig = entry.signature
-        if sig in self._entries:
-            existing = self._entries.pop(sig)
-            entry.hits = existing.hits
-            entry.last_used = time.time()
-            self._entries[sig] = entry
-            self._dirty = True
-            self._evict()
-            return True
-        entry.last_used = time.time()
-        self._entries[sig] = entry
-        self._dirty = True
-        self._evict()
-        return True
-
-    def _evict(self) -> None:
-        while len(self._entries) > self.max_entries:
-            self._entries.popitem(last=False)
-
-    def touch(self, entry: Entry) -> None:
-        sig = entry.signature
-        if sig in self._entries:
-            self._entries.move_to_end(sig)
-            self._entries[sig].hits += 1
-            self._entries[sig].last_used = time.time()
-            self._dirty = True
-
-    def __len__(self) -> int:
-        return len(self._entries)
-
-    # -- retrieval --------------------------------------------------------
-
-    def query(self, task_type: str, k: int = 5) -> List[Entry]:
-        """Return the ``k`` most similar prior *successful* entries."""
-        scored: List[Tuple[float, Entry]]
+            self._index.add(np.asarray([vector], dtype="float32"))
+        self._ids.append(key)
+        self._v

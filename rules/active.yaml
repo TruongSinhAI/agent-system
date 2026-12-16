@@ -21,3 +21,46 @@ else:
     task.kb_cited = []
     task.unmatched_pattern = true
 ```
+
+## on_task_complete
+
+**Trigger:** Any time a task reaches a terminal state (completed or abandoned).
+
+**Action:** If any of the following hold, write an entry to `kb/near_misses.jsonl`:
+- `attempts > 1`
+- `used_fallback` is true
+- `duration_ms > 2 * baseline[task_type]`
+- `tokens > 2 * baseline[task_type]`
+
+**Entry fields:** `reason`, `attempts`, `baseline_ratio`, and the full trace.
+
+**Baselines:** Read from `metrics/daily`; recomputed nightly as the trailing 7-day p50 per `task_type`.
+
+```
+on_task_complete(task):
+    base = baselines[task.task_type]          # from metrics/daily, nightly trailing 7-day p50
+    reasons = []
+    if task.attempts > 1:            reasons.append("attempts")
+    if task.used_fallback:           reasons.append("fallback")
+    if task.duration_ms > 2 * base:  reasons.append("duration")
+    if task.tokens > 2 * base:       reasons.append("tokens")
+    if reasons:
+        append("kb/near_misses.jsonl", {
+            "reason": reasons,
+            "attempts": task.attempts,
+            "baseline_ratio": max(task.duration_ms / base, task.tokens / base),
+            "trace": task.trace,
+        })
+```
+
+## on_kb_miss
+
+**Trigger:** Any time a knowledge base search returns a result set.
+
+**Action:** If the top score is `< 0.72`, log the query to `kb/gaps.jsonl`.
+
+```
+on_kb_miss(query, results):
+    if not results or results[0].score < 0.72:
+        append("kb/gaps.jsonl", {"query": query})
+```
