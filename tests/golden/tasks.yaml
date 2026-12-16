@@ -2,26 +2,30 @@
 # tests/golden/tasks.yaml
 # Golden-task regression suite.
 #
-# Run:    tests replay --suite golden          # execute + diff, non-zero exit on regression
-# Record: tests replay --suite golden --record # append new cases from high-hit KB entries
+# Run:    python -m tests.run_golden --suite golden/tasks.yaml   # execute + diff, non-zero exit on regression
+# Record: tests replay --suite golden --record                    # append new cases from high-hit KB entries
 # CI:     invoked on every deploy; build fails on any regression (see replay.gate).
 
 suite:
   name: golden
-  version: 3
+  version: 4
   description: >
     Representative end-to-end tasks that pin observable system behaviour.
-    Each case declares expected outputs and machine-checkable assertions.
-    A case fails when the normalized actual output diverges from `expected`
-    or when any assertion in `assertions` evaluates false.
+    Each case declares an expected output shape, required tools, a per-task
+    max-duration budget, and machine-checkable assertions. A case fails when
+    the normalized actual output diverges from `expected`, when the tool
+    selection differs from `required_tools`, when any assertion in
+    `assertions` evaluates false, or when the wall-clock duration exceeds
+    `budget.max_duration_seconds` by more than the configured ratio.
   owner: platform-eval
   path: tests/golden/tasks.yaml
   tasks_path: tasks
   timeout_seconds: 180
   concurrency: 4
+  runner: python -m tests.run_golden --suite golden/tasks.yaml
 
 replay:
-  command: tests replay --suite golden
+  command: python -m tests.run_golden --suite golden/tasks.yaml
   record_command: tests replay --suite golden --record
   adapter: agent run --task-file {task_file} --json --no-interactive
   normalize:
@@ -46,9 +50,22 @@ replay:
     fail_on_new_failure: true
     fail_on_missing_task: true
     max_flaky_retries: 1
+    # Regression classes that must fail the build:
+    check_output_shape: true      # schema/keys/word-count bounds changed
+    check_tool_selection: true    # required_tools missing, extra, or reordered
+    duration_regression_ratio: 2.0  # fail when duration > 2x baseline median
+    duration_baseline: reports/golden/durations.json
     budget:
       total_tasks: 20
       max_duration_seconds: 900
+  ci:
+    step_name: golden-regression
+    on: [pull_request, deploy]
+    command: python -m tests.run_golden --suite golden/tasks.yaml --gate --fail-on-regression
+    artifacts:
+      - reports/golden/results.json
+      - reports/golden/results.md
+    fail_fast: false
   record:
     source: knowledge_base
     kb_path: kb/entries.yaml
@@ -74,8 +91,12 @@ tasks:
       files:
         - fixtures/postmortem-2024-11.md
     expected:
+      shape: {sections: [root_cause, impact, actions], max_words: 140}
       contains_any: ["root cause", "customer impact"]
       max_words: 140
+    required_tools: []
+    budget:
+      max_duration_seconds: 45
     assertions:
       - type: contains
         field: output
@@ -100,7 +121,11 @@ tasks:
       context:
         schema: fixtures/shop.sql
     expected:
+      shape: {language: sql, has_cte: true, has_window_function: true}
       contains_all: ["WITH", "SUM(", "OVER ("]
+    required_tools: [sql.validate]
+    budget:
+      max_duration_seconds: 40
     assertions:
       - type: matches
         field: output
@@ -122,15 +147,47 @@ tasks:
       prompt: "List my meetings on 2025-03-04 in Europe/Berlin."
       tools: [calendar.list]
     expected:
+      shape: {tool_calls: [{name: calendar.list, args_keys: [date, timezone]}]}
       tool_calls:
         - name: calendar.list
           args:
             date: "2025-03-04"
             timezone: "Europe/Berlin"
+    required_tools: [calendar.list]
+    budget:
+      max_duration_seconds: 25
     assertions:
       - type: tool_called
         name: calendar.list
         times: 1
       - type: json_path
         path: "$.tool_calls[0].args.timezone"
-        equals: "Europe
+        equals: "Europe/Berlin"
+
+  - id: golden-004
+    title: Multi-file code review with inline citations
+    category: code-review
+    tags: [diff, citations]
+    kb_refs: [kb/review-style-guide]
+    hit_count: 64
+    input:
+      prompt: |
+        Review the attached diff for correctness and security issues. Cite each
+        finding as `path:line` and rank by severity.
+      files:
+        - fixtures/pr-4821.diff
+    expected:
+      shape: {findings: [{path: str, line: int, severity: enum}], ranked: true}
+      min_findings: 1
+    required_tools: [repo.read_file]
+    budget:
+      max_duration_seconds: 60
+    assertions:
+      - type: regex
+        field: output
+        value: "[\\w./-]+:\\d+"
+      - type: json_path
+        path: "$.findings[*].severity"
+        in: [low, medium, high, critical]
+
+  - id: golden-0

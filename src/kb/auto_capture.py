@@ -11,20 +11,33 @@ Everything else is discarded (returned as ``None``).  Surviving entries decay
 (``confidence *= 0.97`` per week, pruned below ``0.3``) and gain a
 ``seen_count`` each time they are reused.  ``kb stats`` reports growth, reuse
 rate and decay.
+
+On top of that gate a reflection pipeline runs after every successful task:
+the task is distilled into a structured JSON record (task_type, intent, tool
+sequence, inputs, duration, token cost, outcome) appended to
+``knowledge/entries.jsonl``, and mirrored as a human-readable digest in
+``knowledge/base.md`` grouped by ``task_type``.  Records are deduped by a hash
+of ``(task_type, normalized intent)`` so a repeated pattern bumps
+``seen_count`` / ``last_used`` instead of duplicating.  ``KB.upsert(record)``
+and ``KB.query(task_type, top_k=3)`` are the two entry points used at
+prompt-build time to inject the three most similar prior successes into the
+system prompt.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
+import re
 import sys
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 # --------------------------------------------------------------------------
 # policy constants
@@ -35,6 +48,10 @@ DECAY_PER_WEEK = 0.97          # confidence *= 0.97 per week
 PRUNE_BELOW = 0.3              # drop entries whose confidence falls under this
 MIN_SAMPLES_FOR_P25 = 5        # need a baseline before the p25 test is meaningful
 DEFAULT_STORE = os.environ.get("KB_STORE", ".kb.json")
+DEFAULT_KB_DIR = os.environ.get("KB_DIR", "knowledge")
+ENTRIES_JSONL = os.path.join(DEFAULT_KB_DIR, "entries.jsonl")
+BASE_MD = os.path.join(DEFAULT_KB_DIR, "base.md")
+DEFAULT_TOP_K = 3
 
 
 def _now() -> float:
@@ -149,4 +166,54 @@ class DurationIndex:
     @classmethod
     def from_dict(cls, raw: Dict[str, Any], capacity: int = 512) -> "DurationIndex":
         idx = cls(capacity)
-        for k
+        for k, v in (raw or {}).items():
+            idx._samples[str(k)] = [float(x) for x in v][-capacity:]
+        return idx
+
+
+# --------------------------------------------------------------------------
+# reflection records
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class ReflectionRecord:
+    """Structured distillation of one successful task."""
+
+    task_type: str
+    intent: str
+    tools: List[str] = field(default_factory=list)
+    inputs: Dict[str, Any] = field(default_factory=dict)
+    duration_s: float = 0.0
+    token_cost: int = 0
+    outcome: str = "success"
+    summary: str = ""
+    seen_count: int = 1
+    created_at: float = field(default_factory=_now)
+    last_used: float = field(default_factory=_now)
+    key: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["created_iso"] = _iso(self.created_at)
+        d["last_used_iso"] = _iso(self.last_used)
+        return d
+
+
+def normalize_intent(intent: str) -> str:
+    """Collapse whitespace, case and punctuation so near-identical intents collide."""
+    text = (intent or "").lower()
+    text = re.sub(r"[^a-z0-9\s]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def dedupe_key(task_type: str, intent: str) -> str:
+    """Stable hash over ``(task_type, normalized intent)``."""
+    payload = f"{task_type.strip().lower()}::{normalize_intent(intent)}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def reflect(task_record: TaskRecord, tools: Sequence[str] = (),
+            inputs: Optional[Dict[str, Any]] = None,
+            token_cost: int = 

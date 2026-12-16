@@ -107,3 +107,29 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         its signature, tags, hit count, and body, so the KB can be pasted
 
     python -m src.cli kb search <query>
+
+The `kb` command group is the operator-facing surface over the knowledge
+store. It exposes four subcommands:
+
+    python -m src.cli kb search <query>
+        Rank the store against `<query>` and print the top 5 hits.
+        Matching is BM25 over the indexed fields with a substring
+        fallback, so a literal phrase still lands even when no scored
+        overlap exists. Each line is printed with its `seen_count` so the
+        operator can see how often the precedent has already been reused.
+
+    python -m src.cli kb stats
+        Print the store census: entries grouped by `task_type`, the top 10
+        most-reused patterns by `seen_count`, and the stale entries --
+        those unused for more than 30 days -- so dead weight is visible
+        without a separate query.
+
+    python -m src.cli kb promote <id>
+        Mark the entry `<id>` as a standing rule and copy it into
+        `config/rules/kb-promoted.md`, where it is picked up on every
+        subsequent run rather than only when retrieved. The copy carries
+        the entry body, its signature, and the promotion timestamp; the
+        source entry keeps its id and history.
+
+    python -m src.cli kb prune --older-than 90d --min-seen 1
+        Archive low-use entries. `--older-than 
