@@ -14,6 +14,8 @@ Usage:
   metrics [--source PATH] [--window DAYS] [--min-bytes N] [--json]
   metrics --panel task-health [--source PATH] [--window DAYS]
   metrics dashboard [--source PATH] [--window DAYS] [--json]
+  metrics report --daily [--source PATH] [--knowledge PATH] [--html]
+  metrics report --daily --stale-knowledge [--archive-days N]
 
 `--json` emits a single machine-readable object on stdout for piping:
   metrics --json | jq '.panels.silent_failures[].task_id'
@@ -26,6 +28,13 @@ hides: p50/p95 duration per task_type, token cost per task_type, retry-count
 distribution, tool-call fan-out, and a 7-day sparkline of each. A
 "regression flags" row turns amber when p95 duration or token cost rises more
 than 25% over the trailing 7-day mean, even when success rate stays at 100%.
+
+`metrics report --daily` renders the human-readable daily summary — tasks
+executed, success rate, p50/p95 duration, tool-call count per task, and
+knowledge entries added/promoted today — each with a 7-day sparkline, and
+persists the snapshot to metrics/history/YYYY-MM-DD.json so trends stay
+queryable. `--stale-knowledge` appends a section listing entries with
+hit_count == 0 for 30+ days, flagged for archival.
 """
 
 from __future__ import annotations
@@ -37,7 +46,7 @@ import statistics
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 SPARK_RAMP = " .:-=+*#%@"
@@ -58,6 +67,10 @@ REGRESSION_RATIO = 1.25        # >25% above the trailing 7-day mean
 AMBER = "\033[33m"
 RESET = "\033[0m"
 
+# Daily report / knowledge defaults.
+HISTORY_DIR = os.environ.get("METRICS_HISTORY_DIR", "metrics/history")
+STALE_KNOWLEDGE_DAYS = 30      # hit_count == 0 for this long → archival candidate
+
 
 # --------------------------------------------------------------------------- #
 # model
@@ -75,6 +88,16 @@ class TaskRun:
     validator_warnings: List[str] = field(default_factory=list)
     turn_count: int = 0
     tool_errors: int = 0
+
+
+@dataclass
+class KnowledgeEntry:
+    entry_id: str
+    title: str
+    created_at: str                 # ISO-8601
+    promoted_at: Optional[str] = None
+    hit_count: int = 0
+    last_hit_at: Optional[str] = None
 
 
 # --------------------------------------------------------------------------- #
@@ -102,6 +125,29 @@ def load_runs(path: Optional[str]) -> List[TaskRun]:
         )
         for r in rows
     ]
+
+
+def load_knowledge(path: Optional[str]) -> List[KnowledgeEntry]:
+    if not path:
+        return []
+    if not os.path.exists(path):
+        return []
+    with open(path, "r", encoding="utf-8") as fh:
+        raw = json.load(fh)
+    rows = raw.get("entries", raw) if isinstance(raw, dict) else raw
+    entries: List[KnowledgeEntry] = []
+    for r in rows:
+        entries.append(
+            KnowledgeEntry(
+                entry_id=r["entry_id"],
+                title=r.get("title", ""),
+                created_at=r["created_at"],
+                promoted_at=r.get("promoted_at"),
+                hit_count=int(r.get("hit_count", 0)),
+                last_hit_at=r.get("last_hit_at"),
+            )
+        )
+    return entries
 
 
 # --------------------------------------------------------------------------- #
@@ -136,59 +182,4 @@ def sparkline(values: Sequence[float]) -> str:
 
 
 def money(amount: float) -> str:
-    return f"{CURRENCY} {amount:,.2f}"
-
-
-def day_of(run: TaskRun) -> str:
-    return run.started_at[:10]
-
-
-def days_back(window: int) -> List[str]:
-    today = date.today()
-    return [(today - timedelta(days=i)).isoformat() for i in range(window - 1, -1, -1)]
-
-
-def mean(values: Sequence[float]) -> float:
-    return statistics.fmean(values) if values else 0.0
-
-
-def daily_series(
-    runs: Sequence[TaskRun],
-    window: int,
-    pick,
-    fill: float = 0.0,
-) -> List[float]:
-    """Per-day value of `pick(run)` over the last `window` days."""
-    bucket: Dict[str, List[float]] = defaultdict(list)
-    for r in runs:
-        bucket[day_of(r)].append(pick(r))
-    return [mean(bucket[d]) if bucket.get(d) else fill for d in days_back(window)]
-
-
-def signal_flag(
-    series: Sequence[float],
-    window: int = TREND_DAYS,
-    baseline_days: int = BASELINE_DAYS,
-    threshold: float = FLAG_THRESHOLD,
-) -> Dict[str, Any]:
-    """Compare the 7-day mean against the trailing 30-day baseline."""
-    if not series:
-        return {"flag": False, "ratio": 0.0, "delta": 0.0}
-    recent = mean(series[-window:])
-    base = mean(series) if len(series) > window else recent
-    ratio = (recent / base) if base else 0.0
-    return {
-        "flag": ratio >= 1.0 + threshold,
-        "ratio": ratio,
-        "delta": recent - base,
-    }
-
-
-def regression_flag(series: Sequence[float]) -> Dict[str, Any]:
-    """Amber when the latest 7-day window exceeds the trailing 7-day mean by
-    more than REGRESSION_RATIO, even if success rate is a flat 100%."""
-    if len(series) < TREND_DAYS * 2:
-        return {"flag": False, "ratio": 1.0, "state": "ok"}
-    trailing = mean(series[-TREND_DAYS:])
-    prior = mean(series[-2 * TREND_DAYS:-TREND_DAYS])
-    ratio = (trailing / prior) if prior else 
+    return f"{CURRENCY}

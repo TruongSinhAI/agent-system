@@ -99,39 +99,4 @@ intent concatenated with the tool sequence actually taken), the prompt/plan that
 the tools used in order, wall-clock latency, token cost, and a one-line outcome summary::
 
     {
-      "id":          "kn_01JQZ...",
-      "signature":   "apply_edit::read_file>apply_edit>run_shell",
-      "plan":        "read the target, apply_edit the hunk, re-run pytest -k edit",
-      "tools":       ["read_file", "apply_edit", "run_shell"],
-      "latency_ms":  2914,
-      "tokens":      5994,
-      "seen_count":  1,
-      "created_at":  "2024-05-14T09:12:44Z",
-      "last_used_at":"2024-05-14T09:12:44Z"
-    }
-
-Deduplication is by embedding similarity, not by key: the signature plus plan is embedded and compared
-against existing entries in the store, and anything scoring at or above a threshold of 0.92 is treated
-as the same learning. A match does **not** insert a duplicate; it increments ``seen_count`` and moves
-``last_used_at`` to the current timestamp, leaving ``plan``, ``tools``, ``latency_ms`` and ``tokens``
-as first recorded. Only entries below the threshold are appended.
-
-Writes are append-only to ``knowledge/entries.jsonl``, one JSON object per line, with the schema
-``{id, signature, plan, tools, latency_ms, tokens, seen_count, created_at``
-
-KnowledgeCurator
-^^^^^^^^^^^^^^^^
-
-The post-task hook is implemented by a single class, ``KnowledgeCurator``, which the orchestrator
-calls from its post-task hook as ``curator.capture(task, outcome)``. It replaces the ad-hoc writer
-above: the extraction is outcome-aware rather than uniform, and the store path and dedup threshold are
-the ones recorded here.
-
-Extraction branches on ``outcome``. On ``success`` the curator pulls the reusable shape of the run --
-``task_type``, the normalized ``prompt_pattern``, the ``tool_sequence`` actually taken, and
-``params_that_worked`` (the argument values that survived into the successful attempt). On
-
-Automatic post-task capture hook
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-After every task completes -- success or failure --
+      "id":          "kn_01J

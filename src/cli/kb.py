@@ -106,17 +106,4 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         section per entry kind and each entry as a headed block carrying
         its signature, tags, hit count, and body, so the KB can be pasted
 
-    python -m src.cli kb search <query> [--tag a,b] [--kind <kind>]
-                             [--limit 5] [--json]
-        BM25 + tag-filter search over the store. `<query>` is scored with
-        BM25 against the indexed fields (body, tags, signature, tools);
-        `--tag a,b` restricts the candidate set to entries carrying every
-        listed tag
-
-    python -m src.cli kb ingest [--since 7d] [--task-type X]
-        Backfill the store from the existing task log. `--since 7d` limits
-        the sweep to tasks completed in the trailing window (default `7d`,
-        `0` for everything), and `--task-type X` restricts it to one task
-        family. Every finished task in the window is distilled into one
-        entry per reusable pattern and written under `kb/entries/` with
-        status `candidate`, provenance stamped with the source task
+    python -m src.cli kb search <query>

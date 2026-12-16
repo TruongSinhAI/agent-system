@@ -1,0 +1,58 @@
+```yaml
+# rules/candidates.yaml
+# Candidate rules proposed by the knowledge-promotion pipeline.
+# Each entry conforms to `schema` below.
+
+schema:
+  id: string            # unique candidate rule identifier, e.g. "cand-0001"
+  source_knowledge_ids: # ids of knowledge entries the rule is derived from
+    type: list[string]
+    required: true
+  proposed_rule: string # human/machine readable statement of the rule
+  status: enum          # one of: proposed | accepted | rejected
+  created_at: string    # ISO-8601 timestamp
+
+candidates:
+  - id: cand-runner-preferred-plan-hint
+    source_knowledge_ids: []          # populated at generation time from matched entries
+    proposed_rule: |
+      Before executing a task whose instruction matches an existing knowledge
+      entry with hit_count >= 5, inject that entry's stored tool sequence into
+      the prompt as a 'preferred plan' hint, and record whether the agent
+      followed it in a `plan_adherence` field on the result.
+    status: proposed
+    created_at: "2024-01-01T00:00:00Z"
+
+runner:
+  rules:
+    - id: cand-runner-preferred-plan-hint
+      hook: pre_execute
+      match:
+        # instruction text matches an existing knowledge entry
+        knowledge_lookup: instruction
+      conditions:
+        knowledge.hit_count: { gte: 5 }
+      actions:
+        - inject_prompt_hint:
+            field: preferred_plan
+            value: "{{knowledge.tool_sequence}}"
+      result_fields:
+        - name: plan_adherence
+          type: boolean
+          description: >
+            True if the agent's executed tool sequence matched the injected
+            preferred plan, false otherwise. Recorded on the task result.
+
+jobs:
+  - id: weekly-knowledge-promotion
+    schedule: "weekly"
+    actions:
+      - propose_promotion:
+          filter:
+            knowledge.hit_count: { gte: 10 }
+            knowledge.plan_adherence: { gte: 0.8 }
+          emit:
+            kind: candidate
+            schema: schema
+            status: proposed
+```
