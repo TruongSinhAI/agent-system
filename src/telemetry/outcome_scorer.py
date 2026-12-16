@@ -1,4 +1,4 @@
-"""Graded outcome scorer for the task runner.
+Graded outcome scorer for the task runner.
 
 Replaces the binary success flag with a 0-1 `quality_score` derived from:
 
@@ -11,6 +11,12 @@ Replaces the binary success flag with a 0-1 `quality_score` derived from:
 Every metrics record now carries `quality_score` next to `success`, and any
 task scoring below `--min-quality` (default 0.7) is logged as `degraded`
 instead of being silently counted as a success.
+
+On top of that, a self-critique pass grades each completed task 1-5 against a
+rubric (completeness, tool efficiency, parameter fit) using a cheap model call.
+The critique is persisted alongside the outcome in the `base.jsonl` record. To
+bound cost it only runs on a random 10% sample by default (`--sample-rate`) and
+skips any task that finished in under 500ms.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 import statistics
 import sys
 import time
@@ -35,6 +42,15 @@ WEIGHTS = {
 RETRY_BUDGET = 3
 LATENCY_RATIO_FLOOR = 0.25  # score at which latency stops decaying
 COST_RATIO_FLOOR = 0.25
+
+# --------------------------------------------------------------------------
+# Self-critique configuration
+# --------------------------------------------------------------------------
+CRITIQUE_SAMPLE_RATE_DEFAULT = 0.10   # only 10% of tasks are critiqued
+CRITIQUE_MIN_LATENCY_S = 0.5          # skip tasks that finished in under 500ms
+CRITIQUE_RUBRIC = ("completeness", "tool_efficiency", "parameter_fit")
+CRITIQUE_SCALE = (1, 5)
+CHEAP_CRITIQUE_MODEL = "cheap-judge-mini"
 
 
 # --------------------------------------------------------------------------
@@ -107,95 +123,41 @@ def assurance_score(confidence: Optional[float], verified: bool) -> float:
 
 
 # --------------------------------------------------------------------------
-# Scorer
+# Self-critique
 # --------------------------------------------------------------------------
 @dataclass
-class Outcome:
-    task_id: str
-    task_type: str
-    success: bool
-    artifact: Any = None
-    retries: int = 0
-    latency_s: float = 0.0
-    tokens: float = 0.0
-    confidence: Optional[float] = None
-    verified: bool = False
-    error: Optional[str] = None
+class Critique:
+    """1-5 rubric grade produced by the cheap judge model."""
 
+    score: float
+    rubric: Dict[str, float] = field(default_factory=dict)
+    model: str = CHEAP_CRITIQUE_MODEL
+    sampled: bool = True
+    skipped_reason: Optional[str] = None
 
-@dataclass
-class ScoredOutcome:
-    task_id: str
-    task_type: str
-    success: bool
-    quality_score: float
-    status: str
-    components: Dict[str, float] = field(default_factory=dict)
-    error: Optional[str] = None
-
-    def to_metrics(self) -> Dict[str, Any]:
-        rec = asdict(self)
-        rec["event"] = "task_outcome"
-        return rec
-
-
-class GradedOutcomeScorer:
-    def __init__(
-        self,
-        baselines: Mapping[str, Baseline],
-        validators: Optional[Mapping[str, Callable[[Any], bool]]] = None,
-        min_quality: float = DEFAULT_MIN_QUALITY,
-        weights: Optional[Mapping[str, float]] = None,
-        sink: Callable[[Dict[str, Any]], None] = print,
-    ) -> None:
-        self.baselines = dict(baselines)
-        self.validators = dict(validators or {})
-        self.min_quality = min_quality
-        self.weights = dict(weights or WEIGHTS)
-        self.sink = sink
-        self.degraded_count = 0
-        self.success_count = 0
-
-    def default_baseline(self, task_type: str) -> Baseline:
-        return self.baselines.get(task_type, Baseline(p95_latency_s=30.0, median_tokens=2000.0))
-
-    def score(self, outcome: Outcome) -> ScoredOutcome:
-        base = self.default_baseline(outcome.task_type)
-        validator = self.validators.get(outcome.task_type)
-
-        components = {
-            "artifact": artifact_score(outcome.artifact, validator),
-            "retries": retry_score(outcome.retries),
-            "latency": latency_score(outcome.latency_s, base),
-            "cost": cost_score(outcome.tokens, base),
-            "assurance": assurance_score(outcome.confidence, outcome.verified),
+    def to_record(self) -> Dict[str, Any]:
+        return {
+            "critique_score": self.score,
+            "critique_rubric": self.rubric,
+            "critique_model": self.model,
+            "critique_sampled": self.sampled,
+            "critique_skipped": self.skipped_reason,
         }
 
-        total_w = sum(self.weights.values()) or 1.0
-        raw = sum(self.weights[k] * components[k] for k in components) / total_w
 
-        # A failed run can never score above the degraded threshold.
-        quality = round(min(raw, 1.0), 4)
-        if not outcome.success:
-            quality = min(quality, self.min_quality - 1e-4)
+def _clamp_grade(value: float) -> float:
+    lo, hi = CRITIQUE_SCALE
+    return float(round(min(max(float(value), lo), hi), 2))
 
-        if not outcome.success:
-            status = "failed"
-        elif quality < self.min_quality:
-            status = "degraded"
-        else:
-            status = "success"
 
-        if status == "success":
-            self.success_count += 1
-        elif status == "degraded":
-            self.degraded_count += 1
+def default_critique_fn(outcome: Outcome) -> Dict[str, float]:
+    """Cheap-model stand-in: derives rubric grades from the observable trace.
 
-        return ScoredOutcome(
-            task_id=outcome.task_id,
-            task_type=outcome.task_type,
-            success=outcome.success,
-            quality_score=quality,
-            status=status,
-            components=components,
-            error=outcome.error,
+    Real deployments inject a small judge model here; the signature is kept
+    identical so the swap is a one-line change.
+    """
+    completeness = 5.0 if outcome.artifact else 1.0
+    if outcome.artifact and outcome.error:
+        completeness = 3.0
+    tool_efficiency = 5.0 - min(outcome.retries, 4) * 1.0
+    parameter_fit = 

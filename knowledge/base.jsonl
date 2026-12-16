@@ -86,3 +86,9 @@ The knowledge base is now initialized with an auto-populating capture pipeline: 
 the store is seeded with the first 200 records from today's 412 tasks so it is never empty, and a nightly compaction
 job (`src/knowledge/compact.py`) dedupes by `prompt_hash`, keeping the highest-scoring variant of each recurring task
 pattern.
+
+The empty base is now seeded by an auto-ingestion pipeline: after every completed task a JSONL record
+`{task_id, timestamp, task_type, prompt_hash, tools_used, params, duration_ms, outcome, notes}` is appended to
+`knowledge/base.jsonl`, a compaction step runs nightly and merges records with identical `prompt_hash` into a single
+entry carrying an `occurrence_count` field and a canonical 'winning' parameter set, and the store is capped at 5000
+entries with LRU eviction on least-recently-retrieved.
