@@ -69,6 +69,10 @@ success_policy:
   require_confidence: true
   low_confidence_threshold: 0.6
 
+  # A bare 100.0% is not evidence. Below this sample size the dashboard prints
+  # `insufficient sample` instead of a rate, per task_type.
+  min_evidence_for_success: 20
+
   # Headline success rate is computed over all three terminal outcomes so it
   # cannot read as a trivially perfect number. `unverified` is a real outcome,
   # not a silent exclusion.
@@ -190,32 +194,4 @@ outcome_schema:
     # the pending-knowledge queue instead of being written straight to base.
     success_capture:
       applies_when: >
-        outcome == success AND (task_signature not in knowledge_base
-                                OR knowledge_entry.hit_count < 3)
-      action: append
-      queue: knowledge/pending.jsonl
-      dedupe_key: task_signature
-      on_duplicate: increment_occurrences   # never append a second row
-    # (6) silent failure guard: an empty payload must never be reported as a
-    # clean success. Any task whose output is empty, zero-length, or null/None
-    # is reclassified from success to `degraded` and logged to the degraded
-    # stream, with a daily-volume warning threshold.
-    silent_failure_guard:
-      applies_when: >
-        outcome == success AND (result is empty OR len(result) == 0
-                                OR result is null OR result is None)
-      reclassify_from: success
-      mark: degraded
-      log_to: metrics/degraded.log
-      ledger: true
-      metric: degraded_rate
-      counts_toward_success_rate: false
-      warning_threshold:
-        metric: degraded_share_of_daily_volume
-        exceed: 0.02                  # >2% of daily volume
-        action: warn
-        channel: metrics/degraded.log
-        message: >
-          Silent-failure guard: degraded share of daily volume exceeded 2%.
-      note: >
-        Empty, zero-length, and null/None payloads are reclassified
+        outcome == success AND

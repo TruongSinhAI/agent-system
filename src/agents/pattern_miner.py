@@ -32,8 +32,45 @@ system prompt as *soft guidance* (see :func:`render_soft_guidance`); they are
 advisory hints, never hard constraints, so the planner may still deviate when
 the trace argues for it.
 
-On top of that, a **weekly improvement job** reads the ledger and writes
-``reports/improvement_proposals_<date>.md``.  It reports:
+On top of that, a **weekly pattern-mining agent** is invoked as::
+
+    python -m src.agents.pattern_miner --window 7d
+
+It clusters the task log entries in the window by *prompt_signature* and
+*tool_sequence*, detects any signature occurring ``>= 5`` times, and for each
+frequent cluster:
+
+  1. extracts the common parameter template (the literal prefix/suffix shared
+     by every member of the cluster, with the varying slots replaced by
+     ``{placeholder}`` markers)
+  2. computes the median duration of the cluster
+  3. emits a candidate ``recipe`` object of the shape::
+
+         {
+           "name": "...",
+           "trigger_pattern": "...",
+           "parameterized_steps": ["...", "..."],
+           "success_rate": 0.94,
+           "sample_count": 12,
+           "median_duration_ms": 1840
+         }
+
+Candidates are written to ``proposals/recipes_pending.jsonl`` (one JSON object
+per line, appended in cluster order) and the run prints a diff-ready summary --
+a unified diff of the recipe block that would be added to
+``knowledge/base.jsonl`` -- so the change can be reviewed before promotion.
+
+Promotion is opt-in::
+
+    python -m src.agents.pattern_miner --promote --min-samples 10
+
+which moves accepted candidates into ``knowledge/base.jsonl`` as
+``type='recipe'``.  Only candidates whose ``sample_count`` is at least
+``MIN_SAMPLES`` (10 by default) are eligible; the rest stay pending for the
+next window.
+
+The same run also feeds the **weekly improvement job**, which reads the ledger
+and writes ``reports/improvement_proposals_<date>.md``.  It reports:
 
   1. task types whose ``degraded_rate`` exceeds ``DEGRADED_RATE_THRESHOLD``
   2. ``prompt_hash`` clusters with more than ``PROMPT_CLUSTER_MIN_OCCURRENCES``
@@ -117,12 +154,4 @@ appended to ``knowledge/candidates.jsonl`` as JSON objects of the shape::
       "status": "candidate"
     }
 
-where ``confidence`` is ``occurrences / total`` for the window.  A
-human-approvable promotion::
-
-    sysctl mine --promote <id>
-
-moves the candidate into ``knowledge/base.jsonl`` as an approved playbook and
-marks the candidate ``status: "promoted"``.  Tasks that used a promoted
-playbook get a ``+1`` on that playbook's ``hit`` counter, so the knowledge
-base records how often each promoted pattern actually pays off.
+where ``confidence`` is ``occurrences / total`` for

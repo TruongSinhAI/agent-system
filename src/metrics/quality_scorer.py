@@ -27,3 +27,34 @@ Scores are persisted per task in `metrics/quality.db` (SQLite) and exposed throu
 > `metrics/quality_log.jsonl` record with its `composite_score` in `[0, 1]` (`W_OUTPUT_VALID` /
 > `W_LATENCY_PCT` / `W_RETRY` / `W_COST_PCT`, `_pct`, `_retry_rate`), and the shadow-evaluation agent
 > (`SCORES_LOG = knowledge/scores.jsonl`, `SH
+
+## 2. Post-task quality scorer
+
+A post-task quality scorer runs **after** the binary success check for every completed task — it is
+not sampled, and it does not replace the exit gate. It appends one record per task to
+`metrics/quality.jsonl`.
+
+### 2.1 Sub-scores
+
+Four sub-scores are computed per task:
+
+1. **`retry_count`** — number of tool retries issued for the task. `0` means a clean run; each
+   retry decays the sub-score.
+2. **`tool_call_efficiency`** — `minimal_tool_count / actual_tool_count`, clamped to `[0, 1]`, where
+   `minimal_tool_count` is the per-`task_type` floor recorded in the task contract.
+3. **`latency_zscore`** — `(observed_latency - mean_30d) / stdev_30d` against the **30-day** mean and
+   standard deviation for that `task_type`, mapped onto `[0, 1]` and clipped at ±3σ.
+4. **`output_completeness`** — schema and length conformance against the task's **expected output
+   contract** (required keys, declared types, minimum/maximum length).
+
+### 2.2 Aggregate
+
+The four sub-scores are combined into a single `quality_score` in `[0, 100]`, emitted alongside the
+binary `success` flag, the `task_type`, the `task_id`, the raw sub-score inputs, and the timestamp.
+
+### 2.3 Exposure
+
+- `metrics quality --last 7d --by task_type` — per-`task_type` aggregate quality over the trailing
+  7 days.
+- `metrics quality --flag-outliers` — lists the **worst 10% of tasks per `task_type`** in the window,
+  for triage.

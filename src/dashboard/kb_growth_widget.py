@@ -20,6 +20,19 @@ renders four panels:
 The same four panels are exportable as CSV with `dashboard --widget kb
 --csv`. The coverage-gap list is exposed as CSV by the CLI command
 `kb gaps --min-occurrences 20`.
+
+Adds `KBGrowthCoverageWidget`, rendered by `dashboard --widget kb_growth`,
+which renders four panels:
+
+  (a) KB entry count with a 30-day zero-based sparkline,
+  (b) entries-added vs. entries-retrieved ratio per day,
+  (c) top-5 most-retrieved signatures,
+  (d) a "cold spot" list of the 10 highest-frequency task types with zero
+      matching KB entries.
+
+The same four panels are exportable as CSV with `dashboard --widget
+kb_growth --csv`. Retrieval-hit-rate per task type is printed by the CLI
+command `kb coverage --by task_type`.
 """
 
 from __future__ import annotations
@@ -36,42 +49,7 @@ SPARKLINE_BLOCKS = " .:-=+*#%@"
 SPARKLINE_DAYS = 30
 TOP_RECIPE_LIMIT = 10
 TOP_SIGNATURE_LIMIT = 5
+COLD_SPOT_LIMIT = 10
 DEFAULT_MIN_OCCURRENCES = 20
 WIDGET_KB = "kb"
-WIDGETS = (WIDGET_KB,)
-
-
-# --------------------------------------------------------------------------
-# Data access
-# --------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class PlaybookMetrics:
-    """Playbook match/cost metrics for a window of tasks."""
-
-    tasks: int
-    matched: int
-    matched_median_tokens: float
-    matched_median_latency_ms: float
-    cold_median_tokens: float
-    cold_median_latency_ms: float
-
-    @property
-    def hit_rate(self) -> float:
-        if not self.tasks:
-            return 0.0
-        return self.matched / self.tasks
-
-
-@dataclass(frozen=True)
-class SignatureVolume:
-    """A signature ranked by task volume, with its promotion status."""
-
-    signature: str
-    volume: int
-    promoted: bool
-
-
-class KBStore(Protocol):
-    """Minimal store surface the widget and CLI depend
+WIDGET
