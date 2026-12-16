@@ -88,6 +88,7 @@ argparse entrypoint by :func:`register_all`, alongside the existing
 ``ingest``, ``rules``, ``trace`` and ``doctor`` command groups.  Click-based
 entrypoints wire the same group in via
 ``src/cli/main.py:register(kb_command)``.
+
 """
 
 from __future__ import annotations
@@ -134,5 +135,9 @@ DEFAULT_PRUNE_OLDER_THAN = "30d"
 # The nightly cron line that already carries the 7-day failure report.
 _NIGHTLY_FAILURE_REPORT = "0 2 * * *  python3 -m src.cli report failures --window 7d"
 
-
 # --------------------------------------------------------------------------
+# kb list / show / add / prune / digest
+# --------------------------------------------------------------------------
+
+#: The entry kinds accepted by ``kb add --kind`` and filtered by ``kb list --kind``.
+KB_KINDS = ("lesson", "pattern

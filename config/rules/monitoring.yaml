@@ -1,0 +1,84 @@
+# Drift Detection Rule Set
+#
+# Fires on leading indicators, not on failures. A task that has already errored
+# is a failure; a task that is merely getting slower, cheaper-quality, or more
+# retried is drift. These rules watch the latter.
+#
+# Evaluation cadence: every task completion, aggregated per task_type.
+# Baselines are recomputed nightly from a 7-day trailing window.
+# Delivery: daily digest to reports/drift.md. No paging.
+
+drift_detection:
+  version: 1
+  evaluation:
+    trigger: on_task_completion
+    granularity: task_type
+    baseline_window_days: 7
+    baseline_recompute: nightly
+
+  rules:
+    - id: quality_drop
+      summary: Mean quality_score for a task_type falls more than 15% below its trailing 7-day mean.
+      metric: mean(quality_score)
+      scope: task_type
+      compare_to: trailing_7d_mean
+      threshold:
+        operator: relative_drop
+        value: 0.15
+      min_samples: 20
+      severity: warn
+
+    - id: duration_p95_blowout
+      summary: p95 duration for a task_type exceeds 2x its baseline.
+      metric: p95(duration)
+      scope: task_type
+      compare_to: baseline_p95
+      threshold:
+        operator: exceeds_ratio
+        value: 2.0
+      min_samples: 20
+      severity: warn
+
+    - id: retry_rate_high
+      summary: Retry rate for a task_type exceeds 0.2.
+      metric: retry_rate
+      scope: task_type
+      compare_to: absolute
+      threshold:
+        operator: exceeds
+        value: 0.2
+      min_samples: 20
+      severity: warn
+
+    - id: kb_hit_rate_low
+      summary: Knowledge base retrieval hit rate falls below 0.3 after 50 tasks.
+      metric: kb_retrieval_hit_rate
+      scope: task_type
+      compare_to: absolute
+      threshold:
+        operator: below
+        value: 0.3
+      min_samples: 50
+      severity: warn
+
+  routing:
+    mode: digest
+    page: false
+    path: reports/drift.md
+    append: false
+    format: markdown
+    include_task_ids: true
+    task_id_limit: 50
+    digest_header: |
+      # Drift Digest — {{date}}
+
+      Leading-indicator drift observed. No failures implied; these are early signals.
+
+  record_fields:
+    - rule_id
+    - task_type
+    - observed_value
+    - baseline_value
+    - delta
+    - sample_count
+    - task_ids
