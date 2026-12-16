@@ -1,0 +1,81 @@
+```yaml
+# telemetry_schema.yaml
+version: 2
+
+task_metrics:
+  # existing
+  - name: count
+    type: counter
+  - name: success_rate
+    type: gauge
+    range: [0.0, 1.0]
+  # added per-task telemetry
+  - name: duration_ms
+    type: histogram
+    unit: milliseconds
+    quantiles: [0.50, 0.95, 0.99]
+  - name: tokens_in
+    type: counter
+    unit: tokens
+  - name: tokens_out
+    type: counter
+    unit: tokens
+  - name: tool_call_count
+    type: counter
+    unit: calls
+  - name: retry_count
+    type: counter
+    unit: retries
+  - name: cache_hit
+    type: boolean
+    cardinality: 2
+
+dimensions:
+  - task_id
+  - task_type
+  - model
+  - day
+  - week
+
+derived_aggregates:
+  daily_report:
+    latency_by_task_type:
+      group_by: task_type
+      metrics:
+        - name: p50_latency_ms
+          expr: percentile(duration_ms, 0.50)
+        - name: p95_latency_ms
+          expr: percentile(duration_ms, 0.95)
+        - name: p99_latency_ms
+          expr: percentile(duration_ms, 0.99)
+    cost_per_task:
+      expr: (tokens_in * price_in + tokens_out * price_out + tool_call_count * price_tool) / count
+      unit: currency_per_task
+    week_over_week_delta:
+      window: 7d
+      compare_to: prior_7d
+      metrics:
+        - p50_latency_ms
+        - p95_latency_ms
+        - p99_latency_ms
+        - cost_per_task
+        - count
+        - success_rate
+
+alert_rules:
+  - name: latency_regression
+    condition: p95_latency_ms > 1.40 * trailing_mean(p95_latency_ms, 7d)
+    threshold_pct: 40
+    window: 7d
+    ignore_success_rate: true
+
+  - name: cost_regression
+    condition: cost_per_task > 1.25 * trailing_mean(cost_per_task, 7d)
+    threshold_pct: 25
+    window: 7d
+    ignore_success_rate: true
+
+  - note: >
+      Both rules fire on relative increase versus the trailing 7-day mean
+      even when success_rate remains at 1.0.
+```

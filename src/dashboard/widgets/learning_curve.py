@@ -15,6 +15,12 @@
  *      tasks, quality_rate, p95 latency, total cost, new KB entries, top-3
  *      most-retrieved playbooks, and a repeat-task savings estimate.
  *
+ * And one four-panel surface:
+ *   6. Learning Curve widget — four sparkline series over the trailing 30 days
+ *      (KB entry count, runbook hit rate, mean tokens per task, mean duration
+ *      per task) with a one-line trend verdict, mirrored by the
+ *      `status --learning` CLI view.
+ *
  * Data is loaded from the metrics store on page load and served from a
  * 24h cache (localStorage + in-memory mirror) when the entry is still fresh.
  */
@@ -162,20 +168,4 @@ export interface WeeklyDigest {
   newKbEntries: number;
   /** Top-3 playbooks by retrieval count. */
   topPlaybooks: DigestPlaybook[];
-  repeatSavings: RepeatTaskSavings;
-  /** Pre-rendered markdown body, delivered to the weekly channel. */
-  markdown: string;
-}
-
-/* ------------------------------------------------------------------ */
-/* Learning Curve widget — four-panel surface                          */
-/* ------------------------------------------------------------------ */
-
-/** One day of the four-panel Learning Curve widget. */
-export interface LearningCurveWidgetPoint {
-  /** ISO day, YYYY-MM-DD. */
-  day: string;
-  /** verified_success / total_tasks for the day, in [0, 1]. */
-  successRate: number;
-  /** kb_hits / total_tasks for the day, in [0, 1]. */
-  kb
+  repeatSavings: RepeatTaskSavings

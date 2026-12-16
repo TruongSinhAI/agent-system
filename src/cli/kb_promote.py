@@ -125,3 +125,20 @@ Supporting flags for the success-log form:
 `kb promote` has a fifth, dedupe form that reads the curated entry store
 directly.  It scans `knowledge/entries.jsonl`, groups records by
 `dedupe_key`, and
+
+`kb promote` also has a sixth, runbook form that distills whole task types
+into a single reusable runbook.  It reads `knowledge/base.jsonl`, groups
+entries by `task_type`, takes the top 20 groups by frequency, and runs an LLM
+pass over each group to synthesize one runbook per group.  Every runbook has
+the fields `intent`, `required_tools`, `ordered_steps`, `validation_checks`,
+and `common_pitfalls`.  Runbooks are written to
+`knowledge/runbooks/<task_type>.md` and registered in the index file
+`knowledge/runbooks/index.json`, which maps each task type to its runbook
+path, entry count, and last-distilled timestamp.
+
+    agent kb promote --runbooks
+    agent kb promote --runbooks --min-count 5
+    agent kb promote --runbooks --since 30d
+    agent kb promote --runbooks --dry-run
+    agent kb promote --runbooks --diff
+    agent kb promote --runbooks --diff --dry-run
