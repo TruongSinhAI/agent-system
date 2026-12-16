@@ -52,12 +52,76 @@ Provides the ``kb`` subcommand group with the following verbs:
                                         live index.  ``--stale-days`` (default
                                         30) archives entries with zero
                                         retrievals for that many days.
-  kb export [--format json|md] [--out PATH]
+                                        ``--older-than`` (default ``90d``)
+                                        additionally archives every entry whose
+                                        last retrieval is older than that
+                                        window, regardless of hit count.
+  kb export [--format json|md|markdown] [--out PATH]
                                         write the knowledge base as JSON or as
                                         a human-readable ``KNOWLEDGE.md``.
+                                        ``markdown`` is accepted as an alias of
+                                        ``md``.
+  kb status [--json]
+                                        one-shot health report: live entry
+                                        count (and per-kind breakdown), when the
+                                        last distill run happened, the size of
+                                        the trace log (bytes and line count) and
+                                        the top 5 task types by recorded volume.
+  kb search-bm25 "<query>" [--k 5] [--json]
+                                        BM25 (k1=1.5, b=0.75) retrieval over the
+                                        union of distilled rules and raw trace
+                                        records; each hit reports its source
+                                        (``rule`` or ``trace``) and score.
+  kb promote <trace_id> --to rule [--json]
+                                        manually promote a recorded trace into a
+                                        first-class rule: the trace's steps and
+                                        outcome are lifted into a rule entry in
+                                        the live index, tagged ``promoted`` and
+                                        linked back to ``trace_id``.  Idempotent
+                                        — promoting the same trace twice returns
+                                        the existing rule.
 
 Every subcommand accepts ``--json`` so the output can be piped into scripts.
 
 Entries live in a single JSON index at ``data/knowledge/index.json`` (override
 with ``KB_INDEX_PATH``).  Archived entries are written to ``kb_archive/`` as
-``kb_archive/<
+``kb_archive/<timestamp>-<kind>-<key>.json``.
+
+The group is registered by :func:`register_kb` and is wired into the shared
+argparse entrypoint by :func:`register_all`, alongside the existing
+``ingest``, ``rules``, ``trace`` and ``doctor`` command groups.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence
+
+KB_INDEX_PATH = Path(os.environ.get("KB_INDEX_PATH", "data/knowledge/index.json"))
+KB_ARCHIVE_DIR = Path(os.environ.get("KB_ARCHIVE_DIR", "kb_archive"))
+KB_TRACE_LOG = Path(os.environ.get("KB_TRACE_LOG", "data/traces/log.jsonl"))
+KB_RULE_INDEX = Path(os.environ.get("KB_RULE_INDEX", "data/rules/index.json"))
+KB_DISTILL_STATE = Path(os.environ.get("KB_DISTILL_STATE", "data/knowledge/distill.json"))
+
+_BM25_K1 = 1.5
+_BM25_B = 0.75
+
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_age(value: str) -> timedelta:
+    """Parse a duration such as ``7d``, ``90d``, ``12h`` or ``30m``."""
+    value = str(value).strip().lower()
+    if not value:
+       

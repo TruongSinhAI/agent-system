@@ -9,6 +9,16 @@ Panels
                                rolling 30-day mean trend line
 4. Knowledge gaps ............ top-10 most-reused entries and top-5 task types
                                with zero retrieval coverage
+5. Learning velocity ......... 30-day sparkline of traces recorded, rules
+                               generated and rules cited in real task runs,
+                               plus the KB coverage line
+
+Cite tracking
+-------------
+The executor logs, for every task execution, the ``rule_ids`` it injected into
+the prompt. Series (c) of the sparkline is therefore the set of rules that were
+actually cited, which makes generated-but-never-cited rules visible as a gap
+between series (b) and series (c).
 
 Scriptable / alertable surface
 ------------------------------
@@ -50,20 +60,4 @@ ROLLING_MEAN_WINDOW = 30
 TOP_REUSED = 10
 TOP_GAPS = 5
 
-SPARK_RAMP = "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"
-
-
-# --------------------------------------------------------------------------- #
-# events
-# --------------------------------------------------------------------------- #
-
-
-@dataclass(frozen=True)
-class KbEvent:
-    day: date
-    entry_id: str
-    action: str  # "added" | "deduplicated" | "pruned"
-
-
-@dataclass(frozen=True)
-class
+SPARK_RAMP = "\u2581\u2582\u2583\u
