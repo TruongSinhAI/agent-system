@@ -3,6 +3,7 @@
 Adds the `kb` command group to the agent CLI:
 
     agent kb list [--type procedure|fact|constraint] [--sort hit_count]
+    agent kb list --promoted
     agent kb search "query" [--top-k 5]
     agent kb promote <task_id>
     agent kb promote --min-hits 3 --sort frequency|score --limit 25
@@ -13,6 +14,8 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote --min-seen 3 --sort seen_count [--dry-run]
     agent kb promote --min-count N [--task-type T] [--dry-run]
     agent kb promote [--min-occurrences 3] [--min-success 1.0] [--dry-run]
+    agent kb promote [--min-uses 3] [--min-success 0.9]
+    agent kb promote [--min-uses 3] [--min-success 0.9] --dry-run
     agent kb demote --stale-days 90
     agent kb prune --stale 90d
     agent kb prune --stale-days 90
@@ -117,25 +120,4 @@ drafts are printed as a diff for review, and the accepted ones are appended to
 Supporting flags for the windowed form:
 
     --window <d>            trace window to read from (default 7d)
-    --min-occurrences <n>   minimum traces in a cluster to draft an entry
-                            (default 3)
-    --dry-run               print the proposed-entry diff; write nothing
-
-`kb promote` has a fifth, seen-across-days form that scans
-`knowledge/base
-
-`kb promote` has a sixth, recurring-signature form that scans
-`knowledge/entries`, normalizes each entry's task signature (lowercased
-intent, tool sequence with arguments and ids stripped
-
-`kb promote` has a seventh, seen-count form that scans `knowledge/base.jsonl`
-and promotes every entry whose `seen_count` clears `--min-seen` (default 3)
-into a single curated document, `knowledge/curated.md`.  The document is
-regenerated wholesale on each run and is organised into three sections —
-"Recurring task patterns", "Proven tool chains", and "Parameter defaults" —
-each populated from the matching slice of the promoted set: signatures seen
-on many distinct days go to the first, signatures whose normalized tool
-sequence is identical across their traces go to the second, and argument
-values that repeat verbatim across a signature go to the third.  Every
-promoted entry is rendered with its canonical plan (the most common plan
-steps across the supporting traces, with divergent steps dropped),
+    --min-occurrences <n>   minimum traces in

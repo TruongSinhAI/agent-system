@@ -1,4 +1,3 @@
-```python
 """
 Post-task knowledge-base hook.
 
@@ -44,6 +43,28 @@ increments ``seen_count`` instead of appending a duplicate entry.
 Auto-ingest dedupe: entries are keyed by ``prompt_hash``. Repeated task
 shapes collapse into a single aggregated entry carrying ``hit_count`` and
 ``avg_duration`` instead of one row per run.
+
+Automatic post-task capture (JSON lines) -- written after every *successful*
+task, with no manual step: the task-completion callback below extracts
+(task_type, inputs, tools_used, duration, final_output_hash) and upserts a
+compact entry into ``data/kb/entries.jsonl``:
+
+    {
+        "id":             str (uuid4 hex),
+        "task_signature": str (sha1 of normalised task_type + sorted tool list),
+        "task_type":      str,
+        "tools":          [str],
+        "params":         Any (canonicalised task inputs),
+        "duration_ms":    int,
+        "result_hash":    str (sha256 hex of the final output),
+        "created_at":     str (ISO-8601, UTC),
+        "use_count":      int,
+        "last_used_at":   str (ISO-8601, UTC)
+    }
+
+Capture dedupe: rows are keyed by ``task_signature``. A repeat of the same
+task shape bumps ``use_count`` and refreshes ``last_used_at`` in place instead
+of appending a new line.
 """
 
 from __future__ import annotations
@@ -52,11 +73,13 @@ import hashlib
 import json
 import os
 import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 KB_PATH = Path(os.environ.get("KB_PATH", ".kb/entries.json"))
+KB_JSONL_PATH = Path(os.environ.get("KB_JSONL_PATH", "data/kb/entries.jsonl"))
 MAX_SUMMARY_LEN = 200
 _LOCK = threading.RLock()
 
@@ -70,6 +93,20 @@ INGEST_FIELDS = (
     "token_cost",
     "retry_count",
     "output_signature",
+)
+
+# Keys emitted by the automatic post-task capture hook, in schema order.
+CAPTURE_FIELDS = (
+    "id",
+    "task_signature",
+    "task_type",
+    "tools",
+    "params",
+    "duration_ms",
+    "result_hash",
+    "created_at",
+    "use_count",
+    "last_used_at",
 )
 
 
@@ -145,4 +182,4 @@ def _load() -> Dict[str, Any]:
     return data
 
 
-def _save(data: Dict[str, Any]) -> None:
+def _save(data: Dict

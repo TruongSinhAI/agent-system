@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "description": "Metric guardrail thresholds. Consumed by the daily report job (jobs/daily_report.py) and by alerting.",
+  "metrics": {
+    "knowledge_base_entries": {
+      "type": "count",
+      "source": "knowledge_base.entries_total",
+      "window": "current"
+    },
+    "daily_tasks": {
+      "type": "count",
+      "source": "tasks.completed_count",
+      "window": "1d"
+    },
+    "success_rate": {
+      "type": "ratio",
+      "source": "tasks.successes / tasks.total",
+      "window": "1d"
+    },
+    "drill_runs": {
+      "type": "count",
+      "source": "drills.runs_total",
+      "window": "1d"
+    },
+    "avg_duration_ms": {
+      "type": "duration_ms",
+      "source": "tasks.avg_duration_ms",
+      "window": "1d"
+    }
+  },
+  "guardrails": [
+    {
+      "id": "kb-empty-under-load",
+      "severity": "warning",
+      "description": "Knowledge base is empty while task volume is high: the agent is working without retrieved context.",
+      "condition": {
+        "all": [
+          { "metric": "knowledge_base_entries", "op": "eq", "value": 0 },
+          { "metric": "daily_tasks", "op": "gt", "value": 20 }
+        ]
+      },
+      "thresholds": {
+        "max_kb_entries": 0,
+        "min_daily_tasks": 20
+      },
+      "message": "knowledge_base_entries == 0 with daily_tasks > {min_daily_tasks} (observed: {daily_tasks})"
+    },
+    {
+      "id": "stale-observability",
+      "severity": "warning",
+      "description": "Success rate pinned at 1.0 for a week with zero drill runs: the metric is no longer falsifiable.",
+      "condition": {
+        "all": [
+          { "metric": "success_rate", "op": "eq", "value": 1.0, "consecutive_days": 7 },
+          { "metric": "drill_runs", "op": "eq", "value": 0, "over_days": 7 }
+        ]
+      },
+      "thresholds": {
+        "success_rate": 1.0,
+        "consecutive_days": 7,
+        "max_drill_runs": 0
+      },
+      "message": "success_rate == {success_rate} for {consecutive_days} consecutive days with zero drill runs"
+    },
+    {
+      "id": "latency-regression-at-perfect-success",
+      "severity": "info",
+      "description": "Week-over-week latency growth even when success rate is 100%; silent degradation.",
+      "condition": {
+        "all": [
+          { "metric": "avg_duration_ms", "op": "pct_change_gt", "value": 25, "compare": "previous_week" },
+          { "metric": "success_rate", "op": "gte", "value": 1.0 }
+        ]
+      },
+      "thresholds": {
+        "wow_increase_pct": 25,
+        "success_rate_floor": 1.0
+      },
+      "message": "avg_duration_ms up {pct}% week-over-week ({this_week}ms vs {last_week}ms) at {success_rate} success"
+    }
+  ],
+  "evaluation": {
+    "job": "daily_report",
+    "schedule": "0 7 * * *",
+    "on_alert": "append to daily report 'Guardrails' section and emit alert event",
+    "dedupe_window": "24h"
+  }
+}

@@ -12,6 +12,12 @@ estimated cost per task, top task types by volume, KB growth with hit-rate)
 and the `report digest --daily` command that renders the same figures as an
 ASCII digest, including a 'repeated work' section for automation candidates.
 
+Adds the 'throughput_trend' widget: a 30-day dual-axis sparkline (bars for
+tasks/day on the left axis, a line for kb_entry_count on the right axis) with
+a 'tasks per KB entry' ratio readout and the top-5 recurring task_signatures
+by use_count.  Reachable via `dashboard --widget throughput_trend` and embedded
+in the daily summary email.
+
 Rendering targets:
   * CLI  -> ASCII  (python dashboard.py --dashboard)
   * Web  -> SVG    (render_svg(), or serve via --serve)
@@ -37,158 +43,18 @@ VELOCITY_RUN_DAYS = 7      # consecutive days required to trip the flag
 TREND_WINDOW_DAYS = 14     # throughput_trend widget window
 TREND_WEEK_DAYS = 7        # trailing mean / "this week" window
 
+THROUGHPUT_WINDOW_DAYS = 30      # dual-axis sparkline window
+THROUGHPUT_TOP_SIGNATURES = 5    # top-N recurring task_signatures
+THROUGHPUT_PLOT_HEIGHT = 9       # rows in the dual-axis plot
+THROUGHPUT_PLOT_WIDTH = 60       # columns in the dual-axis plot
+BAR_GLYPH = "#"                  # tasks/day bar strip glyph
+LINE_GLYPH = "*"                 # kb_entry_count line glyph
+DUAL_GLYPH = "%"                 # bar + line overlap
+
 LEARNING_CURVE_WINDOW_DAYS = 30   # learning_curve widget window
 VERIFIED_TREND_DAYS = 14          # verified_rate trend window
 TOP_TASK_TYPES = 5                # top-N task types by volume
 REPEATED_WORK_MIN = 5             # occurrences before a signature is "repeated"
 ESTIMATED_COST_PER_TASK = 0.042   # USD, fallback when no cost is recorded
 
-SPARK_RAMP = " .:-=+*#%@"  # low -> high density glyphs
-BAR_GLYPH = "#"            # near_miss bar strip glyph
-TREND_GLYPHS = ("+", "-", "=")
-
-# --------------------------------------------------------------------------
-# Widget registration (dashboard/config.yaml)
-# --------------------------------------------------------------------------
-#
-# [widgets]
-# [widgets.throughput_trend]
-# renderer  = throughput_trend
-# window    = 14d
-# refresh   = 5m
-#
-# [widgets.learning_curve]
-# renderer  = learning_curve
-# window    = 30d
-# refresh   = 15m
-# metrics   = verified_rate,p50,p95,cost_per_task,top_task_types,kb_growth,hit_rate
-#
-
-WIDGET_CONFIG_YAML = """\
-[widgets]
-
-[widgets.throughput_trend]
-renderer = throughput_trend
-window = 14d
-refresh = 5m
-
-[widgets.learning_curve]
-renderer = learning_curve
-window = 30d
-refresh = 15m
-metrics = verified_rate,p50,p95,cost_per_task,top_task_types,kb_growth,hit_rate
-"""
-
-# --------------------------------------------------------------------------
-# Data model
-# --------------------------------------------------------------------------
-
-
-@dataclass
-class DayStat:
-    """Aggregate statistics for a single calendar day."""
-
-    day: date
-    tasks: int = 0
-    latencies_ms: List[float] = field(default_factory=list)
-    entries_added: int = 0
-    entries_retired: int = 0
-    verified: int = 0
-    kb_hits: int = 0
-    kb_lookups: int = 0
-    cost_usd: float = 0.0
-    near_miss_count: int = 0
-
-    # -- derived ---------------------------------------------------------
-    @property
-    def p50(self) -> float:
-        return _percentile(self.latencies_ms, 50)
-
-    @property
-    def p95(self) -> float:
-        return _percentile(self.latencies_ms, 95)
-
-    @property
-    def net_growth(self) -> int:
-        return self.entries_added - self.entries_retired
-
-    @property
-    def verified_rate(self) -> float:
-        if not self.tasks:
-            return 0.0
-        return self.verified / self.tasks
-
-    @property
-    def hit_rate(self) -> float:
-        if not self.kb_lookups:
-            return 0.0
-        return self.kb_hits / self.kb_lookups
-
-    @property
-    def cost_per_task(self) -> float:
-        if not self.tasks:
-            return 0.0
-        return self.cost_usd / self.tasks
-
-
-@dataclass
-class TaskTypeStat:
-    """Volume/cost roll-up for one task type."""
-
-    task_type: str
-    count: int = 0
-    verified: int = 0
-    cost_usd: float = 0.0
-    total_latency_ms: float = 0.0
-
-    @property
-    def share(self) -> float:
-        return self.count
-
-    @property
-    def verified_rate(self) -> float:
-        if not self.count:
-            return 0.0
-        return self.verified / self.count
-
-    @property
-    def mean_latency_ms(self) -> float:
-        if not self.count:
-            return 0.0
-        return self.total_latency_ms / self.count
-
-
-@dataclass
-class RepeatedWork:
-    """A task signature seen often enough to be an automation candidate."""
-
-    signature: str
-    occurrences: int
-    cached: bool
-    task_type: str = ""
-    total_latency_ms: float = 0.0
-    total_cost_usd: float = 0.0
-
-    @property
-    def mean_latency_ms(self) -> float:
-        if not self.occurrences:
-            return 0.0
-        return self.total_latency_ms / self.occurrences
-
-    @property
-    def estimated_savings_usd(self) -> float:
-        # an automatable sequence is assumed to cost ~15% of a manual run
-        return self.occurrences * ESTIMATED_COST_PER_TASK * 0.85
-
-    @property
-    def label(self) -> str:
-        if self.cached:
-            return "cached"
-        return "AUTOMATE"
-
-
-@dataclass
-class Digest:
-    """Everything the daily digest renders."""
-
-   
+SPARK_R
