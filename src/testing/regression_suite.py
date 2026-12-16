@@ -1,15 +1,30 @@
 ```python
 #!/usr/bin/env python3
-"""regression run --from-trace
+"""regression run --from-trace / regen --from-traces
 
 Samples completed tasks from the trace store, replays their inputs against the
 current prompt/config in a sandbox, diffs the outputs against the stored
 baseline, and fails the run on semantic drift beyond a threshold.
 
+`regen --from-traces` compiles the top N KB entries (ordered by hit_count,
+filtered by --min-hit-count) into executable replay tests. Each generated test
+replays the stored tool_sequence and params against the current system and
+asserts:
+
+  (a) the same tool sequence is chosen,
+  (b) duration and tool-call count stay within 1.5x the recorded baseline,
+  (c) no retries occurred.
+
+Tests are emitted as tests/regression/test_kb_<id>.py, run in CI nightly, and
+on failure an issue is opened linking the KB entry id and the drifted metric.
+
 Usage:
     regression run --from-trace [--days N] [--per-day N] [--threshold F]
                                  [--sandbox DIR] [--out DIR] [--model M]
                                  [--dry-run] [--verbose]
+
+    regression regen --from-traces [--min-hit-count N] [--top N]
+                                     [--out DIR] [--run] [--issue-repo R]
 
 Results are written to reports/regression/YYYY-MM-DD.json
 """
@@ -39,6 +54,9 @@ TRACE_STORE = Path(os.environ.get("TRACE_STORE", ".traces"))
 REPORTS_DIR = Path(os.environ.get("REGRESSION_REPORTS", "reports/regression"))
 BASELINE_DIR = Path(os.environ.get("REGRESSION_BASELINES", ".baselines"))
 SANDBOX_ENTRY = "sandbox_replay.py"
+KB_STORE = Path(os.environ.get("KB_STORE", ".kb"))
+REGEN_TEST_DIR = Path(os.environ.get("REGEN_TEST_DIR", "tests/regression"))
+REPLAY_TOLERANCE = 1.5
 
 
 # --------------------------------------------------------------------------- #
@@ -142,84 +160,3 @@ def sample_per_day(records: Iterable[TraceRecord], per_day: int, seed: int) -> l
             pool = rng.sample(pool, per_day)
         sampled.extend(pool)
     return sampled
-
-
-# --------------------------------------------------------------------------- #
-# sandbox replay
-# --------------------------------------------------------------------------- #
-def prepare_sandbox(workdir: Path, prompt: str, config: dict[str, Any]) -> Path:
-    workdir.mkdir(parents=True, exist_ok=True)
-    (workdir / "prompt.txt").write_text(prompt, encoding="utf-8")
-    (workdir / "config.json").write_text(json.dumps(config, indent=2, sort_keys=True), encoding="utf-8")
-    return workdir / SANDBOX_ENTRY
-
-
-def replay_in_sandbox(
-    workdir: Path,
-    record: TraceRecord,
-    timeout: int,
-    runner: str | None = None,
-) -> str:
-    payload = workdir / "input.json"
-    payload.write_text(json.dumps(record.input, indent=2, sort_keys=True), encoding="utf-8")
-    cmd = runner or [sys.executable, str(workdir / SANDBOX_ENTRY)]
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=workdir,
-            input=json.dumps(record.input),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env={**os.environ, "REGRESSION_SANDBOX": "1", "TASK_ID": record.task_id},
-        )
-    except subprocess.TimeoutExpired:
-        return "<<timeout>>"
-    except OSError as exc:  # pragma: no cover - environment dependent
-        return f"<<error:{exc.__class__.__name__}>>"
-    if proc.returncode != 0:
-        return f"<<exit:{proc.returncode}>>"
-    return proc.stdout
-
-
-# --------------------------------------------------------------------------- #
-# run
-# --------------------------------------------------------------------------- #
-@dataclass
-class CaseResult:
-    task_id: str
-    day: str
-    drift: float
-    passed: bool
-    baseline_prompt_hash: str
-    current_prompt_hash: str
-    baseline_chars: int
-    candidate_chars: int
-    error: str | None = None
-
-
-def run_from_trace(args: argparse.Namespace) -> int:
-    today = date.today()
-    store = Path(args.trace_store)
-    records = load_completed_traces(store, args.days, today)
-    if not records:
-        print(f"no completed traces found in {store} for the last {args.days} day(s)", file=sys.stderr)
-        return 2
-
-    sampled = sample_per_day(records, args.per_day, args.seed)
-    prompt = Path(args.prompt).read_text(encoding="utf-8") if args.prompt else ""
-    config = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config else {}
-    current_prompt_hash = hashlib.sha1(prompt.encode()).hexdigest()[:12]
-    current_config_hash = hashlib.sha1(
-        json.dumps(config, sort_keys=True).encode()
-    ).hexdigest()[:12]
-
-    root = Path(tempfile.mkdtemp(prefix="regression-sandbox-"))
-    cases: list[CaseResult] = []
-    started = time.time()
-    try:
-        for idx, rec in enumerate(sampled, start=1):
-            if args.verbose:
-                print(f"[{idx}/{len(sampled)}] replay {rec.task_id} ({rec.day})")
-            workdir = prepare_sandbox(root / rec.key, prompt, config)
-            output = replay_in_sandbox(workdir

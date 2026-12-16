@@ -131,3 +131,18 @@ object per line) and are exposed by `kbase metrics --window 7d`, which renders
 `kbase metrics health` compares the current window against the trailing 7-day
 baseline and exits non-zero when p95 duration or retry rate rises >25%, so it
 can be wired into CI/cron.
+
+QualityMetrics collector (added): a collector that records the non-binary
+signals of every task execution, independent of the success flag:
+  * duration_ms   -- wall-clock duration of the task
+  * token_count   -- tokens consumed (prompt + completion)
+  * tool_call_count -- tool calls issued by the task
+  * retry_count   -- retries within a single task
+  * clean_run     -- bool: no retries, no self-correction, and no empty tool
+                     results
+Records are stored in `metrics.db`, keyed by the same `task_signature` used by
+the KB, so quality signals can be joined against knowledge-base entries.
+`metrics report --window 7d` prints p50 / p95 for each signal, plus a
+'silent regression' alert when p95 duration or p95 tool-call count rises >40%
+versus the prior window.
+"""
