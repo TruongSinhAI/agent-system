@@ -100,3 +100,5 @@ one
 A 'Success Distiller' pass now runs at end of day and auto-writes one knowledge entry per completed task with the schema
 `{id, task_signature (normalized task text + tool sequence), task_type, tools_used[], duration_ms, token_cost, outcome, reusable_pattern, created_at}`,
 and it is seeded now by backfilling today's 225 successful tasks so the empty knowledge base begins accumulating
+
+The empty base is now seeded with an

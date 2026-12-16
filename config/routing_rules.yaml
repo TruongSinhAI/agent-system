@@ -3,3 +3,11 @@ before_task: if knowledge_base.size > 0 -> retrieve top-3 playbook entries by (t
 budget_guard: if estimated_tokens > 2x p95 for task_type -> split into subtasks and route to the cheap model for stages 1-2
 
 escalation: if retry_count >= 2 -> switch to conservative strategy and emit a kb_candidate record regardless of final success
+
+cache: {enabled: true, key: sha256(task_type + normalized_prompt + context_hash), ttl: 24h, hit_policy: return_stored}
+
+dedup_window: 15m -> collapse identical task signatures within the window into the first execution and attach later requests to its record
+
+cache_hit: record cache_hit: true/false on every knowledge record
+
+warm_list: top 20 patterns by volume, precomputed at start of day

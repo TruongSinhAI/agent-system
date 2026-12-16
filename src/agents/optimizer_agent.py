@@ -1,22 +1,29 @@
-"""optimizer — nightly cost/latency reduction agent.
+"""optimizer — nightly cost/latency reduction agent (cron: 0 3 * * *).
 
-Reads `metrics/health_history.jsonl`, clusters task records by prompt/tool signature,
-selects the top 20 slowest / most expensive clusters, and emits one diff proposal per
-cluster into `proposals/pending/`. Nothing is applied without human approval via the
-CLI; applied deltas are logged back into the KB as `optimization` entries.
+Reads the previous day's `knowledge/base.jsonl` records, clusters tasks by
+`prompt_hash` + `task_type`, and emits a ranked report of the top 10
+highest-volume task patterns with their average latency, token cost and retry
+rate. Any pattern with volume >= 5/day and p95 latency > 1.5x the global median
+gets a candidate improvement written to `proposals/pending/` as a JSON file
+holding the pattern, the measured cost and a suggested prompt or cache change.
 
 CLI:
     optimizer list
     optimizer apply <id>
     optimizer reject <id>
+    optimizer report
+    proposals review            # interactive accept/reject over pending/
+    proposals review --id <id>  # non-interactive accept/reject
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import statistics
+import subprocess
 import sys
 import time
 import uuid
@@ -25,47 +32,56 @@ from pathlib import Path
 from typing import Iterable
 
 ROOT = Path(os.environ.get("AGENT_ROOT", Path(__file__).resolve().parent))
-METRICS = ROOT / "metrics" / "health_history.jsonl"
+KNOWLEDGE = ROOT / "knowledge" / "base.jsonl"
 PROPOSALS = ROOT / "proposals" / "pending"
 APPLIED = ROOT / "proposals" / "applied"
 REJECTED = ROOT / "proposals" / "rejected"
-KB = ROOT / "kb" / "entries.jsonl"
+CHANGELOG = ROOT / "CHANGELOG.md"
 
-TOP_N = 20
+CRON = "0 3 * * *"
+TOP_N = 10
+MIN_VOLUME_PER_DAY = 5
+P95_RATIO = 1.5
 BATCH_WINDOW = 4
 CACHE_TTL_S = 900
 TRIM_MAX_CHARS = 400
 
 
 # --------------------------------------------------------------------------- #
-# metrics
+# knowledge records
 # --------------------------------------------------------------------------- #
 @dataclass
 class TaskRecord:
-    cluster: str
+    prompt_hash: str
+    task_type: str
     ts: float
     latency_ms: float
     tokens: int
     cost_usd: float
-    prompt: str
+    retries: int = 0
+    prompt: str = ""
     tool_calls: list[str] = field(default_factory=list)
-    n: int = 1
+
+    @property
+    def key(self) -> str:
+        return f"{self.prompt_hash}:{self.task_type}"
 
     @classmethod
     def from_json(cls, raw: dict) -> "TaskRecord":
         return cls(
-            cluster=raw.get("cluster") or raw.get("task_id", "unknown"),
+            prompt_hash=raw.get("prompt_hash") or raw.get("prompt", "")[:12] or "unknown",
+            task_type=raw.get("task_type", "unknown"),
             ts=float(raw.get("ts", time.time())),
             latency_ms=float(raw.get("latency_ms", 0.0)),
             tokens=int(raw.get("tokens", 0)),
             cost_usd=float(raw.get("cost_usd", 0.0)),
+            retries=int(raw.get("retries", 0)),
             prompt=raw.get("prompt", ""),
             tool_calls=list(raw.get("tool_calls", [])),
-            n=int(raw.get("n", 1)),
         )
 
 
-def load_records(path: Path = METRICS) -> list[TaskRecord]:
+def load_records(path: Path = KNOWLEDGE) -> list[TaskRecord]:
     if not path.exists():
         return []
     out: list[TaskRecord] = []
@@ -81,116 +97,68 @@ def load_records(path: Path = METRICS) -> list[TaskRecord]:
     return out
 
 
+def previous_day_records(records: Iterable[TaskRecord], now: float | None = None) -> list[TaskRecord]:
+    """Keep only records stamped within the previous calendar day."""
+    now = now if now is not None else time.time()
+    today = dt.datetime.fromtimestamp(now).date()
+    yesterday = today - dt.timedelta(days=1)
+    out: list[TaskRecord] = []
+    for r in records:
+        try:
+            day = dt.datetime.fromtimestamp(r.ts).date()
+        except (OverflowError, OSError, ValueError):
+            continue
+        if day == yesterday:
+            out.append(r)
+    return out
+
+
 def cluster_records(records: Iterable[TaskRecord]) -> dict[str, list[TaskRecord]]:
     buckets: dict[str, list[TaskRecord]] = {}
     for r in records:
-        buckets.setdefault(r.cluster, []).append(r)
+        buckets.setdefault(r.key, []).append(r)
     return buckets
 
 
-def top_clusters(buckets: dict[str, list[TaskRecord]], n: int = TOP_N) -> list[tuple[str, dict]]:
-    scored: list[tuple[str, dict, float]] = []
-    for cluster, rows in buckets.items():
-        lat = [r.latency_ms for r in rows]
-        cost = sum(r.cost_usd for r in rows)
-        toks = sum(r.tokens for r in rows)
-        scored.append(
-            (
-                cluster,
-                {
-                    "runs": len(rows),
-                    "p50_latency_ms": statistics.median(lat) if lat else 0.0,
-                    "max_latency_ms": max(lat) if lat else 0.0,
-                    "tokens": toks,
-                    "cost_usd": round(cost, 6),
-                    "sample_prompt": rows[0].prompt if rows else "",
-                    "tool_calls": sorted({t for r in rows for t in r.tool_calls}),
-                },
-                cost * 1000 + (statistics.median(lat) if lat else 0.0),
-            )
-        )
-    scored.sort(key=lambda t: t[2], reverse=True)
-    return [(c, s) for c, s, _ in scored[:n]]
+def p95(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, int(round(0.95 * (len(ordered) - 1))))
+    return ordered[idx]
+
+
+def pattern_stats(rows: list[TaskRecord], days: float = 1.0) -> dict:
+    lat = [r.latency_ms for r in rows]
+    return {
+        "pattern": rows[0].key if rows else "unknown",
+        "prompt_hash": rows[0].prompt_hash if rows else "unknown",
+        "task_type": rows[0].task_type if rows else "unknown",
+        "volume": len(rows),
+        "volume_per_day": round(len(rows) / max(days, 1e-9), 2),
+        "avg_latency_ms": round(statistics.fmean(lat), 1) if lat else 0.0,
+        "p95_latency_ms": round(p95(lat), 1),
+        "token_cost": sum(r.tokens for r in rows),
+        "avg_token_cost": round(statistics.fmean([r.tokens for r in rows]), 1) if rows else 0.0,
+        "cost_usd": round(sum(r.cost_usd for r in rows), 6),
+        "retry_rate": round(sum(r.retries for r in rows) / len(rows), 3) if rows else 0.0,
+        "sample_prompt": rows[0].prompt if rows else "",
+        "tool_calls": sorted({t for r in rows for t in r.tool_calls}),
+    }
+
+
+def top_patterns(buckets: dict[str, list[TaskRecord]], n: int = TOP_N) -> list[dict]:
+    stats = [pattern_stats(rows) for rows in buckets.values() if rows]
+    stats.sort(key=lambda s: s["volume"], reverse=True)
+    return stats[:n]
+
+
+def global_median_latency(records: Iterable[TaskRecord]) -> float:
+    lat = [r.latency_ms for r in records]
+    return statistics.median(lat) if lat else 0.0
 
 
 # --------------------------------------------------------------------------- #
 # proposal generation
 # --------------------------------------------------------------------------- #
-def diff_prompt_trimming(cluster: str, stats: dict) -> tuple[str, int, float]:
-    prompt = stats["sample_prompt"]
-    if len(prompt) <= TRIM_MAX_CHARS:
-        return "", 0, 0.0
-    trimmed = prompt[:TRIM_MAX_CHARS].rstrip() + " …[trimmed]"
-    saved_tokens = max(0, (len(prompt) - len(trimmed)) // 4)
-    saved_ms = saved_tokens * 1.2
-    diff = (
-        f"--- a/prompts/{cluster}.txt\n"
-        f"+++ b/prompts/{cluster}.txt\n"
-        f"@@ prompt trimming @@\n-{prompt}\n+{trimmed}\n"
-    )
-    return diff, saved_tokens, saved_ms
-
-
-def diff_tool_caching(cluster: str, stats: dict) -> tuple[str, int, float]:
-    dupes = [t for t in stats["tool_calls"] if stats["runs"] > 1]
-    if not dupes:
-        return "", 0, 0.0
-    diff = (
-        f"--- a/agents/{cluster}.py\n"
-        f"+++ b/agents/{cluster}.py\n"
-        f"@@ cache identical tool calls (ttl={CACHE_TTL_S}s) @@\n"
-        + "".join(f"+  cache.wrap({t!r}, ttl={CACHE_TTL_S})\n" for t in dupes)
-    )
-    saved_tokens = len(dupes) * 180
-    saved_ms = len(dupes) * 240
-    return diff, saved_tokens, saved_ms
-
-
-def diff_batching(cluster: str, stats: dict) -> tuple[str, int, float]:
-    if stats["runs"] < BATCH_WINDOW:
-        return "", 0, 0.0
-    diff = (
-        f"--- a/agents/{cluster}.py\n"
-        f"+++ b/agents/{cluster}.py\n"
-        f"@@ batch up to {BATCH_WINDOW} requests per round-trip @@\n"
-        f"+  batcher.submit(group_size={BATCH_WINDOW})\n"
-    )
-    saved_tokens = 0
-    saved_ms = (stats["runs"] // BATCH_WINDOW) * stats["max_latency_ms"] * 0.6
-    return diff, saved_tokens, saved_ms
-
-
-def build_proposal(cluster: str, stats: dict) -> dict | None:
-    parts = [
-        diff_prompt_trimming(cluster, stats),
-        diff_tool_caching(cluster, stats),
-        diff_batching(cluster, stats),
-    ]
-    diffs = [p for p in parts if p[0]]
-    if not diffs:
-        return None
-    saved_tokens = sum(p[1] for p in diffs)
-    saved_ms = sum(p[2] for p in diffs)
-    return {
-        "id": uuid.uuid4().hex[:12],
-        "cluster": cluster,
-        "created": time.time(),
-        "stats": stats,
-        "diff": "\n".join(p[0] for p in diffs),
-        "actions": [p[0].split("@@")[1].strip() for p in diffs],
-        "estimated": {
-            "token_saving": saved_tokens,
-            "latency_saving_ms": round(saved_ms, 1),
-            "cost_saving_usd": round(saved_tokens * 0.000002 + saved_ms / 1e6 * 0.0001, 6),
-        },
-        "status": "pending",
-    }
-
-
-def write_proposal(prop: dict) -> Path:
-    PROPOSALS.mkdir(parents=True, exist_ok=True)
-    path = PROPOSALS / f"{prop['id']}.json"
-    path.write_text(json.dumps(prop, indent=2))
-    return path
-
-
+def diff_prompt_trimming(stats: dict) -> tuple[str, int,
