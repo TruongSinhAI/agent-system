@@ -18,6 +18,14 @@ a 'tasks per KB entry' ratio readout and the top-5 recurring task_signatures
 by use_count.  Reachable via `dashboard --widget throughput_trend` and embedded
 in the daily summary email.
 
+Adds the 'combined_trend' widget: a 30-day dual-axis chart of tasks/day
+(left axis, bars) overlaid with KB entry growth (right axis, line) and
+avg tokens/task (right axis, dotted line), plus a right-hand panel listing
+the top 5 task signatures by volume, each with a 'promote to playbook'
+button.  Metrics are polled from the metrics store every 60s and rendered
+output is cached for 30s.  Reachable via
+`dashboard --widget combined_trend`.
+
 Rendering targets:
   * CLI  -> ASCII  (python dashboard.py --dashboard)
   * Web  -> SVG    (render_svg(), or serve via --serve)
@@ -50,6 +58,19 @@ THROUGHPUT_PLOT_WIDTH = 60       # columns in the dual-axis plot
 BAR_GLYPH = "#"                  # tasks/day bar strip glyph
 LINE_GLYPH = "*"                 # kb_entry_count line glyph
 DUAL_GLYPH = "%"                 # bar + line overlap
+
+COMBINED_TREND_WINDOW_DAYS = 30   # combined_trend widget window
+COMBINED_TOP_SIGNATURES = 5       # top-N task signatures in side panel
+COMBINED_PLOT_HEIGHT = 11         # rows in the combined dual-axis chart
+COMBINED_PLOT_WIDTH = 64          # columns in the combined dual-axis chart
+TASKS_BAR_GLYPH = "#"             # tasks/day bars (left axis)
+KB_GROWTH_GLYPH = "+"             # kb_entry_count line (right axis)
+TOKENS_LINE_GLYPH = "."           # avg tokens/task line (right axis)
+COMBINED_OVERLAP_GLYPH = "@"      # tasks/day bar + KB growth line overlap
+PANEL_WIDTH = 34                  # columns of the right-hand signature panel
+PROMOTE_BUTTON_LABEL = "promote to playbook"
+METRICS_POLL_SECONDS = 60         # metrics store poll interval
+RENDER_CACHE_SECONDS = 30         # rendered-output cache TTL
 
 LEARNING_CURVE_WINDOW_DAYS = 30   # learning_curve widget window
 VERIFIED_TREND_DAYS = 14          # verified_rate trend window

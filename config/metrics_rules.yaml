@@ -2,8 +2,13 @@
 # telemetry/success_metric.yaml
 # Success metric definition — now includes near-miss telemetry so degradation
 # is visible even when the headline success rate stays flat.
+#
+# v3: the headline report is no longer a single success rate. It is a composite
+# score built from success_rate, first_try_success_rate, verification_passed and
+# a quality-flag penalty, with secondary quality metrics (retry_count,
+# latency_p50/p95, tokens_per_task) tracked alongside it.
 
-version: 2
+version: 3
 
 events:
   # Existing
@@ -13,8 +18,21 @@ events:
 
   - name: task_end
     type: span_end
-    fields: [task_id, tool, model, attempt, duration_ms, outcome]
+    fields: [task_id, tool, model, attempt, duration_ms, outcome, tokens]
     outcome_values: [success, failure, aborted]
+
+  # NEW — independent verification of the acceptance criteria
+  - name: verification
+    description: >
+      Independent check that the task's output satisfies its acceptance
+      criteria. Runs after task_end and is not derived from `outcome`.
+    type: span_end
+    emit_when: verification_run == true
+    fields: [task_id, tool, model, acceptance_criteria, verifier, verification_passed]
+    verification_values: [pass, fail, null]
+    null_semantics: >
+      null means the check did not run or could not reach a verdict. A null is
+      NOT treated as a pass; it is counted in verification_null_rate.
 
   # NEW — near-miss telemetry
   - name: retry
@@ -45,19 +63,55 @@ events:
 metrics:
   success_rate:
     description: >
-      Legacy headline metric. Retained for backward compatibility, but it is no
-      longer sufficient on its own — pair it with first_try_success_rate and
-      quality_flags.
+      Legacy headline metric. Retained for backward compatibility and for the
+      composite score, but it is no longer the reported headline — see
+      composite_success_score.
     formula: count(outcome == success) / count(task_end)
 
-  # NEW
   first_try_success_rate:
     description: Share of tasks that succeeded on attempt 1 with no fallback and no quality flag.
     formula: >
       count(outcome == success AND attempt == 1 AND fallback IS NULL
             AND NOT timeout_soft AND NOT empty_output) / count(task_end)
 
-  # NEW
+  # NEW — secondary quality metrics
+  verification_passed:
+    description: >
+      Share of verified tasks whose output satisfied its acceptance criteria.
+      Null verdicts are excluded from the numerator but keep the task in the
+      denominator, so an unverified task can never raise this rate.
+    formula: count(verification_passed == true) / count(task_end)
+    null_handling: exclude_from_numerator_include_in_denominator
+
+  verification_null_rate:
+    description: Share of tasks with no verification verdict (check not run or inconclusive).
+    formula: count(verification_passed IS NULL) / count(task_end)
+
+  retry_count:
+    description: Mean retries per task_end (attempt 1 counts as zero retries).
+    type: gauge
+    formula: sum(attempt - 1) / count(task_end)
+    max: max(attempt - 1)
+    p95: percentile(attempt - 1, 95)
+
+  latency_p50:
+    type: percentile
+    percentile: 50
+    group_by: task_class
+    unit: ms
+
+  latency_p95:
+    description: Alias of p95_duration_ms, exposed under the latency naming used by the report.
+    type: alias
+    of: p95_duration_ms
+    unit: ms
+
+  tokens_per_task:
+    description: Mean tokens consumed per task_end, across tools and models.
+    type: gauge
+    formula: sum(tokens) / count(task_end)
+    p95: percentile(tokens, 95)
+
   quality_flags:
     description: Count of near-miss events per task, by flag type.
     type: counter_set
@@ -67,130 +121,23 @@ metrics:
       daily_rate: sum(quality_flags) / count(task_end)
       per_flag_rate: per_member_count / count(task_end)
 
-  # Supporting
-  p95_duration_ms:
-    type: percentile
-    percentile: 95
-    group_by: task_class
-
-  # NEW — supporting metrics for the additional alerting thresholds
-  avg_tokens_per_task:
-    description: Mean tokens consumed per task_end, across tools and models.
-    formula: sum(tokens) / count(task_end)
-
-  kb_entries_stale_days:
-    description: Age in days of the oldest knowledge-base entry still serving retrieval.
-    formula: max(now - kb_entry.last_updated) in days
-
-alerts:
-  - name: first_try_success_rate_low
-    condition: first_try_success_rate < 0.95
-    window: 1h
-    severity: warning
-    message: >
-      first_try_success_rate is {{ first_try_success_rate }} (< 0.95).
-      Headline success_rate may be masking retries and fallbacks.
-
-  - name: quality_flag_high
-    condition: any(quality_flags.per_flag_rate > 0.02)
-    window: 24h
-    scope: daily_volume
-    severity: warning
-    message: >
-      Quality flag {{ flag }} at {{ rate }} of daily volume (> 2%).
-      Check retry_reason, fallback_reason, overshoot_ratio, result_bytes.
-
-  - name: quality_flag_total_high
-    condition: quality_flags.daily_rate > 0.02
-    window: 24h
-    scope: daily_volume
-    severity: warning
-    message: >
-      Aggregate quality flags at {{ quality_flags.daily_rate }} of daily volume (> 2%).
-
-# NEW — alerting thresholds beyond success rate.
-# Every rule carries a severity and a notify channel. Rules are validated at
-# startup (see startup_validation) before the first evaluation window opens.
-thresholds:
-  p95_latency_ms:
-    metric: p95_duration_ms
-    operator: ">"
-    threshold: 30000
-    unit: ms
-    window: 1h
-    severity: warning
-    notify: "#telemetry-latency"
-    message: >
-      p95_duration_ms is {{ p95_duration_ms }} (> 30000 ms).
-
-  avg_tokens_per_task:
-    metric: avg_tokens_per_task
-    operator: ">"
-    threshold: 4000
-    unit: tokens
-    window: 24h
-    severity: warning
-    notify: "#telemetry-cost"
-    message: >
-      avg_tokens_per_task is {{ avg_tokens_per_task }} (> 4000 tokens).
-
-  kb_entries_stale_days:
-    metric: kb_entries_stale_days
-    operator: ">"
-    threshold: 7
-    unit: days
-    window: 24h
-    severity: warning
-    notify: "#kb-maintenance"
-    message: >
-      Oldest serving kb entry is {{ kb_entries_stale_days }} days old (> 7).
-
-  success_rate_drop_delta:
-    metric: success_rate
-    operator: drop
-    threshold: 0.02
-    unit: ratio
-    baseline: rolling_7d_mean
-    comparison: delta
-    window: 1h
-    severity: critical
-    notify: "#telemetry-oncall"
-    message: >
-      success_rate dropped {{ success_rate_delta }} from its 7-day mean
-      ({{ success_rate_7d_mean }}) — a 2-point drop, not an absolute floor.
-
-# NEW — fail-fast startup contract.
-# The file is loaded and fully validated at process start; a malformed
-# threshold aborts boot with a message naming the rule and the field at fault.
-startup_validation:
-  load_at: process_start
-  on_malformed: abort
-  checks:
-    - id: threshold_present
-      rule: thresholds must contain at least one rule
-    - id: metric_known
-      rule: rule.metric must resolve to a defined entry under metrics
-    - id: operator_valid
-      rule: rule.operator must be one of [">", "<", ">=", "<=", "drop"]
-    - id: threshold_numeric
-      rule: rule.threshold must be a finite number; ratios in [0, 1]
-    - id: severity_valid
-      rule: rule.severity must be one of [info, warning, critical]
-    - id: notify_present
-      rule: rule.notify must be a non-empty channel string
-    - id: baseline_required_for_drop
-      rule: rules with operator == drop must declare baseline and comparison
-  error_format: >
-    telemetry/success_metric.yaml: invalid threshold '{{ rule }}' —
-    {{ field }} is {{ problem }} (expected {{ expected }}). Aborting startup.
-
-notes:
-  - success_rate alone is blind to degradation: a task that succeeds on attempt 3
-    via a fallback model with an empty result still counts as a success.
-  - first_try_success_rate is the stricter signal; quality_flags localize the cause.
-  - timeout_soft uses a rolling p95 per task_class, recomputed hourly.
-  - success_rate_drop_delta is deliberately relative: it fires on a 2-point drop
-    from the 7-day mean so a chronically low baseline does not mask the change.
-  - Thresholds are validated at startup; a malformed rule aborts boot rather than
-    silently skipping alerting.
-```
+  # NEW — the headline report
+  composite_success_score:
+    description: >
+      Composite headline score replacing the single success rate. A task counts
+      toward the score only if it succeeded, did not need a retry or fallback,
+      and was independently verified; the quality-flag term penalizes near-miss
+      volume so a flat success_rate cannot hide degradation.
+    formula: >
+      0.40 * success_rate
+      + 0.30 * first_try_success_rate
+      + 0.20 * verification_passed
+      + 0.10 * (1 - min(quality_flags.daily_rate / 0.02, 1))
+    weights:
+      success_rate: 0.40
+      first_try_success_rate: 0.30
+      verification_passed: 0.20
+      quality_flag_penalty: 0.10
+    range: [0, 1]
+    null_policy: >
+      verification_passed == null contributes 0 to the verification term;

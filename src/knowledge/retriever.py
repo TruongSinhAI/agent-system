@@ -69,6 +69,19 @@ returns *no* results and emits a ``kb_low_confidence`` event instead of handing
 back a weak match -- a missing block is cheaper than a misleading one.  The
 unit tests at the bottom of this module cover the empty-index, single-entry and
 10k-entry cases.
+
+Cold-start handling
+-------------------
+
+An empty result is no longer indistinguishable from "nothing worth saying".
+When the store returns zero results (or fewer than ``min_results``), the
+retriever logs a ``kb_cold_start`` event and returns a typed ``ColdStartResult``
+rather than a bare ``[]``, so callers can branch on the cold-start case and fall
+back to a generic strategy (``GENERIC_FALLBACK_STRATEGY``) instead of silently
+proceeding with no context.  At startup, if the corpus is empty while the run
+history already holds more than ``STARTUP_EMPTY_KB_THRESHOLD`` tasks, a single
+warning is emitted (once per process) so the operator learns that every task is
+being planned blind.
 """
 
 from __future__ import annotations
@@ -103,3 +116,65 @@ KEYWORD_WEIGHT = 0.4
 SUCCESS_WEIGHT = 0.4
 
 # Semantic/lexical fusion used by the retrieval path (0.7 *
+
+# --------------------------------------------------------------------------
+# Cold-start configuration
+# --------------------------------------------------------------------------
+
+MIN_RESULTS = 1
+STARTUP_EMPTY_KB_THRESHOLD = 100
+
+COLD_START_EVENT = "kb_cold_start"
+LOW_CONFIDENCE_EVENT = "kb_low_confidence"
+
+GENERIC_FALLBACK_STRATEGY = (
+    "No prior lesson matched this task. Decompose it into the smallest "
+    "verifiable steps, prefer the most standard tool for each step, and record "
+    "the outcome so the next run is not blind."
+)
+
+# --------------------------------------------------------------------------
+# Typed results
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ColdStartResult:
+    """Returned in place of an empty result list.
+
+    Carrying the reason as a type (rather than ``[]``) forces every caller to
+    acknowledge that the prompt was assembled without prior experience.
+    """
+
+    query: str
+    reason: str
+    results: Tuple["KnowledgeEntry", ...] = ()
+    fallback_strategy: str = GENERIC_FALLBACK_STRATEGY
+
+    def __bool__(self) -> bool:
+        return False
+
+    @property
+    def is_cold_start(self) -> bool:
+        return True
+
+
+@dataclass
+class RetrievalOutcome:
+    """Uniform envelope for every retrieval path.
+
+    ``results`` is empty exactly when ``cold_start`` is true, so callers can
+    treat the two as a single branch.
+    """
+
+    results: List["KnowledgeEntry"]
+    scores: List[float]
+    cold_start: bool = False
+    reason: str = ""
+    fallback_strategy: str = GENERIC_FALLBACK_STRATEGY
+
+    @property
+    def is_cold_start(self) -> bool:
+        return self.cold_start
+
+    def as_cold_start(self, query: str)
