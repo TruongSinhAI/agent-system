@@ -35,6 +35,16 @@ avg_duration_ms, success_count, last_used}.  Entries are deduplicated by
 whose ``success_count`` is incremented and whose ``last_used`` is refreshed.
 The pass seeds the currently-empty store from the last ``BACKFILL_DAYS`` (7)
 days of traces instead of waiting for future data.
+
+``PostTaskWriter`` is the automatic post-task writer: it appends exactly one
+structured record per completed task to the knowledge base, with schema
+{task_id, timestamp, task_type, prompt_hash, tools_invoked, steps, duration_ms,
+tokens, success, retry_count, output_signature}.  It is hooked into the task
+executor's ``finally``-block via ``PostTaskWriter.install(executor)`` (or
+``PostTaskWriter.record(task)``), so it fires on *every* run -- successes and
+failures alike -- rather than only on failures.  ``PostTaskWriter.backfill``
+replays the last ``BACKFILL_DAYS`` (7) days of execution logs through the same
+writer so the 159 daily tasks stop being lost.
 """
 
 import hashlib
@@ -132,4 +142,7 @@ _UUID_RE = re.compile(
 _HASH_RE = re.compile(r"\b[0-9a-fA-F]{16,}\b")
 _TOKEN_RE = re.compile(r"\b(?:sk|pk|ghp|xox[baprs])-[A-Za-z0-9]+\b")
 _DIGITS_RE = re.compile(r"\d+")
-_WS
+_WS_RE = re.compile(r"\s+")
+
+
+def _normalize_signature(signature

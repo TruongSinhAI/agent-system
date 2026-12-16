@@ -16,26 +16,36 @@ eleven subcommands:
   `entries.jsonl`, optionally restricted to entries carrying `--tag`, and
   prints the top matches with their similarity score and resolution, most
   similar first, up to `--k` (default 5) results.
-- `kb stats` — prints the total entry count, the entry growth rate (entries
-  added per day over the trailing window), the top tags by frequency, the
-  top-10 most reused signatures by `use_count` together with their
-  `avg_duration`, the most-retrieved entries by `hit_count`, the hit-rate
-  (share of entries retrieved at least once), the top clusters by `task_type`
-  (cluster size and share of the corpus), and the stale entries (unused for
-  more than 30 days).
+- `kb stats` — prints the entry count, the entry growth rate (entries added per
+  day over the trailing window), the top task types by cluster size, the top
+  tags by frequency, the top-10 most reused signatures by `use_count` together
+  with their `avg_duration`, the most-retrieved entries by `hit_count`, the
+  hit-rate (share of entries retrieved at least once), the top clusters by
+  `task_type` (cluster size and share of the corpus), and the stale entries
+  (unused for more than 30 days).
 - `kb promote --id <id> [--rule]` — marks an entry as canonical/pinned so it is
   always injected into the planning prompt, regardless of query similarity.
-  With `--rule`, the entry is converted into a permanent rule: a markdown rule
-  file is appended under `rules/` and the new rule is registered in
-  `rules/index.json`.
+  With `--rule` (equivalently `kb promote <id> --as rule`), the entry is
+  converted into a permanent rule: the candidate is written into
+  `rules/knowledge.md` with provenance — the originating entry IDs, the
+  supporting evidence counts, the `task_type` cluster and the promotion date —
+  and the new rule is registered in `rules/index.json`.
 - `kb distill [--apply] [--min-support 5]` — the induction verb of the group:
   clusters knowledge entries by `task_type`, finds patterns occurring in at
   least `--min-support` entries (default 5) within a cluster — the same tool
   sequence, the same retry count and the same output shape — and emits each
   pattern as a candidate rule in markdown to `rules/candidates/*.md`, carrying
-  a confidence score and the list of supporting entry IDs. With `--apply`, a
+  a confidence score and the list of supporting entry IDs. Every candidate is
+  also persisted as one JSON line in `kb/candidates.jsonl`, so promotion is a
+  deliberate human/agent decision rather than automatic noise. With `--apply`, a
   candidate is promoted into `rules/active.md` (appending the rule body and
   recording the promotion in the rule's front matter) instead of only being
   written to `rules/candidates/`.
-- `kb harvest [--days N] [--dry-run]` — backfills entries from the execution
-  logs, replaying the trailing `--days` window of traces into the store;
+- `kb harvest --since 7d [--dry-run]` — backfills entries from the execution
+  logs: it replays the trailing `--since` window (default `7d`) of raw collector
+  records, clusters them by `task_type` + `prompt_hash`, and emits each cluster
+  as a candidate rule with its supporting evidence counts into
+  `kb/candidates.jsonl`; with `--dry-run` the candidates are only printed.
+- `kb prune --stale 90d` — drops entries (and their now-orphaned candidates in
+  `kb/candidates.jsonl`) that have not been retrieved or reused for the given
+  `--stale` window (default `90d`), reporting how many entries were removed.

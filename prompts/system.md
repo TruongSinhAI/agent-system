@@ -112,3 +112,21 @@ is the source for the knowledge base record.
 
 After every task, emit a one-line `KB_CANDIDATE: <generalizable lesson or null>`
 so the ingest hook has an explicit signal.
+
+## Learned Playbooks
+
+<!--
+  Runtime-injected block, populated from kb/candidates.jsonl.
+  Regenerated on every `kb promote`; do not edit by hand.
+-->
+
+{{LEARNED_PLAYBOOKS}}
+
+Select the top 5 rules by evidence count and render each as:
+
+```
+For <task_type>: <instruction> (observed N times, avg <duration>ms)
+```
+
+Cap the block at ~400 tokens. Regenerate on each `kb promote` so the prompt stays
+current without manual editing.
