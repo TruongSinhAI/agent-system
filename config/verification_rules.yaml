@@ -108,3 +108,7 @@ Success is **asserted, never assumed**. Every task type declares an explicit **o
 1. `
 
 ### 2.10.10 `success_definition`
+
+### 2.10.11 `success_verification`
+
+Every task must emit a **machine-checkable outcome**. A run that produces no inspectable artifact is not a success regardless of how it terminated; the outcome is the evidence, and the evidence is what the runner and the

@@ -1,4 +1,3 @@
-```tsx
 /**
  * Knowledge Velocity — dashboard widget
  *
@@ -179,32 +178,4 @@ const KnowledgeVelocity: React.FC<KnowledgeVelocityProps> = ({
       <div className="kv-widget__grid">
         <div className="kv-metric">
           <span className="kv-metric__label">KB entries added / day</span>
-          <span className="kv-metric__value">{last.kbEntriesAdded}</span>
-          <Sparkline values={spark.map((s) => s.kbEntriesAdded)} />
-        </div>
-
-        <div className="kv-metric">
-          <span className="kv-metric__label">Retrieval hit rate</span>
-          <span
-            className={`kv-metric__value${
-              !Number.isNaN(last.hitRate) && last.hitRate < alertThreshold
-                ? " kv-metric__value--warn"
-                : ""
-            }`}
-          >
-            {pct(last.hitRate)}
-          </span>
-          <Sparkline
-            values={spark.map((s) => s.hitRate)}
-            threshold={alertThreshold}
-          />
-        </div>
-
-        <div className="kv-metric">
-          <span className="kv-metric__label">Retrieval adoption rate</span>
-          <span className="kv-metric__value">{pct(last.adoptionRate)}</span>
-          <Sparkline values={spark.map((s) => s.adoptionRate)} />
-        </div>
-
-        <div className="kv-metric">
-          <span
+          <span className="kv-metric__value">{last.k
