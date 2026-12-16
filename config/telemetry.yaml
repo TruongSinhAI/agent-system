@@ -69,12 +69,19 @@ measurement:
   silent_failure_checks:
     - terminal_status_event_required
     - unaccounted_task_detection
+
+guardrails:
+  success_definition: quality_score >= 0.8
+  alert_on:
+    success_rate_below: 0.97
+    p95_latency_ms_above: 5000
+    kb_retrieval_hit_rate_below: 0.3
+    kb_entries_stale_days: 14
+  sample_audit:
+    rate: 0.05
+    mode: manual_review
 ```
 
 | Key | Value | Meaning |
 |---|---|---|
-| `latency_percentiles` | `[p50, p95, p99]` | The percentile set computed per `task_type` segment per day. `p50` and `p95` feed `duration_p50`/`duration_p95`; `p99` is emitted as `duration_p99` and is the input for the latency-drift alert. Percentiles are computed from `duration_ms` over the trailing 7-day window and frozen per day. |
-| `cost_per_task_tracking` | `true` | Every task record MUST carry `cost_usd`, and the rollup MUST emit `cost_per_task_mean` and `cost_per_task_p95` per `task_type` per day. When `false`, cost fields are still collected but not aggregated. |
-| `retry_threshold` | `1` | A task is counted as "retried" when `retries >= retry_threshold`. With the value `1`, any task with `retries >= 1` contributes to `retry_rate`. This is distinct from the `degraded` retry-thrash rule, which uses `retries > 3`. |
-| `confidence_floor` | `0.7` | Minimum confidence a task record must report to be counted in confidence-weighted metrics. Records below `0.7` are retained in raw counts but excluded from `clean_success_rate` and `quality_score` denominators, and are tagged `low_confidence: true`. |
-| `silent_failure_checks` | list | Assertions the collector enforces on every task
+| `latency_percentiles` | `[p50, p95, p9
