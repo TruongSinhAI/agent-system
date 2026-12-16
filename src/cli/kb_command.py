@@ -140,4 +140,21 @@ _NIGHTLY_FAILURE_REPORT = "0 2 * * *  python3 -m src.cli report failures --windo
 # --------------------------------------------------------------------------
 
 #: The entry kinds accepted by ``kb add --kind`` and filtered by ``kb list --kind``.
-KB_KINDS = ("lesson", "pattern
+KB_KINDS = ("lesson", "pattern", "rule", "episode")
+
+_WINDOW_RE = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$", re.IGNORECASE)
+_WINDOW_UNITS = {
+    "s": "seconds",
+    "m": "minutes",
+    "h": "hours",
+    "d": "days",
+    "w": "weeks",
+}
+
+
+# --------------------------------------------------------------------------
+# small helpers
+# --------------------------------------------------------------------------
+
+
+def _now() -> datetime

@@ -27,6 +27,20 @@ reflection:
         - emit_before_reporting_completion: true
         - skip_if: no_reflect == true
 
+    - id: periodic_and_slow_task_reflection
+      when: task.completed AND (completed_task_count % 10 == 0 OR duration_s > 2 * rolling_median_duration_s(task_type))
+      action: emit_reflection
+      lines:
+        - what_worked
+        - what_was_slow
+        - what_should_be_reused
+      append_to: knowledge_base
+      via: auto_capture
+      constraints:
+        - max_lines: 3
+        - skip_if: 'trivial' in task.tags
+        - rolling_median_window: last 50 tasks of same task_type
+
     - id: scheduled_cluster_gap_scan
       schedule: every 50 completed tasks OR daily, whichever comes first
       action: reflection_pass
