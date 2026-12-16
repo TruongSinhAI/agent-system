@@ -4,8 +4,12 @@ Success rate is the only recorded metric and it is saturated at 100.0%, so it
 carries zero signal. Every task executed by the system is instrumented with
 **raw counters and raw latency samples only** -- no pre-computed rates or
 percentiles are ever persisted. Per-task records are appended, one JSON object
-per line, to `metrics/tasks.jsonl`:
+per line, to `metrics/runs.jsonl` (with the same records mirrored into
+`metrics/tasks.jsonl`):
 
+  * ``task_id``
+  * ``started_at`` (ISO-8601 UTC; alias of ``ts``) -- wall-clock start of the
+    task, so that duration and queueing delay can be placed on a timeline
   * ``task_type``
   * ``duration_ms`` (alias of ``latency_ms``; wall-clock duration of the task,
     one sample per task, full distribution stored, exposing p50/p95/p99)
@@ -21,15 +25,19 @@ per line, to `metrics/tasks.jsonl`:
   * ``tokens_in`` / ``tokens_out`` (raw token counts, mirrored by
     ``input_token_count`` / ``output_token_count``)
   * ``cost_usd``
-  * ``retry_count`` (mirrored by ``retries``)
-  * ``tool_call_count``
+  * ``retries`` / ``retry_count`` (raw retry counter)
+  * ``tool_calls`` / ``tool_call_count`` (raw tool-call counter)
+  * ``complexity_score`` (int 1-5): derived at write time from the task's
+    ``step_count`` and its tool diversity (the number of distinct tools
+    invoked), bucketed into five levels; a raw derived score, never averaged
+    into a per-step rate
   * ``verified`` (bool): whether the output checker accepted the task output
   * ``retrieval_hit`` (bool) and ``retrieved_entry_ids`` (the KB entries that
     were actually retrieved and injected into the prompt; a list, empty when
     nothing was retrieved, so that knowledge-hit rate can be derived as the
     share of tasks with a non-empty list)
   * ``outcome``: one of ``completed`` / ``failed`` / ``timeout`` / ``skipped``
-  * ``success`` (used by ``success_rate()``)
+  * ``success`` (bool; used by ``success_rate()``)
   * ``soft_failure`` (bool): the task returned ``success`` but hit an empty
     result, took a fallback path, or retried more than twice. Set at write
     time from ``outcome == completed`` AND (``result_empty`` OR
@@ -44,20 +52,25 @@ per line, to `metrics/tasks.jsonl`:
 Telemetry collector
 -------------------
 A telemetry collector records, per task, the fields that the success-rate
-counter alone never captured: ``duration_ms``, ``step_count``,
-``tool_call_count``, ``retry_count``, ``tokens_in`` / ``tokens_out``, and
-``retrieved_entry_ids``. Each task appends one JSON object per line to
-``metrics/tasks.jsonl``:
+counter alone never captured: ``task_id``, ``started_at``, ``duration_ms``,
+``tokens_in`` / ``tokens_out``, ``tool_calls``, ``retries``,
+``complexity_score``, and ``retrieved_entry_ids``. Each task appends one JSON
+object per line to ``metrics/runs.jsonl``:
 
   * ``ts`` (ISO-8601 UTC), ``task_id``, ``task_type``
+  * ``started_at`` (ISO-8601 UTC): the task's wall-clock start time, written
+    alongside the completion timestamp so that a record is self-describing
   * ``duration_ms`` (int): wall-clock duration of the task, one raw sample per
     task; the full distribution is kept so p50/p95/p99 can be computed at
     query time rather than pre-baked
   * ``step_count`` (int): raw step counter for the task
   * ``tokens_in`` / ``tokens_out`` (int) and ``cost_usd`` (float): the raw
     token counts plus the cost estimate derived from them at write time
-  * ``tool_call_count`` (int)
-  * ``retry_count`` (int)
+  * ``tool_calls`` (int)
+  * ``retries`` (int)
+  * ``complexity_score`` (int 1-5): computed at write time from ``step_count``
+    and the number of distinct tools invoked, so that the report can weight
+    outcomes by how hard a task actually was
   * ``retrieved_entry_ids`` (list of str): the KB entries actually retrieved,
     empty when the task retrieved nothing
   * ``outcome`` and ``success`` (bool), so that aggregates can be restricted to
@@ -71,8 +84,9 @@ diverge.
 ``src/core/executor.py`` is extended at the completion path: the existing
 success-rate counter now emits these fields on completion. The counter keeps
 its current increment-on-outcome behaviour and additionally calls the
-collector with ``duration_ms``, ``step_count``, ``tool_call_count``,
-``retry_count``, the token counts accumulated for the task, and
+collector with ``task_id``, ``started_at``, ``duration_ms``, ``step_count``,
+``tool_calls``, ``retries``, the token counts accumulated for the task, the
+``complexity_score`` derived from step count and tool diversity, and
 ``retrieved_entry_ids``. No other call site changes; tasks that fail before
 completion emit only ``outcome``/``success``.
 
@@ -86,6 +100,7 @@ JSONL append so the two stores cannot diverge:
   * ``task_type`` TEXT NOT NULL
   * ``duration_ms`` INTEGER NOT NULL
   * ``step_count`` INTEGER NOT NULL
+  * ``complexity_score`` INTEGER NOT NULL -- 1-5, derived at write time
   * ``p50_latency_ms`` REAL, ``p95_latency_ms`` REAL -- maintained by a
     rolling window over the most recent N samples per ``task_type``
     (default N = 500, ring-buffered in ``task_metrics_window``); the window is
@@ -103,15 +118,4 @@ JSONL append so the two stores cannot diverge:
 
 Reporting
 ---------
-``report --window 7d`` reads the trailing window of records (default 7 days,
-selected on ``ts``) and prints one row per ``task_type``:
-
-  * p50 and p95 of ``duration_ms``, computed at query time from the raw
-    samples in the window
-  * average ``retry_count``
-  * knowledge-hit rate: the share of tasks in the window whose
-    ``retrieved_entry_ids`` is non-empty
-
-The command computes everything from raw samples and never reads a
-pre-computed rate or percentile; ``--window`` accepts any duration suffix
-(``h``/``d``) and defaults to ``7d``.
+The daily report is extended so that a raw percentage is no longer the only

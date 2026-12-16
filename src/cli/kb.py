@@ -118,4 +118,13 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
     python -m src.cli kb prune --older-than 90d --min-hits 0 [--dry-run]
         Retire unused entries: anything older than `--older-than` whose
         hit count is at or below `--min-hits` is marked `retired` (or
-        deleted
+        deleted when `--purge` is passed).
+
+    python -m src.cli kb search <query> [--top-k N] [--tag T]
+    python -m src.cli kb show <id>
+    python -m src.cli kb add --task-type T --tags a,b --steps-file f.md
+    python -m src.cli kb stats
+    python -m src.cli kb prune --stale-days 30
+        The operator-facing `kb` command group over the retrieval index in
+        `knowledge/base.jsonl`. `kb search <query>` scores the index
+        against `<query>` with BM2

@@ -1,3 +1,14 @@
+{# retrieval block: query knowledge/base.jsonl with the current task description; inject top 3 matching entries #}
+{# base_matches = knowledge_base.jsonl_query(query=task_description, path="knowledge/base.jsonl", top_k=3) #}
+<prior_runs>
+{% for r in base_matches %}<run>
+  <steps>{{r.steps}}</steps>
+  <tools>{{r.tools}}</tools>
+</run>
+{% endfor %}
+</prior_runs>
+If a prior run is relevant, reuse its step order and tool choices; explicitly note in your plan whether you deviated and why. If no prior run is relevant, output <prior_runs>none</prior_runs>.
+
 {# retrieval step (runs before planning): kb_top3 = knowledge_base.retrieve(query=task_signature, top_k=3, order_by="success_count desc, median_duration asc") #}
 ## Prior successful executions
 {# inject kb_top3 only; max 3 entries; keep this block under 400 tokens #}
