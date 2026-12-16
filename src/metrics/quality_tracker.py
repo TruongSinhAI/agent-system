@@ -28,6 +28,14 @@ cost_usd, retry_count, human_edits_after (diff count against the emitted output)
 and a 1-5 self_critique_score. `metrics report --window 7d` surfaces p50/p95
 latency, cost per task, and a `silent_failure` flag for tasks that succeeded but
 were edited or retried.
+
+Quality dimension (latency / cost / retries / first-attempt): binary success does
+not capture how expensive or how painful a task was. Every task now also records
+duration_ms, a token/cost estimate (token_cost), retry_count, and a
+`first_attempt_ok` flag (succeeded with retry_count == 0). Exposed via
+`src/cli/report.py quality --last 7d`, which returns p50/p95 latency, median
+retries, and cost-per-task, and raises a regression alert when p95 latency rises
+more than 25% week-over-week.
 """
 
 import argparse
@@ -66,6 +74,13 @@ RETRY_PENALTY_CAP = 3  # retries at/above this fully consume the retry weight
 SELF_CRITIQUE_MIN = 1
 SELF_CRITIQUE_MAX = 5
 DEFAULT_REPORT_WINDOW = "7d"
+
+# Quality dimension (latency / cost / retries / first-attempt)
+QUALITY_CLI_PATH = "src/cli/report.py"
+QUALITY_WINDOW_DAYS = 7
+P95_REGRESSION_THRESHOLD = 0.25  # alert when p95 rises >25% week-over-week
+TOKENS_PER_1K = 1000
+FIRST_ATTEMPT_LABEL = "first_attempt_ok"
 
 
 # ---------------------------------------------------------------------------
@@ -118,6 +133,10 @@ class TaskMetrics:
     human_edits_after: int = 0
     self_critique_score: Optional[int] = None  # 1-5, None when not self-critiqued
 
+    # Quality dimension (latency / cost / retries / first-attempt)
+    first_attempt_ok: bool = True
+    cost_estimate_usd: float = 0.0
+
     @property
     def resolution_depth(self) -> float:
         """Score: how many extra steps beyond the minimum plausible path."""
@@ -146,34 +165,12 @@ class TaskMetrics:
         return self.success and (self.edited_after_success or self.effective_retries > 0)
 
     @property
-    def quality_score(self) -> float:
-        """Heuristic 0-1 quality score; 1.0 is a clean, complete, un-reasked task."""
-        penalty = 0.0
-        if self.empty_output or self.output_chars <= 0:
-            penalty += QUALITY_WEIGHTS["empty_output"]
-        if self.truncated:
-            penalty += QUALITY_WEIGHTS["truncated"]
-        retries = max(self.retries, self.retry_count)
-        penalty += QUALITY_WEIGHTS["retries"] * min(retries / RETRY_PENALTY_CAP, 1.0)
-        if self.re_ask_within_60s:
-            penalty += QUALITY_WEIGHTS["re_ask"]
-        return round(max(0.0, min(1.0, 1.0 - penalty)), 4)
+    def observed_duration_ms(self) -> float:
+        """Latency, preferring the explicit duration_ms instrumentation."""
+        return self.duration_ms if self.duration_ms > 0 else self.latency_ms
 
-    def to_dict(self) -> Dict[str, Any]:
-        d = asdict(self)
-        d["timestamp"] = self.timestamp.isoformat()
-        d["resolution_depth"] = self.resolution_depth
-        d["was_modified"] = self.was_modified
-        d["total_tokens"] = self.total_tokens
-        d["quality_score"] = self.quality_score
-        d["effective_retries"] = self.effective_retries
-        d["silent_failure"] = self.silent_failure
-        return d
-
-
-# ---------------------------------------------------------------------------
-# Aggregation helpers
-# ---------------------------------------------------------------------------
-
-def percentile(values: Iterable[float], q: float) -> float:
-    """Linear-inter
+    @property
+    def observed_cost_usd(self) -> float:
+        """Cost estimate, falling back to the token-derived figure."""
+        if self.cost_estimate_usd > 0:
+            return self

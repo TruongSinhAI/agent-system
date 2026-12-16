@@ -20,12 +20,17 @@
 #      knowledge base is empty it performs a discovery pass over the last 7
 #      days of task logs, extracts the top 20 recurring task signatures and
 #      writes seed entries into `seeds:` (see "Bootstrap" below).
+#   5. src/hooks/post_task_pattern.py -- post-task writer for the
+#      `task_patterns:` store below. On every successful run it appends one
+#      compact record {task_id, task_type, tools_used, params_hash,
+#      duration_ms, timestamp} and stamps `last_accessed` on read hits.
+#      Never hand-edit `task_patterns:` records.
 #
-# Do not hand-edit `procedures:`, `facts:`, `glossary:` or `seeds:` -- they
-# are promote/evict managed.
+# Do not hand-edit `procedures:`, `facts:`, `glossary:`, `seeds:` or
+# `task_patterns:` -- they are promote/evict managed.
 # ---------------------------------------------------------------------------
 
-version: 4
+version: 5
 kind: knowledge_base
 updated_at: null            # stamped by the ingest hook / nightly job on every write
 
@@ -39,6 +44,12 @@ updated_at: null            # stamped by the ingest hook / nightly job on every 
 #   * Adds the `seeds:` collection and the startup self-seeding routine.
 #   * Existing `procedures` records are left untouched; they are not
 #     re-derived by the bootstrap pass.
+#
+# v4 -> v5 migration notes:
+#   * Adds the `task_patterns:` store (auto-populated, capped, LRU-evicted)
+#     and its post-task writer hook.
+#   * Existing collections are untouched; `task_patterns` starts empty and
+#     is backfilled from today's successful run logs.
 
 # ---------------------------------------------------------------------------
 # Bootstrap
@@ -69,6 +80,44 @@ bootstrap:
   collection: seeds
 
 # ---------------------------------------------------------------------------
+# Task-pattern store
+# ---------------------------------------------------------------------------
+# Auto-populated, append-only store of compact per-run records. Written by
+# src/hooks/post_task_pattern.py on every successful run; never hand-edited.
+#
+#   hook:       src/hooks/post_task_pattern.py (post_task, outcome == success)
+#   record:     {task_id, task_type, tools_used, params_hash, duration_ms,
+#                timestamp}
+#   cap:        5000 records
+#   eviction:   LRU keyed on `last_accessed` (stamped by retrieve.py on hit)
+#   backfill:   today's 448 successful tasks, if run logs exist
+
+task_patterns:
+  enabled: true
+  source: src/hooks/post_task_pattern.py
+  on: post_task
+  when: outcome == success
+  max_entries: 5000
+  eviction:
+    policy: lru
+    key: last_accessed
+    on_overflow: evict_oldest_last_accessed
+  record_schema:
+    - task_id
+    - task_type
+    - tools_used
+    - params_hash
+    - duration_ms
+    - timestamp
+  backfill:
+    enabled: true
+    from: run_logs
+    window: today
+    expected_records: 448
+    outcome: success
+  entries: []
+
+# ---------------------------------------------------------------------------
 # Loader wiring
 # ---------------------------------------------------------------------------
 # Every agent turn begins with src/knowledge/retrieve.py:
@@ -89,6 +138,8 @@ bootstrap:
 #   `glossary` terms found in the prompt are expanded inline.
 #   `seeds` are injected as a `SEED_RECIPES` block when no procedure clears
 #   the 0.62 threshold, so a cold start still yields a usable plan.
+#   `task_patterns` records matched by task_type are used to refresh
+#   `last_accessed` and to report p50 `duration_ms` for the declared type.
 
 # ---------------------------------------------------------------------------
 # Collections
@@ -107,14 +158,4 @@ procedures:
     trigger: "review | pull request | diff audit"
     occurrences: 214
     avg_duration_s: 187.4
-    steps:
-      - "git diff --stat <base>..<head>"
-      - "read_file on each changed path"
-      - "run_linter --fix=false"
-      - "run_tests --changed-only"
-      - "emit findings ordered by severity"
-    tools:
-      - {tool: git, params: {cmd: "diff --stat {base}..{head}"}}
-      - {tool: read_file, params: {paths: "changed_only"}}
-      - {tool: run_linter, params: {fix: false, config: ".rlintrc"}}
-      - {tool: run_tests, params: {changed_only: true, timeout_s: 300}}
+    steps

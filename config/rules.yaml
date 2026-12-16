@@ -84,6 +84,19 @@ success_policy:
       Tasks that fail output validation land in `unverified` and stay in the
       denominator, so the headline number drops whenever validation is weak.
 
+  # Success and degraded are reported as separate series; degraded is never
+  # folded into the success count. Calculated in src/metrics/aggregate.py.
+  reporting:
+    calculator: src/metrics/aggregate.py
+    series:
+      - success_rate
+      - degraded_rate
+    emit_separately: true
+    note: >
+      aggregate.py reports success and degraded as independent metrics for the
+      same window; a degraded task is excluded from the success numerator and
+      counted only in degraded_rate.
+
 # -----------------------------------------------------------------------------
 # GRADED OUTCOME SCHEMA
 # Replaces the binary success/failure gate. Every completed task is stamped
@@ -183,3 +196,26 @@ outcome_schema:
       queue: knowledge/pending.jsonl
       dedupe_key: task_signature
       on_duplicate: increment_occurrences   # never append a second row
+    # (6) silent failure guard: an empty payload must never be reported as a
+    # clean success. Any task whose output is empty, zero-length, or null/None
+    # is reclassified from success to `degraded` and logged to the degraded
+    # stream, with a daily-volume warning threshold.
+    silent_failure_guard:
+      applies_when: >
+        outcome == success AND (result is empty OR len(result) == 0
+                                OR result is null OR result is None)
+      reclassify_from: success
+      mark: degraded
+      log_to: metrics/degraded.log
+      ledger: true
+      metric: degraded_rate
+      counts_toward_success_rate: false
+      warning_threshold:
+        metric: degraded_share_of_daily_volume
+        exceed: 0.02                  # >2% of daily volume
+        action: warn
+        channel: metrics/degraded.log
+        message: >
+          Silent-failure guard: degraded share of daily volume exceeded 2%.
+      note: >
+        Empty, zero-length, and null/None payloads are reclassified
