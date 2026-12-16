@@ -39,6 +39,26 @@ Follow the block with this instruction, verbatim:
 - **Never fabricate a citation.** If nothing in the block informed your approach, omit
   citations rather than inventing a loose connection.
 
+### Mandatory two-part protocol
+
+Every task must run both parts. Neither may be skipped, and neither may be
+collapsed into the other.
+
+**Part 1 — PRE-TASK RETRIEVAL.** Before executing anything, call `kb.search` with
+the task statement. If any entry scores above 0.75, adopt its resolution and note
+`reused_kb: <id>` in the output. If no entry clears 0.75, proceed without a
+reused resolution and say so in one line.
+
+**Part 2 — POST-TASK REFLECTION.** After every task, emit a structured block:
+
+```
+{task_type, difficulty, steps, outcome, lesson, tags}
+```
+
+`lesson` is a single sentence and must be non-empty even on success (e.g.
+'X worked because Y'). A successful task with an empty lesson field is a failed
+reflection.
+
 ### Pre-flight retrieval and post-flight reflection
 
 **Pre-flight (before planning).** Query the KB for the top-3 nearest patterns by
