@@ -1,86 +1,85 @@
-# `kb seed` — Bootstrap a Knowledge Base from Existing Artifacts
+# `kb-seed` — Bootstrap a Knowledge Base by Clustering the Task Ledger
 
 ## Summary
 
-Adds a new CLI command that populates an empty knowledge base from artifacts already
-present in the repository or supplied as a URL, so operators do not have to author
-entries by hand at onboarding time. The primary source is the task execution log:
-the last 30 days of task records are streamed, normalized into signatures, grouped
-and counted, and every repeated pattern is written out as a canonical `playbook`
-entry.
+Adds a new CLI command that populates an empty knowledge base from work already
+recorded in the task ledger, so operators do not have to author entries by hand at
+onboarding time. The command scans the ledger, clusters tasks by embedding
+similarity of their prompt+result payload, and writes one KB entry per cluster
+containing the canonical prompt, the tool call sequence, and the observed median
+latency.
 
 ```
-kb seed --from <path|url|dir|logs> --mode {docs|logs|tasks} [--since 30d] [--min-occurrences 3] [--dry-run] [--max-entries 500]
-kb seed --from-failures
-kb seed --backfill
+kb-seed [--days 7] [--min-use 3] [--dry-run] [--apply]
+kb-seed --report
 ```
 
-`--since 30d` bounds how far back the task-log scan reaches; `--dry-run` writes a
-reviewable JSONL file and commits nothing. Playbook entries are only written to
-`knowledge/playbooks/` when the operator re-runs without `--dry-run` after reviewing
-that file.
+`kb-seed` never commits on its own: it prints a reviewable table of cluster size,
+representative task, and proposed entry, and requires `--apply` to write the KB
+entries. `--dry-run` emits a preview file and commits nothing.
 
-`--from-failures` is accepted today and is a deliberate no-op; it activates
-automatically once failure records exist in the run-log store (see
-[Failure seeding](#failure-seeding)).
-
-`--backfill` re-runs the task-log ingestion against a growing log without
-duplicating signatures (see [Backfill](#backfill)).
+`kb-seed --report` lists the clusters that are still singletons — tasks that did
+not co-cluster with anything else — as candidate features or coverage gaps.
 
 ## Options
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--from <path\|url\|dir\|logs>` | *(required)* | Source to ingest: a local path, a directory, a fetchable URL, or the historical run-log store. Relative paths are resolved against the repo root. The literal value `logs` selects the historical run-log store. |
-| `--mode <mode>` | *(required)* | One of `docs`, `logs`, `tasks`. Selects the extractor and the entry categories permitted. |
-| `--since <duration>` | `30d` | How far back to reach into the task execution log and execution traces. Accepts `Nd` (days), `Nh` (hours), or `Nm` (months). |
-| `--min-occurrences <n>` | `3` | Minimum number of task records a signature must occur in before it is promoted to a durable `playbook` entry. Signatures below the threshold are reported as `low-support` and dropped. |
-| `--dry-run` | off | Stream, normalize, group, count, and emit a JSONL preview file. Writes nothing to `knowledge/playbooks/`. |
-| `--max-entries <n>` | `500` | Cap on emitted entries per run; the highest-occurrence signatures are kept first. |
-| `--backfill` | off | Idempotent re-run of task-log seeding against a growing log. Only signatures with no existing playbook are emitted; existing playbooks are updated in place rather than duplicated. |
+| `--days <n>` | `7` | How far back to reach into the task ledger. Accepts `Nd` (days), `Nh` (hours), or `Nm` (months). |
+| `--min-use <n>` | `3` | Minimum cluster size before a cluster is promoted to a KB entry. Clusters below the threshold are reported as `low-support` and dropped from the proposed table. |
+| `--dry-run` | off | Scan, embed, cluster, and emit a JSONL preview of the proposed entries. Writes nothing to the knowledge base. |
+| `--apply` | off | Commit the proposed entries. Required to write; without `--apply` or `--dry-run` the command prints the table and exits without writing. |
+| `--report` | off | Print singleton clusters only: tasks whose nearest neighbour is outside the similarity threshold, i.e. patterns seen exactly once. |
 
-## How task-log mining works
+## How clustering works
 
-When `--mode tasks` is selected against the run-log store, the run proceeds in four
-steps:
+The run proceeds in five steps:
 
-1. **Stream the task log.** Records are read as a forward-only stream within the
-   `--since` window so that arbitrarily large logs never have to be held in memory.
-2. **Normalize each task into a signature.** Each record is reduced to the tuple
-   `(task_type, tool_sequence, param_hash)`, where `tool_sequence` is the ordered list
-   of tool names invoked and `param_hash` is a stable digest of the recurring
-   parameter values and prompt templates observed in the record.
-3. **Group and count.** Signatures are accumulated in a hash map keyed by the tuple,
-   tracking occurrence count, latency and token totals, success count, and a bounded
-   sample of task ids.
-4. **Emit.** Any signature occurring `>= --min-occurrences` times is emitted as a
-   `playbook` entry.
+1. **Stream the ledger.** Records are read as a forward-only stream within the
+   `--days` window so that arbitrarily large ledgers never have to be held in memory.
+2. **Embed each task.** The prompt and result payload of each record are concatenated
+   and embedded; the resulting vector is the task's cluster key.
+3. **Cluster by similarity.** Vectors are grouped by embedding similarity; a task
+   joins an existing cluster when its similarity to the cluster's centroid exceeds
+   the threshold, otherwise it starts a new cluster.
+4. **Reduce each cluster.** For every cluster the command computes the canonical
+   prompt (the medoid record's prompt, which minimises total distance to the rest of
+   the cluster), the modal ordered tool call sequence, the observed median latency,
+   and the cluster size.
+5. **Propose.** Any cluster with size `>= --min-use` is emitted as a proposed KB
+   entry. Clusters below the threshold are reported as `low-support` and dropped.
 
-Each emitted entry contains:
+Each proposed entry contains:
 
-- `signature` — the `(task_type, tool_sequence, param_hash)` tuple;
-- `canonical_params` — the modal parameter values and prompt template for that
-  signature;
-- `avg_latency` — mean latency across matching records;
-- `avg_tokens` — mean token cost across matching records;
-- `success_count` — number of matching records that completed successfully;
-- `example_task_ids` — up to 5 representative task ids from the group.
+- `canonical_prompt` — the medoid prompt for the cluster;
+- `tool_sequence` — the modal ordered list of tool names invoked across the cluster;
+- `median_latency` — observed median latency across matching tasks;
+- `cluster_size` — number of ledger records in the group;
+- `representative_task` — the task id of the medoid record;
+- `example_task_ids` — up to 5 further representative task ids from the cluster.
 
-Playbooks are written to `knowledge/playbooks/*.json`, one file per entry, named from
-the `task_type` and a short signature hash.
+## Output table and audit file
 
-## Summary output and audit file
+Each run prints a table with one row per proposed cluster: cluster size,
+representative task, and the proposed entry (canonical prompt, tool sequence,
+median latency). `low-support` clusters are listed separately with their counts.
 
-Each run prints a summary table of playbooks emitted per signature, with columns for
-occurrence count, success count, average latency, average tokens, and dropped
-`low-support` signatures. An audit file is written at `logs/kb_seed_audit.json`
-recording the source, window, per-signature counts, emitted playbook paths, and
-whether the run was a dry run.
+An audit file is written at `logs/kb_seed_audit.json` recording the window, the
+similarity threshold, per-cluster sizes and centroids, proposed entry paths, the
+singleton list, and whether the run was a dry run or was applied.
 
-## Backfill
+## Applying and re-running
 
-`kb seed --backfill` re-runs the task-log ingestion idempotently. It reads the
-existing `knowledge/playbooks/` index, skips any signature that already has a
-playbook, and updates the canonical parameters, average latency, average tokens, and
-success count of existing playbooks in place so a growing log never produces
-duplicate entries for the same signature.
+`--apply` writes the proposed entries to the knowledge base, one file per cluster,
+named from the cluster's dominant tool and a short hash of the centroid. Re-running
+`kb-seed --apply` is idempotent: clusters whose centroid already maps to an existing
+entry update the canonical prompt, tool sequence, median latency, and cluster size
+in place rather than duplicating the entry.
+
+## Singleton report
+
+`kb-seed --report` prints the clusters of size 1 — tasks whose prompt+result had no
+neighbour within the similarity threshold inside the window. These are surfaced as
+candidate features or gaps: a singleton that recurs in a later window is a pattern
+worth promoting, and a singleton that never recurs is either a one-off or a hole in
+the knowledge base. The report is read-only and never writes entries.

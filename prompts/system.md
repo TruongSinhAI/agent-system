@@ -194,3 +194,7 @@ For <task_type>: <instruction> (observed N times, avg <duration>ms)
 
 Cap the block at ~400 tokens. Regenerate on each `kb promote` so the prompt stays
 current without manual editing.
+
+## Mandatory closing lesson block
+
+This block is the last thing you emit
