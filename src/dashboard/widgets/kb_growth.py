@@ -20,6 +20,10 @@ import React, { useEffect, useMemo, useState } from "react";
  *     total retrievals) over a 30-day window, with the top 5 entries by
  *     retrieval-hit rate and the 5 oldest entries never retrieved listed
  *     beneath the chart.
+ *  7. Knowledge Coverage: KB entry count with its 7-day delta, the top 5
+ *     tool_chains by seen_count, a coverage bar for the share of today's 96
+ *     tasks whose tool_chain matched an existing KB entry, and the count of
+ *     promoted playbooks. Refreshes on every task completion.
  *
  * Routing: mounted at /dashboard#kb (see DASHBOARD_KB_ANCHOR).
  * Digest:  rendered into the daily digest email via buildKbDigestSection(),
@@ -127,48 +131,4 @@ export interface TaskTypeVolume {
   coverageRate: number;
 }
 
-export interface KbGrowthWidgetProps {
-  /** 30 daily entry counts for knowledge/base.jsonl, oldest first */
-  series: KbGrowthPoint[];
-  /** Top task types by volume, with per-type retrieval coverage */
-  taskTypes: TaskTypeVolume[];
-  /** Optional override of the rendered window (defaults to KB_WINDOW_DAYS) */
-  windowDays?: number;
-  /** Optional override of the poll interval (defaults to KB_GROWTH_REFRESH_MS) */
-  refreshMs?: number;
-  /** Optional override of the index that is polled (defaults to KB_INDEX_PATH) */
-  indexPath?: string;
-  /** Invoked when a zero-coverage row is clicked to open `kb ingest` */
-  onIngest?: (taskType: string) => void;
-}
-
-/** Builds the `kb ingest` invocation pre-filled for a task type. */
-export function buildKbIngestCommand(taskType: string): string {
-  return `kb ingest --task-type ${taskType} --source ${KB_INDEX_PATH}`;
-}
-
-/** Day-over-day delta of the trailing entry count; null when undefined. */
-function kbGrowthDelta(points: KbGrowthPoint[]): number | null {
-  if (points.length < 2) return null;
-  return points[points.length - 1].entryCount - points[points.length - 2].entryCount;
-}
-
-/* ------------------------------------------------------------------ */
-/* Knowledge Compounding                                              */
-/* ------------------------------------------------------------------ */
-
-/**
- * One day of the four Knowledge Compounding series.
- *
- * All rates are fractions in [0, 1]; all medians are per-task.
- */
-export interface KnowledgeCompoundingPoint {
-  /** ISO date (YYYY-MM-DD) */
-  date: string;
-  /** Series 1a — KB entries existing at end of day */
-  entryCount: number;
-  /** Series 1b — day-over-day change in entryCount */
-  entryDelta: number;
-  /** Series 2 — share of tasks that hit >=1 KB entry at prompt assembly */
-  hitRate: number;
-  /** Series 3a — median
+export interface KbGrowth

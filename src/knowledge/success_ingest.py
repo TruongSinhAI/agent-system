@@ -21,15 +21,37 @@ Pipeline
    a near-duplicate increments ``hit_count`` / ``last_hit_at`` instead of
    creating a new row.
 
+Automatic post-task hook
+------------------------
+``PostTaskIngestHook`` is wired into the task executor's completion callback so
+that every successful task immediately produces a structured knowledge entry
+capturing:
+
+    - task_type / intent
+    - the exact tool / agent chain used (ordered, with per-step status)
+    - the input signature (normalized, order-stable parameter digest)
+    - duration and token cost
+    - a one-line "why it worked" summary
+
+Entries are deduplicated by ``dedupe_key = sha1(task_type + tool_chain)``; a
+repeat of the same key increments ``seen_count`` (and refreshes
+``last_seen_at`` / rolling cost averages) instead of creating a new row. At
+96 tasks/day this yields ~96 entries/day, collapsing to far fewer distinct rows.
+
 Public API
 ----------
     ingest_success(task_record) -> kb_entry_id
     KBIngestWorker              -> background worker, batched every 60s
+    PostTaskIngestHook          -> synchronous completion callback
+    wire_completion_callback(executor, hook) -> executor
 
 Example
 -------
     kb = KnowledgeBase(conn)
     ingest_success(task_record, kb=kb)
+
+    hook = PostTaskIngestHook(kb)
+    wire_completion_callback(executor, hook)
 
     worker = KBIngestWorker(kb, batch_interval=60.0)
     worker.start()
@@ -41,6 +63,7 @@ Example
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import queue
 import re
@@ -62,6 +85,12 @@ DEFAULT_BATCH_MAX_SIZE = 64
 DEFAULT_QUEUE_MAXSIZE = 10_000
 
 KB_TABLE = "kb_entries"
+
+# Dedup key for the automatic post-task hook: sha1(task_type + tool_chain).
+DEDUPE_KEY_PREFIX = "ptk1"
+
+# Rolling-window fields kept on a duplicate hit.
+COST_EWMA_ALPHA = 0.25
 
 
 def _utcnow() -> datetime:
@@ -212,28 +241,4 @@ def _normalize_action(action: Any) -> Dict[str, Any]:
         ),
         "args_digest": _digest(_get(action, "args", "arguments", "params", "input")),
         "ok": bool(_get(action, "ok", "success", default=True)),
-        "attempt": int(_get(action, "attempt", "retry", default=1) or 1),
-    }
-
-
-def _normalize_artifact(artifact: Any) -> Dict[str, Any]:
-    if isinstance(artifact, Mapping):
-        return {
-            "kind": str(_get(artifact, "kind", "type", default="file") or "file"),
-            "uri": str(_get(artifact, "uri", "path", "location", default="") or ""),
-            "digest": _digest(_get(artifact, "content", "body", "text")),
-        }
-    return {"kind": "file", "uri": str(artifact), "digest": ""}
-
-
-def _normalize_correction(correction: Any) -> Dict[str, Any]:
-    if isinstance(correction, Mapping):
-        return {
-            "reason": str(_get(correction, "reason", "error", default="") or ""),
-            "step": _get(correction, "step", "index"),
-            "recovered": bool(_get(correction, "recovered", "ok", default=True)),
-        }
-    return {"reason": str(correction), "step": None, "recovered": True}
-
-
-def _digest(value: Any) -> str
+        "attempt": int(_get(action, "attempt", "retry

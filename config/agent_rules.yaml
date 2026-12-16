@@ -104,6 +104,23 @@ kb_non_failure_lesson:
             confidence     = 0.5
         # fires even though the task did not fail
 
+post_task_trace:
+  after_task:
+    mandatory: true
+    emit trace object on every completion:
+        task_type         = task.task_type
+        tool_chain        = task.tool_call_sequence
+        inputs_hash       = sha256(task.inputs)
+        duration_ms       = task.duration_ms
+        cost              = task.cost_usd
+        verified          = task.graded_outcome in [success, success_with_retry]
+        reuse_of_playbook = <matched playbook id | null>
+    if trace object missing OR any field absent:
+        log trace_missing: true with the missing field names
+        # non-blocking: do not fail the task, do not drop the result
+    if reuse_of_playbook is not null:
+        attribute the win to that playbook id in the trace record
+
 post_task_reflection:
   after_task:
     enabled: true
@@ -142,11 +159,4 @@ monthly_job: kb_prune
 ```
 
 - A mandatory pre-execution retrieval hook `pre_task_hook: kb_lookup` runs before planning: it queries the KB by `task_signature`, and if a runbook exists, injects it into the system prompt as `REFERENCE RUNBOOK (follow unless inputs differ)` and increments that runbook's `hits` counter; if nothing matches, `kb_miss: true` is set on the task record.
-- A mandatory `post_task_hook: kb_write` fires after every task to guarantee the write path never silently no-ops: it persists the completed trace to `data/kb/entries.jsonl`, logs `kb_write: true` with the entry id, and raises `kb_write_failed` if the write cannot be persisted.
-- A mandatory pre-flight retrieval step runs ahead of task execution: `retrieve: {source: knowledge/base.jsonl, top_k: 3, min_score: 0.65, inject_as: 'prior_context', log_fields: [retrieval_hit, retrieval_score, kb_entry_ids]}`, so every task starts with scored context from the base corpus and the hit flag, score, and entry IDs are always recorded.
-- A companion `retrieval_feedback` rule fires on task completion and writes back into the same record which entry IDs were actually used and whether they were helpful, closing the loop between retrieval and outcome.
-- If retrieval misses, the step logs `retrieval_miss: true` together with the raw task text, making the miss queue the next ingest target for the knowledge base.
-- A pre-flight rule runs before planning: it calls `kb.retrieve(task_signature, k=3)`, and any retrieved entry with `use_count >= 3` and `success_rate == 1.0` has its `tool_call_sequence` injected into the plan as a preferred template with `kb_hit: true` logged; when no entry matches, `kb_miss: true` is logged so retrieval gaps stay visible.
-- A writeback rule fires after any task that took more than 3 tool calls, used a fallback, or matched a task type absent from the index; it appends a structured entry to `data/kb/entries.jsonl` recording the trigger, the resolved approach, and the parameters that worked, with `confidence=0.5`.
-- The companion retrieval rule requires a top-3 KB lookup before every task starts, injecting matching entries as a `prior art` block and proceeding without injection when nothing matches.
-- A retrieval-and-cite rule runs before planning and queries the knowledge base by `task_signature`; if a matching entry with `hit_count >= 3` exists, its `winning_plan` is injected as a preferred plan prefix, and the agent must either follow that prefix or emit an
+- A mandatory `post_task_hook: kb_write` fires after every task to guarantee the write path never silently no-ops

@@ -16,6 +16,7 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote [--min-occurrences 3] [--min-success 1.0] [--dry-run]
     agent kb promote [--min-uses 3] [--min-success 0.9]
     agent kb promote [--min-uses 3] [--min-success 0.9] --dry-run
+    agent kb promote [--min-count 3] [--window 7d] [--dry-run]
     agent kb demote --stale-days 90
     agent kb prune --stale 90d
     agent kb prune --stale-days 90
@@ -121,3 +122,5 @@ Supporting flags for the windowed form:
 
     --window <d>            trace window to read from (default 7d)
     --min-occurrences <n>   minimum traces in
+
+`kb promote` has a fifth,
