@@ -177,9 +177,46 @@ outcome_schema:
         Signatures already at hit_count >= 3 are considered established and are
         not re-queued; promotion out of the queue is handled by
         `knowledge_promotion` below.
+    # (6) mandatory lesson: every completion emits one short lesson, so the
+    # knowledge base records what was learned even on routine successes.
+    require_outcome_note:
+      applies_when: task_completed
+      field: lesson
+      required: true
+      max_chars: 200
+      sentinel: no_lesson               # literal value when nothing was learned
+      enforce_by: post_task_hook
+      on_missing: block_close           # task cannot be closed without the field
+      on_over_length: truncate_and_flag
+      metric: lesson_coverage           # reported by `kb stats`
+      note: >
+        `lesson_coverage` is the share of completed tasks carrying a lesson
+        field; the `no_lesson` sentinel counts as coverage, so the metric
+        measures emission, not verbosity.
+    # (7) stale knowledge entries are surfaced for a human decision instead of
+    # being retained silently forever.
+    stale_entry_review:
+      applies_when: >
+        knowledge_entry.seen_count >= 5
+        AND knowledge_entry.last_used > 30 days ago
+      action: queue
+      queue: knowledge/stale_review.jsonl
+      decision: promote_or_prune        # human choice, never auto-applied
+      dedupe_key: knowledge_entry_id
+      on_duplicate: refresh_last_reviewed
+      fields:
+        - knowledge_entry_id
+        - task_signature
+        - seen_count
+        - last_used
+        - days_since_last_used
+        - queued_at
+      note: >
+        Staleness is a review trigger, not a deletion trigger; entries stay in
+        the base until a human promotes or prunes them.
 
 # -----------------------------------------------------------------------------
 # PRE-FLIGHT RULE
 # Runs before execution, after classification. Retrieves the top-2 matching
 # knowledge entries plus a task-type classifier; when confidence is low or
-# nothing matches, the task is flagged `
+# nothing matches, the task is flagged `<|im_end|>

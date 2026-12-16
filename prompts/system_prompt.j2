@@ -1,0 +1,16 @@
+{% if knowledge_context %}
+{%- set kb_entries = knowledge_context[:3] -%}
+{%- set kb_budget = 400 -%}
+{%- set kb_used = namespace(tokens=0) -%}
+RELEVANT PRIOR ART
+{% for entry in kb_entries %}
+{%- set entry_tokens = entry.text | split | length -%}
+{%- if kb_used.tokens + entry_tokens <= kb_budget %}
+{%- set _ = kb_used.__setitem__('tokens', kb_used.tokens + entry_tokens) -%}
+[kb:{{ entry.id }} x{{ entry.seen_count }}] {{ entry.text }}
+{% endif %}
+{%- endfor %}
+If you reuse an entry, cite its kb id in your final output; if a prior entry proved wrong for this case, state so explicitly.
+
+{% endif %}
+{{ task }}

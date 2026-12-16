@@ -66,34 +66,3 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
 
     python -m src.cli kb add --type procedure --task-type <name> --body '...'
         Operator-shaped write path: `--type` is the entry kind
-        (procedure|rule|fact, aliased by `--kind`), `--task-type <name>`
-        records the task family the entry applies to, and `--body '...'`
-        is the rule text. Writes one entry under `kb/entries/` with status
-        `candidate`, hit count zero, and a freshly minted id.
-
-    python -m src.cli kb list [--sort occurrences|recent|id] [--kind <kind>]
-                             [--limit N]
-        List stored entries without querying. `--sort occurrences` orders
-        by descending hit count (the default), `--sort recent` by
-        descending `updated_at`, and `--sort id` lexicographically by
-        entry id. `--limit` caps the listing.
-
-    python -m src.cli kb promote <entry_id> --kind rule [--signature <sig>]
-                             [--confidence 0.9]
-        Promote a high-hit run pattern into a durable rule: the entry's
-        kind is rewritten to `--kind`, its status moves from `candidate`
-        to `promoted`, an optional `--confidence` prior (e.g.
-        `--confidence 0.9`) is stamped onto the entry, and the promotion
-        is stamped with the current UTC time. Refuses to touch ids that
-        are not on disk.
-
-    python -m src.cli kb promote --signature <hash> --note "..."
-        Hand-write a rule straight from a trace, with no entry to promote.
-        `--signature <hash>` is the trace signature the rule is distilled
-        from and `--note "..."` is the rule body; the entry is written
-        with kind `rule`, status `promoted`, and a hit count of one so the
-        hand-authored rule is retrievable immediately.
-
-    python -m src.cli kb retire <entry_id>
-        Mark an entry `retired` so it drops out of retrieval and listing
-        defaults while its record stays on disk for audit. Id
