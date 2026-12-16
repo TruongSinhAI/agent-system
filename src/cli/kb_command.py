@@ -3,16 +3,13 @@
 
 Provides the ``kb`` subcommand group with the following verbs:
 
-  kb add <kind> <key> <value> [--tag T] [--steps-json <file>] [--json]
+  kb add --kind <kind> --text <text> [--tags a,b] [--key KEY] [--json]
                                         append a hand-written entry of the
                                         given ``kind`` (``procedure``,
                                         ``diagnostic``, ``heuristic``, …).
                                         ``<key>`` is the trigger key an
-                                        operator would type and ``<value>`` is
-                                        the body of the entry.  ``--steps-json``
-                                        points at a JSON file holding the
-                                        ordered step list (a list, or an object
-                                        with a ``steps`` key).
+                                        operator would type and ``<text>`` is
+                                        the body of the entry.
   kb ingest [--since 7d] [--dry-run] [--json]
                                         backfill the KB from historical task
                                         logs: replay every task recorded in the
@@ -34,9 +31,11 @@ Provides the ``kb`` subcommand group with the following verbs:
                                         highest-value live entries; always
                                         prints a one-line summary (total
                                         entries, top 3 by hits).
-  kb list [--kind procedure] [--sort hits|recent|alpha] [--limit 20] [--json]
+  kb list [--kind procedure] [--sort hits|created_at|recent|alpha] [--limit 20] [--json]
                                         tabular dump of live entries with kind,
                                         hit count, confidence and age.
+                                        ``--sort created_at`` orders by creation
+                                        time (newest first).
   kb stats [--json]                     entry count, kind distribution,
                                         coverage by ``task_type`` (how many
                                         entries serve each task type), oldest
@@ -45,7 +44,10 @@ Provides the ``kb`` subcommand group with the following verbs:
                                         the index), top-10 entries by hits,
                                         average hits per entry and the count of
                                         stale entries unused for more than
-                                        30 days.
+                                        30 days.  Also reports the last write
+                                        date and prints a one-line warning when
+                                        the index has held zero entries for more
+                                        than 48 hours.
   kb prune [--stale-days 30] [--older-than 90d] [--min-hits 1] [--dry-run] [--json]
                                         archive low-value entries to
                                         ``kb_archive/`` and drop them from the
@@ -56,11 +58,24 @@ Provides the ``kb`` subcommand group with the following verbs:
                                         additionally archives every entry whose
                                         last retrieval is older than that
                                         window, regardless of hit count.
-  kb export [--format json|md|markdown] [--out PATH]
+  kb promote <id> [--bump 0.05] [--json]
+                                        bump the confidence of a live entry and
+                                        mark it as operator-validated.
+  kb retire <id> [--json]
+                                        soft-delete a live entry: it is flagged
+                                        ``retired`` and excluded from search,
+                                        list and stats, but kept in the index so
+                                        it can be restored.
+  kb export [--format json|md|markdown] [--out PATH] [--json PATH]
                                         write the knowledge base as JSON or as
                                         a human-readable ``KNOWLEDGE.md``.
                                         ``markdown`` is accepted as an alias of
-                                        ``md``.
+                                        ``md``; ``--json out.json`` is an alias
+                                        for ``--format json --out out.json``.
+  kb import <file> [--dry-run] [--json]
+                                        load a previously exported JSON dump
+                                        back into the index, merging by entry id
+                                        and preserving newer local revisions.
   kb status [--json]
                                         one-shot health report: live entry
                                         count (and per-kind breakdown), when the
@@ -72,7 +87,7 @@ Provides the ``kb`` subcommand group with the following verbs:
                                         union of distilled rules and raw trace
                                         records; each hit reports its source
                                         (``rule`` or ``trace``) and score.
-  kb promote <trace_id> --to rule [--json]
+  kb promote-trace <trace_id> --to rule [--json]
                                         manually promote a recorded trace into a
                                         first-class rule: the trace's steps and
                                         outcome are lifted into a rule entry in
@@ -89,7 +104,9 @@ with ``KB_INDEX_PATH``).  Archived entries are written to ``kb_archive/`` as
 
 The group is registered by :func:`register_kb` and is wired into the shared
 argparse entrypoint by :func:`register_all`, alongside the existing
-``ingest``, ``rules``, ``trace`` and ``doctor`` command groups.
+``ingest``, ``rules``, ``trace`` and ``doctor`` command groups.  Click-based
+entrypoints wire the same group in via
+``src/cli/main.py:register(kb_command)``.
 """
 
 from __future__ import annotations
@@ -111,6 +128,7 @@ KB_DISTILL_STATE = Path(os.environ.get("KB_DISTILL_STATE", "data/knowledge/disti
 
 _BM25_K1 = 1.5
 _BM25_B = 0.75
+_EMPTY_INDEX_WARN_AFTER = timedelta(hours=48)
 
 
 # --------------------------------------------------------------------------- #
@@ -120,8 +138,4 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _parse_age(value: str) -> timedelta:
-    """Parse a duration such as ``7d``, ``90d``, ``12h`` or ``30m``."""
-    value = str(value).strip().lower()
-    if not value:
-       
+def _

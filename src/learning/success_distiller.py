@@ -122,6 +122,33 @@ Exposed on the CLI as:
 
     kb distill --since 24h
     kb promote --id <uuid>
+
+Post-task success-pattern hook
+------------------------------
+
+`on_task_completed()` runs on EVERY completed task (not only failures) and
+writes a `success_pattern` knowledge entry to the KB:
+
+    {
+      "id":                str (uuid4),
+      "kind":              "success_pattern",
+      "intent_signature":  str,   # normalized prompt, IDs/paths/numbers masked
+      "tool_sequence":     list[str],
+      "params":            dict,
+      "artifact":          str,   # final artifact path
+      "created_at":        str (ISO-8601 UTC),
+      "hits":              0,
+      "confidence":        0.5
+    }
+
+The `intent_signature` is derived from the task prompt with UUIDs, hex ids,
+filesystem paths and numbers masked, so semantically identical prompts collapse
+onto one signature. The one-line 'what worked' summary is produced by a cheap
+model call (`cheap_model_summarize`) and stored under `params["what_worked"]`.
+
+The hook is invoked asynchronously after the success callback in
+`src/agent/runner.py` and never blocks task completion, and it is capped at
+ONE write per unique `intent_signature` per UTC day.
 """
 
 import atexit
@@ -150,4 +177,18 @@ log = logging.getLogger("success_distiller")
 KB_PATH = Path(os.environ.get("SUCCESS_DISTILLER_KB_PATH", "knowledge_base/entries.jsonl"))
 EMBEDDING_DIM = int(os.environ.get("SUCCESS_DISTILLER_EMBED_DIM", "256"))
 SIMILARITY_THRESHOLD = float(os.environ.get("SUCCESS_DISTILLER_SIM_THRESHOLD", "0.92"))
-BASE_CONFIDENCE = float(os.environ.get("SUCCESS_DISTILLER_BASE_CONFIDENCE", "0.55
+BASE_CONFIDENCE = float(os.environ.get("SUCCESS_DISTILLER_BASE_CONFIDENCE", "0.55")
+
+# --------------------------------------------------------------------------- #
+# Post-task success-pattern hook
+# --------------------------------------------------------------------------- #
+
+SUCCESS_PATTERN_KIND = "success_pattern"
+SUCCESS_PATTERN_CONFIDENCE = 0.5
+SUCCESS_PATTERN_MAX_WRITES_PER_SIGNATURE_PER_DAY = 1
+
+# Masking rules applied to the raw prompt before hashing it into an intent
+# signature. Order matters: UUIDs/hex ids before bare numbers, absolute paths
+# before relative ones.
+_INTENT_MASK_RULES: Tuple[Tuple[re.Pattern, str], ...] = (
+    (re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-f
