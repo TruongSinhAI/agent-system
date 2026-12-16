@@ -1,0 +1,57 @@
+# Auto-Promotion Rules
+
+## 1. Promotion (candidate → `data/knowledge/base.json`)
+
+A candidate heuristic is promoted automatically when **all** of the following hold:
+
+- `support >= 5`
+- `confidence >= 0.8`
+- `rejected == false` (never rejected in any prior task)
+
+On promotion, the entry is written to `data/knowledge/base.json` with:
+
+```json
+{
+  "id": "<heuristic-id>",
+  "task_type": "<task_type>",
+  "rule": "<heuristic text>",
+  "support": <int>,
+  "confidence": <float>,
+  "status": "auto",
+  "promoted_at": "<ISO-8601 timestamp>",
+  "contradictions": 0
+}
+```
+
+## 2. Demotion (`auto` → `stale`)
+
+An entry with `status: "auto"` is demoted when it is contradicted by **2 subsequent tasks**.
+
+Contradiction detection: the soft_failure detector emits `fallback_path` events; a `fallback_path` event whose `task_type` matches the entry's `task_type` counts as one contradiction.
+
+- `contradictions >= 2` → set `status: "stale"`.
+- Stale entries are **not injected** into context blocks.
+- Stale entries are retained in `base.json` for history and are not re-promoted unless re-earned by a new candidate pass.
+
+## 3. Injection cap
+
+Injected `auto` entries are capped at **20% of the total injected block**.
+
+- Human-reviewed entries (`status: "reviewed"` or equivalent) always have priority and are placed first.
+- If the candidate `auto` set exceeds the cap, entries are selected by descending `confidence`, then descending `support`.
+- The cap is recomputed per injection, per block.
+
+## 4. Audit log
+
+Every promotion and demotion is appended to `data/knowledge/audit.log`, one line per event:
+
+```
+<PROMOTE|DEMOTE> <ISO-8601 timestamp> <heuristic-id> <task_type> status=<auto|stale> support=<int> confidence=<float> contradictions=<int> reason=<support>=<n>,<confidence>=<x>,<never_rejected>|<fallback_path_contradictions>=<n>
+```
+
+Example:
+
+```
+PROMOTE 2024-01-01T00:00:00Z h-0042 retry_on_timeout retryable=true support=7 confidence=0.91 contradictions=0 reason=support=7,confidence=0.91,never_rejected
+DEMOTE  2024-01-09T00:00:00Z h-0042 retry_on_timeout support=7 confidence=0.91 contradictions=2 reason=fallback_path_contradictions=2
+```

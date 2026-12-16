@@ -1,71 +1,49 @@
-`kb distill` — candidate knowledge promotion
---------------------------------------------
-
-``kb distill [--days 7] [--min-occurrences 3]``
-scans the task-outcome log for the last N days (default 7) and emits
-candidate knowledge entries for recurring patterns.
-
-Implementation:
-
-1. read the task-outcome log;
-2. cluster tasks by normalized intent using embedding similarity
-   (threshold ``0.82``);
-3. for any pattern seen ``>= --min-occurrences`` times, emit a candidate
-   entry with fields: pattern signature, canonical step sequence, tools
-   used, average duration and average tokens, and a one-line heuristic;
-4. write candidates to ``knowledge/candidates.jsonl``.
-
-Print a summary table of the top clusters by frequency.
-
-Curation is done with the ``promote``/``reject`` subcommand:
-
-    kb promote <id>
-    kb reject <id>
-
-``kb promote <id>`` moves a curated candidate from
-``knowledge/candidates.jsonl`` into ``knowledge/base.jsonl``;
-``kb reject <id>`` discards it.
-
-``kb distill`` — playbook distillation from patterns
+`kb distill` — trace mining into the knowledge base
 ----------------------------------------------------
 
-``kb distill [--min-hits 3] [--window 30d]``
+``kb distill [--since 7d] [--min-support 3] [--dry-run]``
 
-Reads ``knowledge/patterns.jsonl``, restricts entries to those inside the
-``--window`` lookback (default ``30d``), and groups them by ``task_type``.
-For every group whose ``hit_count >= --min-hits`` (default 3) it writes a
-distilled playbook to ``knowledge/playbooks/<task_type>.md``.
-
-Each playbook contains:
-
-* the canonical prompt template for that task type;
-* the most common successful tool chain (by observed success rate);
-* median and p95 duration;
-* observed failure modes.
-
-``kb distill`` — trace mining into the knowledge base
------------------------------------------------------
-
-``kb distill [--traces 200] [--since 7d] [--apply] [--dry-run]``
-
-Mines the last N successful task traces (default 200) and writes distilled
-knowledge entries into the KB.
+Mines successful task traces and emits candidate knowledge entries.
 
 Implementation:
 
-1. read traces from ``traces/*.jsonl``;
-2. cluster by task-type signature (normalized prompt embedding +
-   tool-call sequence);
-3. for clusters with ``>= 3`` occurrences, emit an entry with fields
-   ``{pattern, winning_tool_sequence, avg_latency, avg_tokens,
-   success_count, sample_trace_ids, created_at}``;
-4. dedupe against the existing KB via cosine similarity ``> 0.92``;
-5. print a diff table and require ``--apply`` to commit.
+1. read traces from ``data/traces/*.json``;
+2. keep only successful tasks, restricted to those newer than the
+   ``--since`` window (default ``7d``);
+3. group by the tuple ``(task_type, tool_sequence,
+   normalized_input_signature)``;
+4. for any cluster with support ``>= --min-support`` (default 3) emit a
+   candidate knowledge entry:
+
+   ``{id, kind: 'heuristic', claim: '<one-sentence rule derived from the dominant tool sequence>', evidence: [task_ids], support, confidence: support/total_in_cluster, created_at, status: 'pending_review'}``;
+
+5. write candidates to ``data/knowledge/candidates.jsonl``;
+6. print a table of the emitted candidates (id, task type, support,
+   confidence, claim).
 
 Flags:
 
-* ``--dry-run`` — compute and print the diff table without committing;
-* ``--since 7d`` — restrict mining to traces newer than the given window.
+* ``--since 7d`` — restrict mining to traces newer than the given window;
+* ``--min-support 3`` — minimum cluster support required to emit a
+  candidate;
+* ``--dry-run`` — compute the clusters and print the table without
+  writing to ``data/knowledge/candidates.jsonl``.
+
+Curation
+--------
+
+Two companion subcommands curate the candidate pool:
+
+    kb promote <id>
+    kb reject <id> --reason <text>
+
+``kb promote <id>`` moves the candidate with that id from
+``data/knowledge/candidates.jsonl`` into ``data/knowledge/base.json``.
+
+``kb reject <id> --reason <text>`` discards the candidate and appends a
+record to ``data/knowledge/rejections.jsonl`` containing the id, the
+claim, and the supplied ``--reason``, so that the same claim is not
+re-proposed by later ``kb distill`` runs.
 
 ``kb stats``
 ------------
@@ -80,5 +58,5 @@ Flags:
 Registration
 ------------
 
-Both ``distill`` and ``stats`` are registered in the main CLI entrypoint
-alongside the existing commands.
+``distill``, ``promote``, ``reject`` and ``stats`` are registered in the
+main CLI entrypoint alongside the existing commands.

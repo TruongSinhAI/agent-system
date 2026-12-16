@@ -154,4 +154,19 @@ panels are available via ``--widget throughput --format json``, which
 emits a single JSON object keyed by the panel names above; ``json`` is
 the only supported format for that flag and any other value raises
 ``ValueError``.
-"""
+
+ThroughputAndCostWidget
+-----------------------
+
+``ThroughputAndCostWidget`` renders three panels from the same
+``data/telemetry/`` log:
+
+``throughput_hourly_with_mean``
+    Tasks-per-hour sparkline for the trailing 24 hours (24 hourly
+    buckets, oldest first) with a 7-day mean overlay drawn as a dashed
+    line on the same x-axis, so a spike can be read against the
+    trailing baseline.
+``latency_and_cost``
+    Median and p95 task duration alongside the mean token cost per
+    task, each annotated with a week-over-week delta arrow
+    (``up`` / ``down`` /
