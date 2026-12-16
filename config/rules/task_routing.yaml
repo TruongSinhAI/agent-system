@@ -30,6 +30,23 @@ on_task_start: kb_retrieval_first
         - set: task.kb_guided=false
     - set: order=before_execution
 
+on_task_start: kb_prior_learnings
+  condition: before_execution and task.type defined and task.tags defined
+  actions:
+    - query: KnowledgeStore.query
+      key: task.type
+      tags: task.tags
+      limit: 3
+      rank: relevance
+    - inject: results
+      as: "## Prior learnings"
+      into: planner.prompt
+      max_tokens: 500
+  fallback:
+    condition: matches < 2
+    actions:
+      - log: kb_gap:<task_type>
+
 counters: kb_routing
   cadence: daily
   metrics:

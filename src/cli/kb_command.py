@@ -3,13 +3,14 @@
 
 Provides the ``kb`` subcommand group with the following verbs:
 
-  kb add --kind <kind> --text <text> [--tags a,b] [--key KEY] [--json]
+  kb add "<insight>" [--tags a,b] [--type <task_type>] [--kind procedure]
                                         append a hand-written entry of the
                                         given ``kind`` (``procedure``,
                                         ``diagnostic``, ``heuristic``, …).
-                                        ``<key>`` is the trigger key an
-                                        operator would type and ``<text>`` is
-                                        the body of the entry.
+                                        ``<insight>`` is the body of the entry,
+                                        ``--tags`` attaches comma-separated
+                                        tags and ``--type`` records the task
+                                        type the insight serves.
   kb ingest [--since 7d] [--dry-run] [--json]
                                         backfill the KB from historical task
                                         logs: replay every task recorded in the
@@ -34,12 +35,15 @@ Provides the ``kb`` subcommand group with the following verbs:
   kb list [--kind procedure] [--sort hits|created_at|recent|alpha] [--limit 20] [--json]
                                         tabular dump of live entries with kind,
                                         hit count, confidence and age.
-                                        ``--sort created_at`` orders by creation
-                                        time (newest first).
+                                        ``--sort hits`` orders by hit count
+                                        (descending); ``--sort created_at``
+                                        orders by creation time (newest first).
   kb stats [--json]                     entry count, kind distribution,
-                                        coverage by ``task_type`` (how many
-                                        entries serve each task type), oldest
-                                        and newest entry, duplicate rate
+                                        top tags, hit-rate (entries with at
+                                        least one retrieval as a share of the
+                                        index), coverage by ``task_type`` (how
+                                        many entries serve each task type),
+                                        oldest and newest entry, duplicate rate
                                         (near-identical entries as a share of
                                         the index), top-10 entries by hits,
                                         average hits per entry and the count of
@@ -58,6 +62,8 @@ Provides the ``kb`` subcommand group with the following verbs:
                                         additionally archives every entry whose
                                         last retrieval is older than that
                                         window, regardless of hit count.
+                                        ``--dry-run`` reports the entries that
+                                        would be archived without writing.
   kb promote <id> [--bump 0.05] [--json]
                                         bump the confidence of a live entry and
                                         mark it as operator-validated.
@@ -114,6 +120,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -129,13 +136,4 @@ KB_DISTILL_STATE = Path(os.environ.get("KB_DISTILL_STATE", "data/knowledge/disti
 _BM25_K1 = 1.5
 _BM25_B = 0.75
 _EMPTY_INDEX_WARN_AFTER = timedelta(hours=48)
-
-
-# --------------------------------------------------------------------------- #
-# helpers
-# --------------------------------------------------------------------------- #
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _
+_TOKEN_RE = re.compile(r"[a-z0-9_]+")
