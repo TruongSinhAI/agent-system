@@ -50,3 +50,21 @@ Every completed task is tagged with a `task_type` classifier so retrieval can be
 - `infra_ops`
 
 The tag is written to the task record on completion and to any KB entry created by the Post-Execution Rule. When `kb search` is called for a task whose type is known, the query is scoped to that `task_type`; unscoped search is used only when the type is unknown or the scoped search returns no results.
+
+## Near-Miss Detection Rule
+
+After a task completes, evaluate it for near-miss signals. Flag the task as `near_miss` if **any** of the following hold:
+
+- `tool_calls_count > 1.5x` the median `tool_calls_count` for that `intent_class`
+- any step returned a non-fatal warning
+- any retry occurred during execution
+
+A flagged task is routed to the knowledge writer with `signal: weak`, so it is stored but weighted lower than clean successes. Clean successes (no flag) are written with the default signal and retain full weight in retrieval ranking.
+
+## Promoted Pattern Preference
+
+```
+prefer_promoted_patterns: true
+```
+
+With this flag set, the planner consults promoted KB entries before free-form planning. Promoted entries are those that have been elevated by the knowledge writer; they are considered first, ahead of unpromoted and `signal: weak` entries, and free-form decomposition is emitted only when no promoted entry applies.
