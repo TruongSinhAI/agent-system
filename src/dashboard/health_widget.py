@@ -35,6 +35,9 @@ exposes them through five surfaces:
     below, with ``--json`` for monitoring capture.
   * CLI  -- ``dashboard``, the four-panel health view described below, with
     ``--format json`` for external monitoring.
+  * CLI  -- ``dashboard``, the single terminal/HTML panel described below,
+    with four widgets, ``--refresh 60s`` auto-refresh and a weekly markdown
+    digest written to ``reports/weekly.md``.
   * UI   -- :func:`render_health_widget`, the dashboard panel body.
 
 Integrity signals implemented:
@@ -156,3 +159,6 @@ carries a recommended action string, for example:
   kb_growth      -> "seed one knowledge entry from today's near miss"
 
 The widget exits 1 when
+
+Dashboard (single terminal/HTML panel, four widgets)
+------------------------------------------------

@@ -98,27 +98,39 @@ series is written alongside the existing totals rather than replacing them: the
 daily rollups remain the source of truth for "Total tasks today / Success rate",
 and the hourly buckets are what explain *why* those numbers moved.
 
-MetricsCollector
+Near-miss telemetry
 
-`MetricsCollector` is the object that owns the per-task stream and the
-append-only JSONL writer. It is constructed once per process with a data
-directory and exposes four operations:
+A green run is not the end of the signal: a task that passes on the ninth
+retry, or that passes while spending forty times its usual token budget, is a
+near-miss, and the success counter throws all of that away. The near-miss layer
+therefore records the same per-task signals on *success* as on failure --
+wall-clock latency, retry/redo count, token cost, number of tool calls -- plus
+a post-hoc self-rated confidence score in the 0-1 range that the agent
+attaches once the task body has returned. Confidence is self-rated, not
+verifier-derived, which is exactly why it is kept separate from
+`validation_score`: it is the model's own estimate of how much the run was
+worth, and it is the field that surfaces the tasks that passed but barely.
 
-* `record(record: TaskTelemetryRecord)` -- appends the record to the in-memory
-  per-task buffer, pushes `duration_ms` into the rolling latency histogram, and
-  accumulates `token_cost` / `cost_usd`, `tool_calls_made` and `retry_count`
-  into the per-`task_type` counters.
-* `flush()` -- serialises the buffered records to `metrics/daily/YYYY-MM-DD.jsonl`
-  (one JSON object per line, appended, never rewritten) and updates the in-place
-  daily rollup, then clears the buffer.
-* `window(days: int)` -- reads back the trailing `days` of
-  `metrics/daily/*.jsonl` and returns the aggregated view used by the CLI:
-  throughput, success rate, mean latency, `p50_ms`, `p95_ms`, `p99_ms`,
-  `avg_tokens_in`, `avg_tokens_out`, `avg_retries`, `avg_tool_calls_made`,
-  `total_cost_usd`, `cost_per_task` and the top-5 slowest task types.
-* `daily_report(date: str)` -- returns the rollup for a single day, used by the
-  daily report job.
+Near-miss rows are persisted to `data/metrics/task_log.jsonl`, one JSON object
+per line, appended and never rewritten, with the schema:
 
-Daily files
+    {
+      "task_id":     str,   # matches TaskTelemetryRecord.task_id
+      "ts":          str,   # ISO-8601, UTC, completion time
+      "duration_ms": int,   # wall-clock latency of the task body
+      "retries":     int,   # retry/redo count, including the final attempt
+      "tokens":      int,   # prompt + completion tokens spent
+      "tool_calls":  int,   # number of tool invocations made
+      "confidence":  float, # post-hoc self-rated confidence, 0.0 - 1.0
+      "outcome":     str    # "success" | "failure"
+    }
 
-Records land in `metrics/daily/YYYY-MM-DD.jsonl`, one file per UTC day, named
+`outcome` is written on every row, so a successful task is never dropped from
+the log; filtering to `outcome == "success"` is what makes the near-miss view
+a subset of the same stream rather than a second, independently maintained
+counter.
+
+`metrics summarize --window 7d`
+
+The layer is exposed through `metrics summarize --window 7d`, which reads the
+trailing 7 days of `data/metrics/task

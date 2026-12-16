@@ -181,20 +181,4 @@ logged. Never invent a KB entry that was not returned by retrieval.
 
 <!--
   Runtime-injected block, populated from kb/candidates.jsonl.
-  Regenerated on every `kb promote`; do not edit by hand.
--->
-
-{{LEARNED_PLAYBOOKS}}
-
-Select the top 5 rules by evidence count and render each as:
-
-```
-For <task_type>: <instruction> (observed N times, avg <duration>ms)
-```
-
-Cap the block at ~400 tokens. Regenerate on each `kb promote` so the prompt stays
-current without manual editing.
-
-## Mandatory closing lesson block
-
-This block is the last thing you emit
+  Regenerated on every `kb promote
