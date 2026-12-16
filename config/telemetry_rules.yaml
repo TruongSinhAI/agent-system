@@ -33,8 +33,16 @@
 # repair, blew its step budget, or ran > 3x its trailing median duration.
 # Soft failures are routed into the same 7-day failure report and into the
 # `learn distill` input stream, and the report command accepts `--include-soft`.
+#
+# NOTE (v9): 100% success_rate is treated as a saturated, uninformative metric,
+# so soft-failure detection is promoted to a full rule set. A task is flagged
+# `degraded` when retries > 0, wall_time > p95 of its category, token_cost >
+# 2x the category median, the output validation score < 0.8, or the task took
+# a fallback path. The daily report now emits success_rate, degraded_rate,
+# p50/p95 latency per task category, and cost per successful task, and pages
+# when degraded_rate > 10% even while success_rate stays at 100%.
 
-schema_version: 8
+schema_version: 9
 
 task_record:
   required_fields:
@@ -70,6 +78,12 @@ task_record:
       - schema_repaired
       - step_budget_exceeded
       - duration_over_median
+    degraded_reason:
+      - retries_gt_zero
+      - wall_time_over_p95
+      - token_cost_over_median
+      - validation_score_below_threshold
+      - fallback_path_used
 
   fields:
     task_id:
@@ -113,8 +127,9 @@ task_record:
       description: >
         End-to-end wall-clock duration of this task. Must be present on every
         record; a record without it is rejected at ingest. Compared against the
-        per-task_type rolling p50 by the slow-path alert, and against 3x the
-        trailing median by `rules.soft_failure`.
+        per-task_type rolling p50 by the slow-path alert, against 3x the
+        trailing median by `rules.soft_failure`, and against the per-category
+        rolling p95 by `rules.soft_failure.wall_time_over_p95`.
     tokens_in:
       type: integer
       unit: tokens
@@ -133,7 +148,9 @@ task_record:
       description: >
         Number of retries attempted before the terminal outcome. Any value
         greater than zero fires the near-miss alert and, per
-        `rules.soft_failure`, marks the task as a soft_failure.
+        `rules.soft_failure`, marks the task as a soft_failure. Under v9 any
+        value greater than zero also flags the task `degraded` via
+        `retries_gt_zero`.
     tool_call_count:
       type: integer
       unit: calls
@@ -147,8 +164,4 @@ task_record:
       required: true
       description: >
         De-duplicated set of distinct tools invoked by this task. Derived from
-        tool_sequence; must be present on every record. Used for per-task_type
-        tool-breadth baselines and for near-miss clustering.
-    validation_result:
-      type: enum
-      values: [pass
+        tool_sequence; must be present on every record. Used for per-task

@@ -1,6 +1,7 @@
 {% if kb_context %}Prior successful approaches for similar tasks:
 {% for e in kb_context %}- {{ e.summary }} (used {{ e.seen_count }}x, avg {{ e.duration_ms }}ms)
 {% endfor %}{% else %}No prior entries match this task; proceed with standard planning and record the trajectory on completion.{% endif %}
+{% if kb_entries %}### Relevant prior solutions (ranked by hit_count) {% for e in kb_entries | selectattr('signature', 'similar', task_signature) | sort(attribute='hit_count', reverse=true) | list[:3] %}[{{ loop.index }}] {{ e.signature }}: {{ e.steps | join(' -> ') | truncate(120, true) }} (used {{ e.hit_count }}x){% endfor %} If you follow one of these, cite it as [n]; if none apply, say 'no prior match' so the entry can be harvested.{% endif %}
 Prefer the shortest recorded tool sequence among retrieved entries unless the task requires otherwise. Note any deviation from a retrieved entry in the final result so it gets recorded.
 {% if kb_hits %}### Relevant prior knowledge (score >= 0.35)
 {% for e in kb_hits %}- [{{ e.task_type }}] {{ e.output_summary }}

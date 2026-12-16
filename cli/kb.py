@@ -2,7 +2,7 @@
 
 A `kb` CLI subcommand group is registered in the main argparse entrypoint
 (cli/main.py) alongside the existing command groups, and exposes the following
-five subcommands:
+eleven subcommands:
 
 - `kb add --intent "..." --solution "..." [--tags a,b]` — manual capture: appends
   a new entry to `entries.jsonl`, recording the intent, the solution and the
@@ -28,6 +28,26 @@ five subcommands:
   candidate is promoted into `rules/active.md` (appending the rule body and
   recording the promotion in the rule's front matter) instead of only being
   written to `rules/candidates/`.
+- `kb harvest [--days N] [--dry-run]` — backfills entries from the execution
+  logs, replaying the trailing `--days` window of traces into the store; under
+  `--dry-run` it reports what would be appended without writing anything.
+- `kb list [--category X] [--sort hits]` — lists stored entries, optionally
+  filtered by `--category` and ordered by `--sort` (`hits` orders by
+  `hit_count`, otherwise by recency), one row per entry with id, intent and hit
+  count.
+- `kb show <id>` — prints the full stored document for a single entry,
+  including its tags, source task ids, confidence and prompt template.
+- `kb prune --stale-days 90` — archives entries with `hit_count` == 0 whose
+  `last_seen` is older than `--stale-days` (default 90), moving them out of
+  `entries.jsonl` into the archive.
+- `kb merge <id1> <id2>` — folds two entries into one: the surviving entry
+  keeps the union of tags and source task ids and the summed hit count, and the
+  other id is dropped.
+- `kb export --format json|md` — dumps the whole store as a JSON array or as
+  markdown for handoff and review.
+
+Every subcommand writes to the same store as collector.py and prints a
+one-line summary of the entries added/merged/pruned.
 
 `kb search` is wired into the task-planning stage: before the planner prompt is
 assembled, the stage calls the same retrieval routine with the task statement as
@@ -35,7 +55,7 @@ the query, and the top-3 matching entries (plus every pinned entry) are
 prepended to the planner context.
 
 Every subcommand accepts `--json`, which suppresses the human-readable table and
-emits the same payload as a single JSON document on stdout, so all five
+emits the same payload as a single JSON document on stdout, so all eleven
 subcommands can be driven directly from agents and shell pipelines. On success
 each subcommand prints a single one-line summary (or the JSON document under
 `--json`) and exits non-zero on error. The group is registered in the same
@@ -64,7 +84,10 @@ schema:
 `hit_count`/`last_hit_at` on the entries it returns; `kb stats` only reads it;
 `kb promote` reads it and flips `pinned` on the named entry in place; `kb distill`
 reads it and writes only under `rules/` (candidates by default, plus
-`rules/active.md` under `--apply`), never mutating `entries.jsonl`.
+`rules/active.md` under `--apply`), never mutating `entries.jsonl`; `kb harvest`
+appends the backfilled entries; `kb list`, `kb show` and `kb export` only read
+it; `kb prune` moves the archived entries out of it; and `kb merge` rewrites the
+two named entries in place.
 
 Each stored entry also carries a canonical prompt template with `{{slots}}`
 derived from the observed args of the traces it was mined from, so retrieval can
