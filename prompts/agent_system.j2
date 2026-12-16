@@ -1,3 +1,9 @@
+{% if knowledge_entries %}### Proven playbooks (ranked)
+{% for e in knowledge_entries %}[{{ e.id }} | used {{ e.seen_count }}x | conf {{ e.confidence }}] {{ e.summary }}
+{% endfor %}
+Prefer the highest-seen playbook unless it conflicts with the current task constraints. Cite the id you followed as `kb:<id>` in your final answer.{% else %}### No playbooks available
+No prior trajectory matches this task. Proceed with the safest approach and emit a kb_candidate block.{% endif %}
+Cap at 5 entries and 800 tokens total, truncating by score.
 {% if kb_hits %}### Relevant prior playbooks (ranked by confidence) {% for p in kb_hits %}- [{{p.confidence}}] {{p.signature}}: {{p.winning_steps|render}} (n={{p.success_count}}) {% endfor %}{% endif %}
 
 kb_hits = kb.search(query=task_text, k=3, min_confidence=0.6)

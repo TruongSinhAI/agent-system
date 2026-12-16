@@ -1,11 +1,20 @@
 ```python
 """Terminal dashboard CLI command.
 
-Renders four panels beyond the current totals:
-  1. latency p50/p95 per task type
-  2. token cost per task type with week-over-week delta
-  3. KB retrieval hit-rate trend
-  4. 'no-signal' warning when failures == 0 for 7+ days
+`metrics dashboard` renders a terminal panel (and, with `--html PATH`, an
+optional HTML report) built from five widgets:
+
+  1. throughput sparkline of tasks/hour over the last 24h
+  2. latency p50/p95/p99 per task type
+  3. retry-and-recovery count (tasks that succeeded only after a retry)
+  4. token cost per successful task, trended week-over-week
+  5. knowledge retrieval hit rate (% of tasks where a KB entry was injected
+     and actually used)
+
+The old single-line "Success rate: 100.0%" headline is replaced by a
+composite Quality Index:
+
+    QI = 0.4 * (1 - retry_rate) + 0.3 * latency_score + 0.3 * kb_hit_rate
 
 `metrics quality` adds a leading-indicator widget. Because the failure rate
 is saturated at 0%, lagging signals (failure counts, error totals) carry no
@@ -27,16 +36,22 @@ existing monitoring.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import statistics
 import sys
-from datetime import date, timedelta
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 NO_SIGNAL_DAYS = 7
 TREND_DAYS = 14
 SPARK_DAYS = 7
 SILENT_FAILURE_MS = 100.0
+THROUGHPUT_HOURS = 24
+
+# Composite Quality Index weights (must sum to 1.0).
+QI_WEIGHTS = {"retry": 0.4, "latency": 0.3, "kb": 0.3}
+QI_BANDS = {"green": 0.85, "amber": 0.60}
 
 _SPARK = "▁▂▃▄▅▆▇█"
 
@@ -48,9 +63,12 @@ THRESHOLDS: Dict[str, Dict[str, float]] = {
     "tokens_per_task_delta_pct": {"amber": 25.0, "red": 50.0},
     "tool_calls_per_task": {"amber": 6.0, "red": 10.0},
     "silent_failures": {"amber": 1, "red": 3},
+    "kb_hit_rate": {"amber": 0.70, "red": 0.40},
+    "quality_index": {"amber": 0.60, "red": 0.40},
 }
 
 FLAGS = ("green", "amber", "red")
+_FLAG_CHAR = {"green": "●", "amber": "●", "red": "●"}
 
 
 # --------------------------------------------------------------------------
@@ -74,4 +92,10 @@ def _daily_buckets(
 ) -> Dict[date, List[Dict[str, Any]]]:
     buckets: Dict[date, List[Dict[str, Any]]] = {}
     for run in runs:
-        buckets.setdefault(run["day"], []).
+        buckets.setdefault(run["day"], []).append(run)
+    return {today - timedelta(days=i): buckets.get(today - timedelta(days=i), [])
+            for i in range(days - 1, -1, -1)}
+
+
+def _hourly_buckets(
+    runs

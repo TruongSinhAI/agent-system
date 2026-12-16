@@ -45,6 +45,71 @@ failed task by the failure collector alone.  As with the reflection hook, the
 call is non-blocking: the entry is pushed to the in-process buffer and flushed
 on a batch boundary, so the completion path performs no synchronous KB write.
 
+SuccessTraceCollector
+---------------------
+A third collector, :class:`SuccessTraceCollector`, runs on **every** completed
+task — success or failure — and writes a richer record to the knowledge base
+than the pattern collector does.  Where the pattern collector keeps only the
+shape of the run, this one keeps the shape plus its cost and a short account of
+what made it work::
+
+    {
+        "task_signature":  "<normalised intent + tool call sequence>",
+        "tools_used":      ["<tool or API>", ...],
+        "total_latency_ms": <int>,
+        "token_cost":       <int>,
+        "retry_count":      <int>,
+        "what_worked":     "<1-3 sentence summary of the strategy that succeeded>"
+    }
+
+``task_signature`` is the normalised intent concatenated with the ordered tool
+call sequence, so two runs that phrase the intent differently but take the same
+path still collapse to the same signature.  ``what_worked`` is the free-text
+account and is the only field written by the model rather than derived from the
+trace.
+
+Deduplication is **not** by exact signature.  The signature is embedded and
+compared against the existing corpus by cosine similarity; a candidate whose
+similarity to an existing entry exceeds **0.92** is merged into that entry
+rather than appended, incrementing its ``seen_count`` field.  Only a candidate
+that matches nothing above the threshold appends a new row, with ``seen_count``
+seeded at ``1``.  The threshold is deliberately loose enough that reworded
+intents and reordered-but-equivalent tool sequences land on the same row, while
+genuinely different strategies stay separate.
+
+Storage is a local SQLite database with a ``sqlite-vec`` vector index over the
+signature embeddings, so the store needs no external services — no vector
+database, no embedding server, no network hop.  Two methods are exposed on
+:class:`KnowledgeStore`::
+
+    from src.core.knowledge import KnowledgeStore
+
+    store = KnowledgeStore("knowledge/store.sqlite")
+
+    store.upsert(entry)
+    hits = store.query("reorder the ledger then post the journal entry", k=5)
+
+``KnowledgeStore.upsert(entry)`` embeds ``task_signature``, runs the similarity
+check described above, and either merges into the nearest row (incrementing
+``seen_count``) or inserts a new one.  ``KnowledgeStore.query(text, k=5)``
+embeds the query text and returns the ``k`` nearest entries from the
+``sqlite-vec`` index, so retrieval is a single local query against the same
+file that ``upsert`` writes.
+
+SuccessTraceCollector is wired into the completion path alongside the other two
+collectors and is registered unconditionally, without a confidence gate::
+
+    from src.core.knowledge import SuccessTraceCollector
+
+    trace_collector = SuccessTraceCollector(store)
+
+    def on_task_complete(result: TaskResult):
+        trace_collector.record(result)
+
+As with the other hooks the call is non-blocking: the record is buffered and
+flushed on a batch boundary, so the completion path performs no synchronous
+write and no synchronous embedding.
+
 Post-task knowledge capture
 ---------------------------
 A further post-task hook, ``capture_task_knowledge(task)``, runs after **every**
@@ -112,38 +177,4 @@ and appends one line per task; it performs no deduplication of its own, so the
 log is a faithful, monotonic record of every execution rather than a summary.
 ``input_hash`` is the join key used downstream.
 
-A nightly job, ``scripts/consolidate_knowledge.py``, then reads the telemetry
-log, groups lines by ``input_hash``, and promotes repeated patterns — those
-with ``occurrence >= 3`` — into markdown entries under ``knowledge/patterns/``
-carrying frontmatter::
-
-    ---
-    slug: <kebab-case slug derived from task_type and prompt_summary>
-    pattern: <the recurring tool sequence and prompt shape>
-    frequency: <int, the occurrence count>
-    last_seen: <ISO-8601 timestamp of the most recent matching run>
-    ---
-
-Promotion is idempotent: a pattern already present under a matching ``slug``
-has its ``frequency`` and ``last_seen`` updated in place rather than being
-written a second time.
-
-The promotion step is exposed on the CLI::
-
-    kb promote --min-occurrences 3 --dry-run
-
-``--min-occurrences`` overrides the promotion threshold and ``--dry-run``
-reports which patterns would be promoted or updated without writing anything
-to ``knowledge/patterns/``.
-
-The KB is currently seeded from 0 entries, so the collector is backfilled from
-the trailing task logs before it starts serving queries::
-
-    kb backfill --days 7
-
-``--days 7`` replays the last seven days of task logs through
-:class:`SuccessPatternCollector`, applying the same ``(task_type,
-tool_sequence)`` dedupe rule, so replayed completions increment ``seen_count``
-on rows already created rather than duplicating them.  The backfill is
-idempotent: re-running it over an overlapping window is a no-op for signatures
-already present.
+A nightly job, ``scripts/consolidate_knowledge.py``, then
