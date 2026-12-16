@@ -77,6 +77,26 @@ kb_write_on_novelty:
         flag trace for harvest: harvest_candidate: true
         # harvest writes the trace into the KB as a new entry
 
+kb_search_mandatory:
+  before_task:
+    mandatory: true
+    if task.description matches an existing knowledge pattern:
+        call kb.search(query=task.description, top_k=3)
+        log kb_hits: <number of returned entries>
+        log kb_hit_ids: [entry ids returned]
+    if kb_hits == 0:
+        tag the task with kb_gap: true
+        # the tag is carried on the task record into post_task hooks
+
+kb_gap_stub_write:
+  after_task:
+    if task.kb_gap == true:
+        write a stub entry to knowledge/gaps/:
+            task_description = task.description
+            status           = TODO
+            logged_at        = task.timestamp
+        # gaps accumulate as a backlog rather than being silently repeated
+
 playbook_precedence:
   before_planning:
     playbooks = knowledge.query_by_signature(task_signature, k=1)
@@ -165,18 +185,3 @@ novelty_capture:
 
 on_empty_knowledge_base:
   action: probe
-  prompt: 'No knowledge base entries exist for this task type. Before executing, state 2 assumptions you are making and log them to knowledge/rules/bootstrap.md'
-  max_entries_before_probe: 5
-  log_assumption: true    # every task run while the KB is empty appends its assumptions
-
-monthly_job: kb_prune
-  schedule: monthly
-  for entries with hit_count=0 over 60 days:
-      decay confidence by 0.1
-      if confidence <= 0.1: move entry to knowledge/archive.jsonl
-```
-
-- A mandatory pre-execution retrieval hook `pre_task_hook: kb_lookup` runs before planning: it queries the KB by `task_signature`, and if a runbook exists, injects it into the system prompt as `REFERENCE RUNBOOK (follow unless inputs differ)` and increments that runbook's `hits` counter; if nothing matches, `kb_miss: true` is set on the task record.
-- A mandatory `post_task_hook: kb_write` fires after every task to guarantee the write path never silently no-ops
-- `kb_retrieve_before_act` queries the KB by `task_type` and `intent_signature` before executing any task; if a matching entry with `seen_count >= 3` exists, its `tool_sequence` and `params` are injected into the planner context as a preferred path, and both `kb_hit=true|false` and `kb_followed=true|false` are logged on the trace. Retrieval never gates execution — misses are treated as normal while the KB is cold.
-- `kb_write_on_novelty` flags the trace for harvest when `kb_hit=false` and the task succeeded, so

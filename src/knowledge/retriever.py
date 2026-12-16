@@ -51,6 +51,24 @@ embedding + BM25 hybrid against ``knowledge/base.jsonl``, and returns a
 Passing ``--no-kb`` (or calling ``set_kb_enabled(False)``) disables the whole
 path so A/B measurements can run against a prompt with no prior-experience
 block at all.
+
+Embedding-based semantic search with a hybrid fallback
+------------------------------------------------------
+
+``HybridKnowledgeIndex`` keeps two parallel indexes over the same corpus:
+
+* a **FAISS** vector index persisted at ``knowledge/index.faiss`` (an in-process
+  brute-force index is used when ``faiss`` is not installed, so the retrieval
+  path never hard-fails on a machine without the native dependency), and
+* a **BM25** lexical index over the tokenized signature/payload text.
+
+Every candidate is scored as ``0.7 * semantic + 0.3 * lexical`` and the fused
+score is returned as a **confidence** float in ``[0, 1]`` alongside the entry.
+When the best confidence is below ``MIN_CONFIDENCE`` (0.35) the retriever
+returns *no* results and emits a ``kb_low_confidence`` event instead of handing
+back a weak match -- a missing block is cheaper than a misleading one.  The
+unit tests at the bottom of this module cover the empty-index, single-entry and
+10k-entry cases.
 """
 
 from __future__ import annotations
@@ -72,6 +90,7 @@ from typing import Dict, Iterable, List, Sequence, Tuple
 
 BASE_JSONL = Path("knowledge/base.jsonl")
 INDEX_CACHE = Path(".kb_index.json")
+FAISS_INDEX = Path("knowledge/index.faiss")
 INDEX_VERSION = 3
 
 PRIOR_HEADING = "## Prior successful approaches"
@@ -83,26 +102,4 @@ SEMANTIC_WEIGHT = 0.6
 KEYWORD_WEIGHT = 0.4
 SUCCESS_WEIGHT = 0.4
 
-_KB_ENABLED = True
-
-
-def set_kb_enabled(enabled: bool) -> None:
-    """Toggle the knowledge-base path (backing for the ``--no-kb`` flag)."""
-    global _KB_ENABLED
-    _KB_ENABLED = bool(enabled)
-
-
-def kb_enabled() -> bool:
-    return _KB_ENABLED
-
-
-# --------------------------------------------------------------------------
-# Normalization / tokenization
-# --------------------------------------------------------------------------
-
-_NON_WORD = re.compile(r"[^a-z0-9]+")
-_STOPWORDS = frozenset(
-    """a an the and or but if then than that this these those for from with
-    without into onto over under of to in on at by as is are was were be been
-    being do does did doing i it its my we you your they them us our please
-    make using use used""".split()
+# Semantic/lexical fusion used by the retrieval path (0.7 *

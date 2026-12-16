@@ -21,6 +21,8 @@ Usage:
     python scorecard.py --json          # machine-readable dump
     python scorecard.py --days 14       # widen the window
     python scorecard.py --source sqlite://fleet.db
+    python scorecard.py health          # write reports/scorecard-YYYY-MM-DD.md
+    python scorecard.py health --watch  # re-render every 5 minutes
 """
 
 from __future__ import annotations
@@ -28,10 +30,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import sqlite3
 import statistics
 import sys
+import time
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 # --------------------------------------------------------------------------
@@ -40,6 +45,37 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 ANSI_BLOCKS = "▁▂▃▄▅▆▇█"
 PLAIN_BLOCKS = "._-:~=+*#"
+
+REPORT_DIR = "reports"
+WATCH_INTERVAL_SECONDS = 5 * 60
+STALE_KB_DAYS = 14
+
+METRICS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS metrics_runs (
+    run_ts      TEXT    NOT NULL,
+    task_type   TEXT    NOT NULL,
+    latency_ms  REAL    NOT NULL,
+    tokens      INTEGER NOT NULL DEFAULT 0,
+    success     INTEGER NOT NULL DEFAULT 0,
+    kb_hits     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_metrics_runs_ts
+    ON metrics_runs (run_ts);
+CREATE INDEX IF NOT EXISTS ix_metrics_runs_type
+    ON metrics_runs (task_type, run_ts);
+
+CREATE TABLE IF NOT EXISTS knowledge_entries (
+    kb_id          TEXT PRIMARY KEY,
+    title          TEXT NOT NULL DEFAULT '',
+    last_retrieved TEXT
+);
+"""
+
+
+def ensure_schema(con: sqlite3.Connection) -> None:
+    """Create the metrics_runs / knowledge_entries tables if absent."""
+    con.executescript(METRICS_SCHEMA)
+    con.commit()
 
 
 def sparkline(values: Sequence[float], *, plain: bool = False,
@@ -76,6 +112,7 @@ class DaySlice:
     repairs: int = 0
     kb_hits: int = 0
     kb_lookups: int = 0
+    successes: int = 0
 
     # --- derived, non-saturating dimensions -------------------------------
     @property
@@ -105,6 +142,10 @@ class DaySlice:
     @property
     def kb_hit_rate(self) -> float:
         return self.kb_hits / self.kb_lookups if self.kb_lookups else 0.0
+
+    @property
+    def success_rate(self) -> float:
+        return self.successes / self.n if self.n else 0.0
 
 
 @dataclass
@@ -136,6 +177,7 @@ def load_telemetry(source: str, days: int) -> Dict[str, TaskType]:
 def _load_sqlite(path: str, days: int) -> Dict[str, TaskType]:
     import sqlite3
     con = sqlite3.connect(path)
+    ensure_schema(con)
     out: Dict[str, TaskType] = {}
     rows = con.execute(
         """
@@ -162,45 +204,4 @@ def _load_sqlite(path: str, days: int) -> Dict[str, TaskType]:
 
 def _load_jsonl(path: str, days: int) -> Dict[str, TaskType]:
     out: Dict[str, TaskType] = {}
-    cutoff = date.today() - timedelta(days=days - 1)
-    with open(path) as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            r = json.loads(line)
-            d = date.fromisoformat(r["day"])
-            if d < cutoff:
-                continue
-            t = out.setdefault(r["task_type"], TaskType(r["task_type"]))
-            sl = t.days.setdefault(d, DaySlice(d))
-            sl.n += 1
-            sl.latencies.append(float(r["latency_ms"]))
-            sl.tokens += int(r.get("tokens", 0))
-            sl.cost += float(r.get("cost", 0.0))
-            sl.retries += int(r.get("retries", 0))
-            sl.repairs += int(r.get("repairs", 0))
-            sl.kb_hits += int(r.get("kb_hits", 0))
-            sl.kb_lookups += int(r.get("kb_lookups", 0))
-    return out
-
-
-def _demo(days: int) -> Dict[str, TaskType]:
-    """Synthetic fleet data; `retrieval` is the injected p95 regression."""
-    import random
-    rng = random.Random(1729)
-    spec = {
-        "summarize":   (900, 1.00),
-        "extract":     (1400, 1.00),
-        "code_patch":  (5200, 1.00),
-        "retrieval":   (1100, 2.35),   # p95 blows out on the last 3 days
-        "classify":    (320, 1.00),
-    }
-    today = date.today()
-    out: Dict[str, TaskType] = {}
-    for name, (base, blow) in spec.items():
-        t = TaskType(name)
-        for i in range(days):
-            d = today - timedelta(days=days - 1 - i)
-            hot = blow if i >= days - 3 else 1.0
-            n = rng.randint(40,
+    cutoff = date.today()

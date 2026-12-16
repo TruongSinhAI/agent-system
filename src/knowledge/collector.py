@@ -45,6 +45,51 @@ failed task by the failure collector alone.  As with the reflection hook, the
 call is non-blocking: the entry is pushed to the in-process buffer and flushed
 on a batch boundary, so the completion path performs no synchronous KB write.
 
+Post-task telemetry extraction
+------------------------------
+Alongside the pattern collector, a post-task knowledge extraction hook runs
+after **every** completed task — success or failure — and serialises the run's
+observable shape into a JSONL append log at ``data/knowledge/telemetry.jsonl``::
+
+    {
+        "task_type":           "<executor category>",
+        "prompt_summary":      "<first 200 chars of the normalised prompt>",
+        "tools_invoked":       ["<tool or agent>", ...],
+        "duration_ms":         <int>,
+        "input_hash":          "<sha256 of the normalised input payload>",
+        "output_artifact_path": "<path to the run's artefact, or null>",
+        "success":             <bool>
+    }
+
+The hook is registered on the same completion path as the two collectors above
+and appends one line per task; it performs no deduplication of its own, so the
+log is a faithful, monotonic record of every execution rather than a summary.
+``input_hash`` is the join key used downstream.
+
+A nightly job, ``scripts/consolidate_knowledge.py``, then reads the telemetry
+log, groups lines by ``input_hash``, and promotes repeated patterns — those
+with ``occurrence >= 3`` — into markdown entries under ``knowledge/patterns/``
+carrying frontmatter::
+
+    ---
+    slug: <kebab-case slug derived from task_type and prompt_summary>
+    pattern: <the recurring tool sequence and prompt shape>
+    frequency: <int, the occurrence count>
+    last_seen: <ISO-8601 timestamp of the most recent matching run>
+    ---
+
+Promotion is idempotent: a pattern already present under a matching ``slug``
+has its ``frequency`` and ``last_seen`` updated in place rather than being
+written a second time.
+
+The promotion step is exposed on the CLI::
+
+    kb promote --min-occurrences 3 --dry-run
+
+``--min-occurrences`` overrides the promotion threshold and ``--dry-run``
+reports which patterns would be promoted or updated without writing anything
+to ``knowledge/patterns/``.
+
 The KB is currently seeded from 0 entries, so the collector is backfilled from
 the trailing task logs before it starts serving queries::
 
