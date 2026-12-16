@@ -112,3 +112,11 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         BM25 against the indexed fields (body, tags, signature, tools);
         `--tag a,b` restricts the candidate set to entries carrying every
         listed tag
+
+    python -m src.cli kb ingest [--since 7d] [--task-type X]
+        Backfill the store from the existing task log. `--since 7d` limits
+        the sweep to tasks completed in the trailing window (default `7d`,
+        `0` for everything), and `--task-type X` restricts it to one task
+        family. Every finished task in the window is distilled into one
+        entry per reusable pattern and written under `kb/entries/` with
+        status `candidate`, provenance stamped with the source task

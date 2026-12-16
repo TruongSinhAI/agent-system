@@ -16,6 +16,7 @@ coverage is flat while task volume grows (KB not keeping up with workload).
 Usage:
     learning_flywheel.py --input events.jsonl
     learning_flywheel.py --input events.jsonl --json > flywheel.json
+    learning_flywheel.py --input events.jsonl --dashboard
 
 Input is JSONL. Each line is one of:
     {"type": "kb_entry", "ts": "2024-05-01T10:00:00Z"}
@@ -50,4 +51,38 @@ class TaskEvent:
     playbook_hit: bool
     duration_s: float
     tokens: int
-    baseline_duration_s: Optional[float
+    baseline_duration_s: Optional[float] = None
+    baseline_tokens: Optional[int] = None
+    plan_steps: Optional[int] = None
+    baseline_plan_steps: Optional[int] = None
+    cited_entry: Optional[str] = None
+
+
+@dataclass
+class DailyBucket:
+    day: date
+    task_count: int = 0
+    kb_entries: int = 0
+    hits: int = 0
+    citations: int = 0
+    step_deltas: List[int] = field(default_factory=list)
+    cumulative_kb: int = 0
+
+
+@dataclass
+class Tiles:
+    kb_entry_count: int
+    kb_hit_rate: float          # share of tasks whose cited entry was used in the plan
+    avg_step_reduction: float   # average plan-step reduction when a hit occurs
+
+
+# --------------------------------------------------------------------------- #
+# Parsing
+# --------------------------------------------------------------------------- #
+
+def _parse_ts(raw: str) -> datetime:
+    dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def load_events(path: str) -> Tuple[List[

@@ -233,3 +233,8 @@ success_criteria:
   note: >
     `verify_with: secondary_model_check` applies to every task_type flagged
     `high
+
+# -----------------------------------------------------------------------------
+# POST-TASK REFLECTION (mandatory)
+# Every completed task — success, degraded, or failure — emits exactly one
+# reflection entry before the task is closed. The hook is not
