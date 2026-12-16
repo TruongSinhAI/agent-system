@@ -47,6 +47,9 @@ step sequence unless evidence from the current task contradicts it; when you do
 contradict it, record the deviation with the one-line form above. Patterns below
 0.8 confidence are advisory only — they may inform an approach but do not bind it.
 
+**Pre-task conflict rule (mandatory).** If a retrieved prior approach exists and
+conflicts with your plan, state which you chose and why.
+
 **Post-flight (after completing).** Emit a one-line `LESSON:` note only when the
 task met at least one of these triggers:
 
@@ -59,3 +62,10 @@ the nightly extractor can promote recurring lessons into rules:
 
 ```json
 {"ts": "<iso8601>", "task_type": "<type>", "signature":
+
+### Mandatory post-task reflection
+
+After completing a task, emit a `<reflection>` block containing: (1) the reusable
+generalization of this task in one sentence, (2) which steps were essential vs.
+incidental, (3) any parameter choice that would fail under a 2x scale. This block
+is the source for the knowledge base record.

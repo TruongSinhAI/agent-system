@@ -10,9 +10,11 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote [--min-hits 5] [--top 20] [--apply]
     agent kb promote [--window 7d] [--min-occurrences 3] [--dry-run]
     agent kb promote --min-seen 5 --min-days 3
+    agent kb promote --min-seen 3 --sort seen_count [--dry-run]
     agent kb promote --min-count N [--task-type T] [--dry-run]
     agent kb demote --stale-days 90
     agent kb prune --stale 90d
+    agent kb prune --stale-days 90
     agent kb retire <entry_id> --reason <text>
     agent kb stats
 
@@ -124,3 +126,22 @@ Supporting flags for the windowed form:
 `kb promote` has a sixth, recurring-signature form that scans
 `knowledge/entries`, normalizes each entry's task signature (lowercased
 intent, tool sequence with arguments and ids stripped
+
+`kb promote` has a seventh, seen-count form that scans `knowledge/base.jsonl`
+and promotes every entry whose `seen_count` clears `--min-seen` (default 3)
+into a single curated document, `knowledge/curated.md`.  The document is
+regenerated wholesale on each run and is organised into three sections —
+"Recurring task patterns", "Proven tool chains", and "Parameter defaults" —
+each populated from the matching slice of the promoted set: signatures seen
+on many distinct days go to the first, signatures whose normalized tool
+sequence is identical across their traces go to the second, and argument
+values that repeat verbatim across a signature go to the third.  Every
+promoted entry is rendered with its canonical plan (the most common plan
+steps across the supporting traces, with divergent steps dropped), its
+`seen_count`, and its median duration, so a reviewer can see at a glance how
+often a pattern repeats and how long it normally takes.
+
+    agent kb promote --min-seen 3 --sort seen_count
+    agent kb promote --min-seen 5 --sort seen_count --dry-run
+
+Supporting flags

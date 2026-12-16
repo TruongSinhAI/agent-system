@@ -35,3 +35,74 @@ mid-entry rather than overflowing, and every injected entry is truncated to
 ``MAX_ENTRY_TOKENS`` so a single verbose lesson cannot starve the rest.
 
 Retrieval results are cached by the hash of the *normalized task
+description*, so a repeated or lightly paraphrased request does not pay for a
+second embedding pass.
+
+Prompt-assembly entry point
+---------------------------
+
+``retrieve_knowledge(task_text, k=3)`` is the function called while the prompt
+is being assembled.  It normalizes the incoming task, scores it with the
+embedding + BM25 hybrid against ``knowledge/base.jsonl``, and returns a
+``## Prior successful approaches`` block holding the top-``k`` records'
+``plan_steps`` and ``tools_used``, hard-capped at ``PRIOR_TOKEN_BUDGET``
+(400 tokens).  The scoring index is cached in ``.kb_index.json`` and is rebuilt
+*incrementally* -- only records whose source file mtime changed are re-embedded.
+Passing ``--no-kb`` (or calling ``set_kb_enabled(False)``) disables the whole
+path so A/B measurements can run against a prompt with no prior-experience
+block at all.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, Iterable, List, Sequence, Tuple
+
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
+
+BASE_JSONL = Path("knowledge/base.jsonl")
+INDEX_CACHE = Path(".kb_index.json")
+INDEX_VERSION = 3
+
+PRIOR_HEADING = "## Prior successful approaches"
+PRIOR_TOKEN_BUDGET = 400
+EMBED_DIM = 256
+
+# Hybrid fusion weights.
+SEMANTIC_WEIGHT = 0.6
+KEYWORD_WEIGHT = 0.4
+SUCCESS_WEIGHT = 0.4
+
+_KB_ENABLED = True
+
+
+def set_kb_enabled(enabled: bool) -> None:
+    """Toggle the knowledge-base path (backing for the ``--no-kb`` flag)."""
+    global _KB_ENABLED
+    _KB_ENABLED = bool(enabled)
+
+
+def kb_enabled() -> bool:
+    return _KB_ENABLED
+
+
+# --------------------------------------------------------------------------
+# Normalization / tokenization
+# --------------------------------------------------------------------------
+
+_NON_WORD = re.compile(r"[^a-z0-9]+")
+_STOPWORDS = frozenset(
+    """a an the and or but if then than that this these those for from with
+    without into onto over under of to in on at by as is are was were be been
+    being do does did doing i it its my we you your they them us our please
+    make using use used""".split()
