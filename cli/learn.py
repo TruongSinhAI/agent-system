@@ -147,3 +147,29 @@ learn top --metric duration|tokens|retries [--limit 10] [--format md|json]
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--metric <m>` | required | Ranking metric: `duration`, `tokens`, or `retries
+
+---
+
+## agent learn
+
+`agent learn` runs a retrospective pass over the knowledge base. Unlike `ai-learn mine`,
+which reads the raw task log, it reads `knowledge/entries.jsonl` and collapses the entries
+for each task type into a single playbook.
+
+```
+agent learn [--since 7d] [--task-type X] [--min-count 3] [--apply] [--diff]
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--since <dur>` | `7d` | Only consider entries whose `last_hit` is newer than now minus `dur`. |
+| `--task-type X` | all types | Restrict the pass to a single task type; by default every type present in the store is processed. |
+| `--min-count <n>` | `3` | Minimum entries in a task-type group required before a playbook is emitted. Smaller groups are reported as skipped. |
+| `--apply` | off | Write the top 10 playbooks into the system prompt's strategy section. |
+| `--diff` | off | Show what changed in each playbook since the last run instead of the full text. |
+
+Behavior
+
+1. Read `knowledge/entries.jsonl` and group entries by `task_type`.
+2. Within each group, extract the most frequent tool-call sequence (the modal n-gram over
+   the recorded `tools` arrays, ties broken by lowest median

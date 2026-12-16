@@ -24,6 +24,19 @@ Alerts are routed to two sinks:
   * a dashboard widget (`render_dashboard_widget`) that lists the top 3
     task_types by retry rate alongside the failing signals.
 
+Soft-failure and drift rules (`DEGRADATION_RULES`) cover what a 100% global
+hard-success-rate cannot surface. They are evaluated per task_type over a
+24h window and emit WARN events into the *same* failure log, so the
+'RECENT FAILURES' section is populated by degradation and not only by hard
+errors:
+
+  D1. retry_rate            > 5%  for a task_type over 24h
+  D2. p95 duration          > 2x the trailing 7-day median for that task_type
+  D3. output length / tool-call count deviating > 3 sigma from the
+                            task_type baseline
+  D4. success rate          < 98% for any task_type, even when the global
+                            rate is 100%
+
 Exit codes: 0 = green, 1 = amber, 2 = red, 3 = insufficient data.
 """
 
@@ -56,4 +69,26 @@ __all__ = [
     "WATCHLIST_PATH",
     "DegradationRule",
     "NON_FAILURE_RULES",
-    "LATENCY
+    "LATENCY_BASELINE_MULTIPLIER",
+    "RETRY_RATE_MAX",
+    "P95_DURATION_FACTOR",
+    "SHAPE_SIGMA_LIMIT",
+    "PER_TASK_TYPE_SUCCESS_FLOOR",
+    "DEGRADATION_WINDOW_HOURS",
+    "TaskTypeStats",
+    "DegradationEvent",
+    "DEGRADATION_RULES",
+    "evaluate_degradation",
+    "record_degradation_events",
+]
+
+
+# --------------------------------------------------------------------------
+# Hard-signal machinery
+# --------------------------------------------------------------------------
+
+
+class Severity(IntEnum):
+    OK = 0
+    WARN = 1
+    CRIT = 2
