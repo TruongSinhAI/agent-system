@@ -94,4 +94,14 @@ line per completed task, keyed by the UTC timestamp of ``finished_at``::
       "cost_usd": 0.0141,
       "retry_count": 1,
       "degraded": true,
-      "outcome": "success_with
+      "outcome": "success_with_retry"
+    }
+
+On top of that daily rollup a metrics layer aggregates the same per-task signals —
+``duration_ms``, ``tokens_in``, ``tokens_out``, ``tool_call_count``, ``retry_count``
+and ``cost_usd`` — into hourly buckets written to
+``metrics/rollups/{YYYY-MM-DD-HH}.json`` (override with ``$TASK_METRICS_ROLLUP_PATH``),
+one file per UTC hour of ``finished_at``::
+
+    {
+      "hour": "2024-

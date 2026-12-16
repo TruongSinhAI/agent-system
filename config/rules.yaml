@@ -96,6 +96,10 @@ outcome_schema:
     - success_with_retry
     - success_empty_result
 
+  # Tasks that succeed but return zero rows are recorded as `empty_success`
+  # rather than plain success, so a silently empty result stays visible.
+  log_empty_result: true
+
   rules:
     # (0) graded degradation: anything below the verifier bar, any retry, or
     # tail latency is degraded and tracked separately from success.
@@ -187,3 +191,23 @@ outcome_schema:
       sentinel: no_lesson               # literal value when nothing was learned
       enforce_by: post_task_hook
       on_missing: block_close           # task cannot be closed without the field
+
+# -----------------------------------------------------------------------------
+# TELEMETRY
+# Probes that keep the pipeline honest: a failure is captured whenever one is
+# observed, canaries exercise the knowledge base and tool surfaces on a fixed
+# cadence, and alerting fires on repeated or canary failures.
+# -----------------------------------------------------------------------------
+telemetry:
+  require_failure_capture: true
+  canary_tasks:
+    - name: kb_roundtrip
+      expr: 'kb.ingest(probe) && kb.search(probe) && kb.delete(probe)'
+      every: 6h
+      expect: success
+    - name: tool_ping
+      expr: 'tools.list()'
+      every: 1h
+  alert_on:
+    consecutive_failures: 2
+    canary_failures: 1

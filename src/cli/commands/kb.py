@@ -30,21 +30,26 @@ Command groups
                                        newest-first); prints id, signature, tags,
                                        confidence, ``hit_count``, age and a
                                        one-line recipe summary per entry
-            ``kb search '<query>' [-k N]``
-                                       BM25 keyword or embedding search over KB
-                                       entries and prints the similarity score
-                                       alongside every hit: dense embeddings are
-                                       fused with BM25 keyword scores
-                                       (reciprocal-rank fusion) so that exact
-                                       terminology and paraphrases both surface;
-                                       returns the top N entries (``-k``/``--top-k``,
-                                       default 5) with their similarity score,
+            ``kb search '<query>' [-k N] [--min-score 0.6]``
+                                       BM25 keyword search plus optional embedding
+                                       rerank over ``kb/entries/``; dense
+                                       embeddings are fused with BM25 keyword
+                                       scores (reciprocal-rank fusion) so that
+                                       exact terminology and paraphrases both
+                                       surface; returns the top N entries
+                                       (``-k``/``--top-k``, default 5) whose score
+                                       is at or above ``--min-score`` (default
+                                       0.6) with their similarity score,
                                        confidence, type, ``task_id``, the number
                                        of occurrences of the matched terms and
                                        tags; doubles as a live retrieval preview
                                        -- the same scorer the task-start hook
                                        uses, so what is printed here is exactly
                                        what would be injected into the prompt
+            ``kb show <id>``           print one entry in full: signature, kind,
+                                       tags, tier, confidence, ``hit_count``,
+                                       first/last seen, the source task and the
+                                       complete recipe body
             ``kb promote <id> --to core``
                                        move an entry between tiers: ``--to core``
                                        stamps the entry as a blessed/core recipe
@@ -65,7 +70,9 @@ Command groups
             ``kb stats``               print the entry count, the hit-count
                                        distribution (how many entries have never
                                        been retrieved, 1-2 hits, 3-9 hits and
-                                       10+ hits), the top 10 entries by
+                                       10+ hits), the hit rate (share of entries
+                                       retrieved at least once) and the average
+                                       retrieved score, the top 10 entries by
                                        ``use_count``/``hit_count``, a staleness
                                        report (entries idle beyond
                                        ``--stale-days``, default 90), the number
@@ -110,39 +117,4 @@ Command groups
                                        generate a human-readable runbook from the
                                        blessed recipes (``md`` is an alias of
                                        ``markdown``), e.g.
-                                       ``kb export --format md > docs/runbook.md``
-            ``kb export --format jsonl --out <path>``
-                                       emit every entry as one JSON object per
-                                       line (id, signature, tags, confidence,
-                                       ``hit_count``, ``task_type``, duration,
-                                       token cost, recipe body) for feeding an
-                                       external analyst; the file is created or
-                                       truncated and the entry count is printed
-            ``kb digest --since 7d``   cluster the entries created since ``--since``
-                                       by ``task_type`` and emit the 3 most
-                                       frequent tool-call sequences per cluster
-                                       plus any ``task_type`` whose median
-                                       duration rose by more than 25%
-                                       week-over-week (flagged as a regression)
-            ``kb promote --min-reuse 3``  mark high-reuse recipes as "blessed" so
-                                       they can be auto-injected into prompts
-            ``kb query "<text>"``      semantic search over knowledge-base entries;
-                                       prints the entry summary, the source task,
-                                       ``hit_count`` and the ``task_type`` the
-                                       entry applies to
-
-Every ``kb`` subcommand accepts ``--json`` so the dashboard can consume the
-output programmatically, and every subcommand also prints a single one-line
-summary on stdout (action taken, entry ids touched and the resulting counts) so
-the output can be piped straight into a daily report without further parsing.
-
-``kb stats`` is wired into the existing daily summary output: the daily report
-appends the entry count, the top 10 entries by ``use_count`` and the staleness
-report produced by ``kb stats`` under a "Knowledge base" heading, so the same
-numbers are visible in the daily digest and on demand.
-
-    python -m src.cli kb add "retry with jittered backoff" --kind recipe --tags http,retry
-    python -m src.cli kb add --signature "http.retry.flaky" --recipe "retry with jittered backoff" --tags http,retry
-    python -m src.cli kb list --kind recipe --tag http --limit 20
-    python -m src.cli kb list --tag http --sort hits
-    python -m src.cli kb search "flaky http retry" -
+                                       ``kb export --format md > docs

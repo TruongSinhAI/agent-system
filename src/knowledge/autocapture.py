@@ -24,6 +24,26 @@ On top of capture, the module owns two maintenance jobs:
 
 Entry point: ``autocapture.record(...)``, called from the task-completion
 hook in ``src/core/executor.py``.
+
+Playbook capture (post-task hook)
+---------------------------------
+
+``post_task_hook()`` is the second, narrower capture path: it runs after
+*every* task — success, failure and timeout alike, because the executor
+invokes it from its ``finally`` block — and writes a structured entry to
+``kb/entries/<task_id>.json``::
+
+    {task_type, intent_normalized, tool_sequence, args_schema, duration_ms,
+     tokens_used, retries, prompt_hash, timestamp}
+
+Deduplication for this path keys on ``SHA-256(intent_normalized +
+tool_sequence)`` rather than on the raw prompt, so the ~213 tasks the
+executor runs per day collapse into a small set of canonical playbooks
+instead of a pile of raw logs. The first task of a shape owns the
+``kb/entries/<task_id>.json`` file; later repeats merge into it and only
+touch the aggregate counters.
+
+Wire it up with ``wire_post_task_hook(executor)``.
 """
 
 from __future__ import annotations
@@ -52,6 +72,12 @@ INDEX_PATH = ENTRIES_DIR / ".index.json"
 PATTERNS_PATH = KNOWLEDGE_ROOT / "patterns.md"
 TASK_LOG_PATH = Path(os.environ.get("TASK_LOG", "logs/tasks.jsonl"))
 
+# Playbook capture lives under its own root so raw task logs and canonical
+# playbooks never share a directory.
+KB_ROOT = Path(os.environ.get("KB_ROOT", "kb"))
+KB_ENTRIES_DIR = KB_ROOT / "entries"
+KB_INDEX_PATH = KB_ENTRIES_DIR / ".index.json"
+
 SCHEMA_VERSION = 1
 
 SEED_WINDOW_DAYS = 7
@@ -73,11 +99,35 @@ ENTRY_FIELDS: tuple[str, ...] = (
     "tags",
 )
 
+# Fields of a playbook file, in canonical order.
+PLAYBOOK_FIELDS: tuple[str, ...] = (
+    "task_type",
+    "intent_normalized",
+    "tool_sequence",
+    "args_schema",
+    "duration_ms",
+    "tokens_used",
+    "retries",
+    "prompt_hash",
+    "timestamp",
+)
+
 # Aggregate bookkeeping that lives alongside the canonical fields.
 META_FIELDS: tuple[str, ...] = (
     "occurrence_count",
     "total_duration_ms",
     "total_token_cost",
+    "first_seen",
+    "last_seen",
+)
+
+# Aggregate bookkeeping for playbooks.
+PLAYBOOK_META_FIELDS: tuple[str, ...] = (
+    "occurrence_count",
+    "total_duration_ms",
+    "total_tokens_used",
+    "total_retries",
+    "outcomes",
     "first_seen",
     "last_seen",
 )
@@ -135,4 +185,26 @@ def normalize_tags(tags: Iterable[str] | None) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
     for tag in tags or ():
-        cleaned = str
+        cleaned = str(tag or "").strip().lower()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+    return out
+
+
+def normalize_tool_sequence(calls: Sequence[Any]) -> list[str]:
+    """Canonical, order-preserving tool sequence for playbook dedup.
+
+    Unlike :func:`normalize_tool_calls` this keeps repeats — ``["Read",
+    "Read"]`` is a *different* playbook shape from ``["Read"]`` — but still
+    strips and lowercases each name.
+    """
+    out: list[str] = []
+    for call in calls or ():
+        name = str(call or "").strip().lower()
+        if name:
+            out.append(name)
+    return out
+
+
+def tool_sequence_digest(tool_sequence:
