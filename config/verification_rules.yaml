@@ -84,3 +84,19 @@ A daily `verify-audit` job samples **5% of completed tasks** (rounded up, minimu
 Every task must declare an **`expected_output_check`** at emit time, and the runner must evaluate that check **before** marking the task `success`. The declaration is mandatory and must take exactly one of three forms:
 
 - `non_empty_result` — the result payload is present
+
+### 2.10.8 Post-task verification gate (`success_check`) and `unverified_success_threshold`
+
+A task's `success` must be **evidenced, never assumed**. Every task type declares a `success_check` at emit time, and the runner evaluates it after the task completes and before the run is closed. The check is a conjunction of three clauses, the third optional:
+
+1. `exit_code == 0` — the process, job, or handler returns a zero exit code.
+2. `output_non_empty` — the task's output payload is present and non-empty (no null, empty string, empty list, or zero-byte artifact).
+3. `assertion` *(optional)* — a declared expression evaluated against the observed output or world state; when present, it must evaluate true.
+
+The check is recorded on **every** run as `verified: true|false`, including runs that end in failure, so the verified flag is a property of the evidence and not of the verdict. A task with no `success_check` declared is not permitted to close as `success`; it closes as `unverified` with `success_check: not_declared`.
+
+```yaml
+post_task_verification:
+  declared_per: task_type
+  success_check:
+    exit_code: "== 0

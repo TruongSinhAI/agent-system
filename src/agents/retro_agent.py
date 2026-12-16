@@ -2,20 +2,21 @@
 # agents/retro.yaml
 name: retro
 description: >
-  Nightly retrospective agent. Reads the task timeline and the knowledge base,
-  clusters task signatures, and emits a dated insight report plus proposed rules
-  for human approval.
+  Weekly retrospective agent. Reads the last 7 days of run logs and knowledge
+  entries, compares them against the prior week, and emits a dated weekly
+  report plus machine-readable signals for downstream consumption.
 
 schedule:
-  cron: "0 2 * * *"          # nightly, 02:00 local
+  cron: "0 23 * * 0"          # weekly, Sunday 23:00 local
   timezone: local
-  on_missed_run: skip        # do not backfill more than one run
+  on_missed_run: skip         # do not backfill more than one run
 
 inputs:
-  - path: metrics/timeline.csv
-    format: csv
+  - path: logs/runs/*.jsonl
+    format: jsonl
     required: true
-    columns: [ts, task_id, signature, duration_s, status, actor]
+    window_days: 7
+    fields: [ts, task_id, signature, duration_s, status, actor, tools]
   - path: knowledge/base.jsonl
     format: jsonl
     required: true
@@ -23,85 +24,94 @@ inputs:
 
 outputs:
   report:
-    path: knowledge/insights/{{ now | date("YYYY-MM-DD") }}.md
+    path: docs/retros/{{ now | date("YYYY-WW") }}.md
     format: markdown
     overwrite: false
     create_dirs: true
-  proposals:
-    path: config/rules.proposals.yaml
-    format: yaml
-    mode: append            # never rewrite existing approved rules
-    max_entries: 5
+  signals:
+    path: src/knowledge/signals.jsonl
+    format: jsonl
+    mode: append              # never rewrite prior weeks' signals
+    schema: signals.v1
 
 parameters:
-  cluster:
-    algorithm: signature-hash + minhash-merge
-    similarity_threshold: 0.82
-    min_cluster_size: 3
-  repeat_window_days: 14
-  week_over_week:
-    current_window_days: 7
-    baseline_window_days: 7
-    duration_metric: mean
-    alert_threshold_pct: 25
-  max_patterns: 3
-  max_proposals: 5
+  window_days: 7
+  baseline_window_days: 7
+  volume_metric: run_count
+  duration_metric: total
+  alert_threshold_pct: 25
+  top_signatures: 5
+  uncovered_min_occurrences: 3
+  repeat_run_threshold: 2      # ">2x in a row" => at least 3 consecutive
+  max_playbook_stubs: 5
 
 steps:
   - id: load
-    do: read inputs
-  - id: cluster
     do: >
-      Group timeline rows by signature; merge signatures whose similarity
-      exceeds the threshold; drop clusters smaller than min_cluster_size.
-  - id: rank_patterns
+      Read the last window_days of run logs and all knowledge entries;
+      also load the immediately preceding baseline_window_days of run logs
+      for comparison.
+  - id: trend
     do: >
-      Score each cluster by occurrence count within repeat_window_days,
-      weighted by total duration saved when the cluster is expressible as a
-      macro. Emit the top max_patterns.
-  - id: detect_regressions
+      Compute run volume and total duration for the current and baseline
+      windows; report absolute and relative deltas and flag any metric that
+      moved by more than alert_threshold_pct.
+  - id: rank_signatures
     do: >
-      For every signature present in both the current and baseline windows,
-      compute mean duration; flag any whose mean rose by more than
-      alert_threshold_pct week-over-week, with absolute and relative deltas.
-  - id: propose_rules
+      Aggregate duration_s per signature over the current window and emit the
+      top top_signatures by total time spent as automation candidates.
+  - id: find_uncovered
     do: >
-      Derive up to max_proposals new rules from the ranked patterns and
-      flagged regressions; render each as a YAML snippet and append to the
-      proposals file under a dated key.
+      For every signature occurring at least uncovered_min_occurrences times
+      with no matching knowledge entry, emit a draft playbook stub.
+  - id: find_composite_gaps
+    do: >
+      Scan each run's ordered tools list for a tool repeated more than
+      repeat_run_threshold times consecutively; emit one candidate per such
+      run as a missing composite tool.
   - id: emit
-    do: write report, then append proposals
+    do: >
+      Write the report, then append one signals record per finding to
+      src/knowledge/signals.jsonl.
 
 report_template: |
-  # Retro {{ now | date("YYYY-MM-DD") }}
+  # Retro {{ now | date("YYYY-WW") }}
 
-  ## 1. Repeated task patterns worth promoting to macros
-  {{#each top_patterns}}
-  - **{{signature}}** — {{count}} occurrences in {{repeat_window_days}}d,
-    {{total_duration_s}}s total. Proposed macro: `{{macro_name}}`.
+  Window: {{ window_start }} → {{ window_end }} ({{ window_days }}d)
+  Baseline: {{ baseline_start }} → {{ baseline_end }} ({{ baseline_window_days }}d)
+
+  ## 1. Volume and duration trend vs prior week
+  - Runs: {{ current_runs }} vs {{ prev_runs }} ({{ runs_delta_pct }}%)
+  - Total duration: {{ current_duration_s }}s vs {{ prev_duration_s }}s
+    ({{ duration_delta_pct }}%)
+  {{#if trend_alerts}}
+  _Alerts:_ {{ trend_alerts }}
+  {{/if}}
+
+  ## 2. Top {{ top_signatures }} signatures by total time spent (automation candidates)
+  {{#each top_signatures}}
+  - **{{ signature }}** — {{ total_duration_s }}s across {{ count }} runs
+    ({{ share_pct }}% of window).
   {{/each}}
+  {{#unless top_signatures}}_None._{{/unless}}
 
-  ## 2. Duration regressions (>25% week-over-week)
-  {{#each regressions}}
-  - **{{signature}}** — mean {{prev_mean_s}}s → {{mean_s}}s
-    (+{{delta_pct}}%)
+  ## 3. Signatures seen ≥{{ uncovered_min_occurrences }}× with no knowledge entry (draft playbook stubs)
+  {{#each uncovered}}
+  - **{{ signature }}** — {{ count }} occurrences, no knowledge entry.
+    Draft stub: `playbooks/drafts/{{ slug }}.md`
   {{/each}}
-  {{#unless regressions}}_None._{{/unless}}
+  {{#unless uncovered}}_None._{{/unless}}
 
-  ## 3. Proposed new rules (awaiting human approval)
-  {{#each proposals}}
-  ```yaml
-  {{snippet}}
-  ```
+  ## 4. Repeated tool invocations suggesting a missing composite tool
+  {{#each composite_gaps}}
+  - **{{ tool }}** ×{{ run_count }} in a row (run {{ run_id }}) — candidate
+    composite: `{{ composite_name }}`
   {{/each}}
+  {{#unless composite_gaps}}_None._{{/unless}}
 
-proposal_snippet_template: |
-  - id: rule-{{ date("YYYYMMDD") }}-{{ n }}
-    status: proposed
-    signature: "{{ signature }}"
-    rationale: "{{ rationale }}"
-    rule: |
-      {{ rule_body }}
+signals_schema: |
+  {"week":"YYYY-WW","kind":"trend|automation_candidate|playbook_stub|composite_gap",
+   "signature":str|null,"metric":{...},"provenance":str}
 
 failure_policy:
   on_missing_input: abort_and_notify

@@ -136,5 +136,4 @@ argparse/click entrypoint alongside the existing command groups:
         the precedent has already paid off. `--k` caps the result set and
         defaults to 5.
 
-    python -m src.cli kb add --text "..." --tags a,b --source task:<id>
-        Append one entry to `kb/entries.jsonl`. `--text
+    python -m
