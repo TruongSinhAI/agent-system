@@ -1,0 +1,54 @@
+# Task Completion Rules
+
+## 1. Completion Rule
+
+A task may be marked `success` only when **all** of the following hold:
+
+1. The task's acceptance criteria are satisfied.
+2. The agent has emitted a **self-verification gate** (see §2).
+3. The gate result routes the task to `success` or `low_confidence` (see §3).
+
+No task may be marked `success` on the basis of the agent's assertion alone.
+
+## 2. Mandatory Self-Verification Gate
+
+Before a task is marked successful, the agent **must** emit both fields:
+
+| Field | Type | Requirement |
+|---|---|---|
+| `confidence` | float | 0–1, inclusive. The agent's own estimate that the task is correct and complete. |
+| `verified_by` | enum string | The specific check performed. Must be one of: `assertion`, `schema_validation`, `tool_re-read`, or `none`. |
+
+`verified_by` must name the check actually executed, not a check that was intended. If no check was executed, the value **must** be `none` — it may not be omitted, defaulted, or approximated.
+
+### Allowed `verified_by` values
+
+- `assertion` — an explicit test or assertion was run and passed.
+- `schema_validation` — output was validated against a schema/contract.
+- `tool_re-read` — the result was re-read from the source of truth (file, API, tool output) after mutation.
+- `none` — no verification was performed.
+
+## 3. Routing
+
+After the gate is emitted, the task is routed as follows:
+
+- **`success`** — `confidence >= 0.8` **and** `verified_by != 'none'`.
+- **`low_confidence`** — `confidence < 0.8` **or** `verified_by == 'none'`.
+
+`low_confidence` tasks are **logged** with their `confidence` and `verified_by` values, task identifier, and reason for routing, but are **not counted** in the headline `success_rate`.
+
+A task that fails the gate and is not re-verified remains in `low_confidence` until a valid gate is emitted.
+
+## 4. Daily Report
+
+The daily report must show both rates:
+
+- `success_rate` — tasks routed to `success` divided by all tasks attempted, including `low_confidence` in the denominator.
+- `verified_success_rate` — tasks routed to `success` divided by tasks that passed the gate with a real verification (`verified_by != 'none'`).
+
+The report must also include:
+
+- `low_confidence_count` — number of tasks routed to `low_confidence`.
+- `low_confidence_breakdown` — counts split by `confidence < 0.8` and `verified_by == 'none'`.
+
+`verified_success_rate` is the headline figure; `success_rate` is reported alongside it and must not be presented alone.

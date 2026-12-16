@@ -155,3 +155,21 @@ Nightly task-type heuristic distillation
 
 `distill_task_type_heuristics()` is the third nightly job (cron `0 3 * * *`).
 It scans every task completed in the last 24 hours,
+
+Nightly success-trace distillation
+----------------------------------
+
+`TaskTraceRecorder` persists one JSON line per completed task into
+`data/traces/YYYY-MM-DD.jsonl`:
+
+    {
+      "task_id":          str,
+      "task_type":        str,
+      "tool_sequence":    list[str],
+      "input_signature":  str,   # sha256 of the normalized args
+      "duration_ms":      float,
+      "token_cost":       float,
+      "recorded_at":      str (ISO-8601 UTC)
+    }
+
+`distill_success_traces()` then clusters the recorded traces
