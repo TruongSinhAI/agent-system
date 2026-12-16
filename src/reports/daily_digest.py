@@ -57,6 +57,19 @@ Pass `--schedule` to append the rendered summary to a rolling
 reports/digest.log, and the last three days are surfaced inline as a
 compact table for terminal viewing.
 
+`report digest --daily` renders the operations digest to
+reports/digest/YYYY-MM-DD.md with:
+  * task count and success rate
+  * p50 / p95 latency and token cost broken down by domain
+  * top 5 task signatures by volume
+  * playbook hit-rate (tasks matched to a playbook entry)
+  * KB growth — new entries, promoted entries, stale entries
+  * recommended actions: signatures with count >= 10 lacking a playbook,
+    and domains whose p95 regressed vs. the prior 7-day baseline
+Schedule it via cron at 06:00 (`0 6 * * *`, see --print-daily-cron) and post
+the rendered markdown to a webhook with --send (REPORT_DIGEST_WEBHOOK or
+--webhook-url).
+
 Outputs Markdown to stdout, optional JSON (--json), and auto-appends to
 reports/digests/YYYY-MM-DD.md unless --no-write is passed. The machine
 readable blob is always mirrored to reports/digest-latest.json so the
@@ -71,6 +84,7 @@ Usage:
     report digest [--date today|YYYY-MM-DD] [--json] [--no-write] [--out PATH]
                   [--top N] [--rolling N] [--quiet] [--allow-anomalies]
                   [--print-cron] [--schedule]
+                  [--daily] [--send] [--webhook-url URL] [--print-daily-cron]
 
 Data sources (all optional; missing sources degrade to zeroes):
     data/tasks.jsonl        one JSON object per task execution
@@ -83,8 +97,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
+import urllib.error
+import urllib.request
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -123,49 +140,3 @@ KB_HIT_RATE_STREAK = 2
 # --- digest section thresholds ----------------------------------------------
 WEEK_DAYS = 7
 SIGNATURE_TOP_N = 5
-LATENCY_RISE_PCT = 25.0
-UNCOVERED_MIN_RUNS = 10
-UNCOVERED_TOP_N = 5
-KB_TOP_HITS_N = 5
-
-# --- daily operations report (reports/YYYY-MM-DD.md) ------------------------
-DAILY_REPORT_DIR = Path("reports")
-DAILY_SIGNATURE_TOP_N = 10
-SPARKLINE_DAYS = 7
-SPARKLINE_RAMP = " .:-=+*#%"
-HISTORY_LOG = DAILY_REPORT_DIR / "history.log"
-CANARY_STREAK_FLOOR = 3
-
-# --- cron / run log ---------------------------------------------------------
-CRON_SCHEDULE = "55 23 * * *"
-CRON_COMMAND = "report digest --date today"
-DIGEST_RUN_DIR = Path("reports") / "digest"
-DIGEST_RUN_LOG = DIGEST_RUN_DIR / ".log"
-
-LATEST_BLOB_PATH = Path("reports") / "digest-latest.json"
-
-# --- daily summary (tasks / p95 / tokens / KB reuse / new capabilities) -----
-SUMMARY_P95_TREND_DAYS = 7
-SUMMARY_P95_TREND_PCT = 5.0
-TOP_KB_REUSED_N = 3
-SUMMARY_LOG = Path("reports") / "digest.log"
-SUMMARY_INLINE_DAYS = 3
-
-
-# ---------------------------------------------------------------------------
-# helpers
-# ---------------------------------------------------------------------------
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _parse_date(value: Optional[str]) -> date:
-    if value is None or value.strip().lower() in {"", "today"}:
-        return _now().date()
-    try:
-        return datetime.strptime(value.strip(), "%Y-%m-%d").date()
-    except ValueError as exc:  # pragma: no cover - defensive
-        raise SystemExit(f"bad --date {value!r}: {exc}")
-
-
-def _read_jsonl(path: Path) -> List[Dict[str, Any]]:

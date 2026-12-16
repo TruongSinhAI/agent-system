@@ -95,5 +95,4 @@ and the store is seeded today by backfilling from the 379 tasks run today.
 The store is empty (0 entries) while the system executes ~1
 
 The knowledge base is now initialized by an auto-capture pipeline: after every task completes, a structured record
-`{task_id, timestamp, task_type, normalized_intent, tool_sequence, params, duration_ms, tokens_in, tokens_out, output_hash, retry_count}`
-is written to `knowledge/base.jsonl`, and `src/knowledge/ingest.py` exposes `append
+`{task_id, timestamp, task_type, normalized_intent, tool_sequence, params, duration_ms
