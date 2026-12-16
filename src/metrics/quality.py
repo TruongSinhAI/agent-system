@@ -63,6 +63,27 @@ They are published by
 
 and `--alert` fires when p95 latency rises more than 25% week-over-week or
 when soft_failure_rate exceeds 5% for any task_type with volume >= 20.
+
+The newest layer is per-task quality scoring, which grades every task -- not
+only the failed ones -- against the median of its own task_type:
+
+    latency_vs_p50             wall-clock cost relative to the task_type p50
+    token_cost_vs_p50          spend relative to the task_type p50
+    tool_call_count_vs_p50     tool churn relative to the task_type p50
+    retry_count                invisible retries, scored 1.0 -> 0.0
+    output_length_vs_task_type_norm  length vs. the task_type norm, so both
+                                     stubs and bloat are penalised
+
+    score = 0.25*latency_vs_p50 + 0.20*token_cost_vs_p50
+          + 0.15*tool_call_count_vs_p50 + 0.20*(1 - retry_penalty)
+          + 0.20*output_length_norm
+
+One row per task is appended to metrics/quality_scores.jsonl and any task in
+the worst decile of that distribution is flagged a near-miss -- even when
+success is true -- and appended to metrics/near_misses.jsonl.  The medians
+themselves are readable through
+
+    metrics p50 --metric latency|tokens|tool_calls
 """
 
 from __future__ import annotations
@@ -139,83 +160,4 @@ SPARKLINE_BARS = " .:-=+*#%@"
 # --------------------------------------------------------------------------- #
 
 # Weights of the composite quality score.  They must sum to 1.0.
-QUALITY_WEIGHTS = {
-    "verification": 0.4,
-    "latency_percentile": 0.3,
-    "cost": 0.3,
-}
-
-# Individual verification checks and their share of verification_score.
-VERIFICATION_CHECKS = {
-    "schema_valid": 0.40,
-    "non_empty": 0.25,
-    "not_truncated": 0.20,
-    "no_error_strings": 0.15,
-}
-
-# Substrings that mark an output as failed even when it is non-empty.
-ERROR_STRINGS = (
-    "traceback",
-    "error:",
-    "exception",
-    "segfault",
-    "timed out",
-    "timeout",
-    "permission denied",
-    "no such file",
-)
-
-# A result ending in an ellipsis / partial marker counts as truncated.
-TRUNCATION_MARKERS = ("...", "…", "[truncated]", "<cut>")
-
-# Where the composite quality records are persisted.
-QUALITY_LOG = Path(os.environ.get("METRICS_QUALITY_LOG", "metrics/quality.jsonl"))
-
-# Default lookback window for `metrics summary`.
-SUMMARY_WINDOW_DAYS = 7
-
-# --------------------------------------------------------------------------- #
-# Saturation-aware metrics layer
-# --------------------------------------------------------------------------- #
-
-# success_rate stops discriminating once it pins at this value; the graded
-# signals below are what remain informative.
-SATURATION_SUCCESS_RATE = 100.0
-
-# Latency statistics published per task_type.
-LATENCY_STATS = ("p50", "p95", "max")
-
-# A task that retried at least this often counts as a soft failure even when
-# it eventually succeeds.
-SOFT_FAILURE_RETRY_THRESHOLD = 1
-
-# Alert thresholds for `metrics report --alert`.
-P95_WEEK_OVER_WEEK_LIMIT = 0.25      # +25% week-over-week
-SOFT_FAILURE_RATE_LIMIT = 0.05       # 5%
-ALERT_MIN_VOLUME = 20                # task_types below this are not alerted on
-
-# Default window for `metrics report`.
-REPORT_WINDOW_DAYS = 7
-
-# Grouping keys accepted by `--by`.
-REPORT_GROUPINGS = ("task_type",)
-
-
-def _step_table(value: float, table: Sequence[tuple], floor: float) -> float:
-    retained = floor
-    for threshold, points in table:
-        if value >= threshold:
-            retained = points
-    return retained
-
-
-def score_completeness(expected: Sequence[str], produced: Sequence[str]) -> float:
-    """Fraction of expected outputs that are present and non-empty (0..1)."""
-    if not expected:
-        return 1.0
-    have = {str(p).strip() for p in produced if str(p).strip()}
-    hits = sum(1 for e in expected if str(e).strip() in have)
-    return hits / len(expected)
-
-
-def score_re
+QUAL

@@ -164,3 +164,6 @@ Nine responsibilities live in this module:
 
 12. **Automatic task-to-knowledge capture pipeline** -- after every
     *successful* task the runner serializes one
+
+13. **Post-task pattern-ingestion pipeline** -- after every *successful* task
+    the runner normalizes the trace (intent, tools called, argument shapes,

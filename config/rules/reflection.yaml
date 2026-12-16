@@ -26,4 +26,33 @@ reflection:
         - max_candidates_per_task: 1
         - emit_before_reporting_completion: true
         - skip_if: no_reflect == true
+
+    - id: scheduled_cluster_gap_scan
+      schedule: every 50 completed tasks OR daily, whichever comes first
+      action: reflection_pass
+      steps:
+        - cluster recent traces by task_type
+        - for each cluster with count >= 5 AND matching_knowledge_entries == 0
+          emit_alert:
+            kind: KB_GAP
+            cluster: task_type
+            cluster_count: count
+            dominant_tool_sequence: mode(actual_tool_sequence)
+            median_latency_s: median(duration_s)
+            median_tokens: median(tokens_used)
+      constraints:
+        - min_cluster_count: 5
+        - window: last 50 completed tasks OR last 24h
+        - dedupe: one KB_GAP per task_type per 24h
+
+    - id: kb_utilization_guard
+      when: kb_utilization < 0.10 for 3 consecutive days
+      action: emit_warning
+      kind: LOW_KB_UTILIZATION
+      metric: kb_utilization
+      definition: retrieved_and_cited_entries / total_tasks
+      report:
+        - daily_kb_utilization_series
+        - top_task_types_without_retrieval
+        - candidate_entries_never_promoted
 ```
