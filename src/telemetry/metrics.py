@@ -32,3 +32,51 @@ a row missing any of the four is rejected at write time rather than defaulted.
 number of executions is ``retry_count + 1``.  ``duration_ms`` is the wall-clock span
 between ``started_at`` and ``finished_at`` read from the same clock.
 ``tool_call_count`` is the number of tool invocations the task issued, one per
+
+## QualitySnapshot collector
+
+The daily roll-up is produced by a ``QualitySnapshot`` collector, which reads the
+per-day JSONL shard and emits one aggregated snapshot per day.  It is the only
+writer of the metrics file; nothing else touches ``data/metrics/``.
+
+Beyond the total/success/failure counts carried over from the previous roll-up, the
+snapshot records:
+
+- **p50/p95 latency per task type** — ``duration_ms`` percentiles grouped by
+  ``task_type``.  Types with fewer than 20 tasks in the day report ``p95_ms: null``
+  rather than a percentile over a short tail.
+- **token and cost per task** — ``tokens_used`` and ``cost_usd`` divided by task
+  count, reported per task type and once as an overall mean.
+- **retry count distribution** — a histogram keyed by ``retry_count``
+  (``"0"``, ``"1"``, ``"2"``, ``"3+"``), so the share of clean runs is readable
+  directly.
+- **tool-error rate by tool name** — failed invocations over total invocations,
+  keyed by tool name; tools with zero invocations are omitted.
+- **novelty ratio** — the fraction of tasks whose signature has no matching
+  knowledge entry.  A signature is a task's ``task_type`` plus its normalized
+  intent string; a task counts as novel when the lookup returns no entry.
+
+The snapshot is persisted to ``data/metrics/daily-YYYY-MM-DD.json``
+(override with ``$TASK_METRICS_DAILY_PATH``), one file per UTC day, written
+atomically via a temp file and rename so a partial write is never visible.
+
+## ``report daily`` CLI command
+
+``QualitySnapshot`` is exposed through a new subcommand::
+
+    task report daily [--date YYYY-MM-DD] [--days N] [--json] [--no-trend]
+
+``--date`` selects the day to report on (default: today, UTC).  ``--days`` sets the
+trend window (default 7).  ``--json`` prints the snapshot instead of the rendered
+table.  ``--no-trend`` suppresses the trend table.
+
+The report renders a 7-day trend table with one row per day and columns for total,
+success, failure, p50/p95 latency, tokens per task, cost per task, retry-0 share,
+and novelty ratio.
+
+Any metric that degrades by more than 20% week-over-week is flagged inline in the
+report output with a ``DEGRADED`` marker and repeated in a summary block at the
+foot of the report.  Week-over-week compares the mean of the trailing 7 days
+against the mean of the 7 days before it; a day with no snapshot counts as a gap
+and is not interpolated, and a metric is not flagged when either window has fewer
+than three days of data.

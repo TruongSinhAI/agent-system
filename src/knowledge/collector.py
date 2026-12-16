@@ -156,25 +156,14 @@ append of the buffered rows; a process exit before a boundary discards the
 unflushed tail, which is accepted because the entries are advisory rather than
 authoritative.
 
-Post-task telemetry extraction
-------------------------------
-Alongside the pattern collector, a post-task knowledge extraction hook runs
-after **every** completed task — success or failure — and serialises the run's
-observable shape into a JSONL append log at ``data/knowledge/telemetry.jsonl``::
+Post-task capture hook
+----------------------
+A fourth hook, ``capture_after_task(task, result)``, writes a knowledge entry
+after **every** task — success or failure — and records the run in full rather
+than only its shape::
 
     {
-        "task_type":           "<executor category>",
-        "prompt_summary":      "<first 200 chars of the normalised prompt>",
-        "tools_invoked":       ["<tool or agent>", ...],
-        "duration_ms":         <int>,
-        "input_hash":          "<sha256 of the normalised input payload>",
-        "output_artifact_path": "<path to the run's artefact, or null>",
-        "success":             <bool>
-    }
-
-The hook is registered on the same completion path as the two collectors above
-and appends one line per task; it performs no deduplication of its own, so the
-log is a faithful, monotonic record of every execution rather than a summary.
-``input_hash`` is the join key used downstream.
-
-A nightly job, ``scripts/consolidate_knowledge.py``, then
+        "task_id":            "<uuid4>",
+        "task_signature":     "<embedding vector + keyword set of the normalised task>",
+        "tools_invoked":      ["<tool or API>", ...],
+        "input_schema_hash":  "<sha2
