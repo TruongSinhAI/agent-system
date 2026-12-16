@@ -45,6 +45,52 @@ failed task by the failure collector alone.  As with the reflection hook, the
 call is non-blocking: the entry is pushed to the in-process buffer and flushed
 on a batch boundary, so the completion path performs no synchronous KB write.
 
+Post-task knowledge capture
+---------------------------
+A further post-task hook, ``capture_task_knowledge(task)``, runs after **every**
+successful task and writes a structured entry to the knowledge base.  The entry
+carries the full shape of the run rather than a summary of its tool sequence::
+
+    {
+        "id":                "<uuid4>",
+        "task_type":         "<executor category>",
+        "prompt_signature":  "<normalised prompt signature>",
+        "approach":          "<short free-text description of the strategy taken>",
+        "tools_used":        ["<tool or agent>", ...],
+        "duration_ms":       <int>,
+        "token_count":       <int>,
+        "outcome_notes":     "<free-text notes on the result>",
+        "created_at":        "<ISO-8601 timestamp>",
+        "hit_count":         <int>
+    }
+
+Deduplication is by a hash of ``task_type`` concatenated with the normalised
+``prompt_signature``.  A task whose hash matches an existing row does **not**
+append a near-identical entry: the existing row is located and its ``hit_count``
+is incremented in place, leaving ``created_at``, ``approach`` and
+``outcome_notes`` untouched.  Only a first sighting of a hash appends, with
+``hit_count`` seeded at ``1``.  The log therefore holds one row per recurring
+task shape, each carrying the number of times that shape has been hit.
+
+The hook is wired into the task executor's success path, immediately after the
+task is marked complete and before the result is returned to the caller::
+
+    from src.core.knowledge import capture_task_knowledge
+
+    def execute(task: Task) -> TaskResult:
+        result = _run(task)
+        if result.success:
+            capture_task_knowledge(task)
+        return result
+
+Entries are not written one at a time.  ``capture_task_knowledge`` appends to
+an in-process buffer and the buffer is batch-flushed to the knowledge base
+every **25** tasks, so a burst of completions costs a single write rather than
+twenty-five, avoiding I/O churn on the completion path.  The flush is a plain
+append of the buffered rows; a process exit before a boundary discards the
+unflushed tail, which is accepted because the entries are advisory rather than
+authoritative.
+
 Post-task telemetry extraction
 ------------------------------
 Alongside the pattern collector, a post-task knowledge extraction hook runs

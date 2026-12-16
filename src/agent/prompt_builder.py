@@ -86,6 +86,10 @@ PRECEDENT_DEVIATION_INSTRUCTION = (
     "deviate when they do not, and record why in the diff note."
 )
 
+PRIOR_EXPERIENCE_HEADING = "### PRIOR EXPERIENCE ###"
+PRIOR_EXPERIENCE_FOOTER = "### END PRIOR EXPERIENCE ###"
+KB_EXPERIENCE_TOKEN_BUDGET = 600
+
 KB_MISS_COUNTER = "kb_miss"
 KB_HITS_FIELD = "kb_hits_used"
 KB_TRACE_FIELD = "kb_trace"
@@ -139,27 +143,9 @@ def _flag_enabled() -> bool:
     }
 
 # --------------------------------------------------------------------------- #
-# Embedding + cosine similarity
+# Prior-experience injection
 # --------------------------------------------------------------------------- #
 
 
-def _embed(text: str, kb: Optional[Any] = None) -> List[float]:
-    """Embed `text`, preferring the knowledge base's own embedder.
-
-    Falls back to a deterministic hashing embedding so retrieval still works
-    (degraded, but non-crashing) when the kb exposes no embedder.
-    """
-    embedder = getattr(kb, "embed", None)
-    if callable(embedder):
-        try:
-            vector = embedder(text)
-            if vector:
-                return [float(x) for x in vector]
-        except Exception:  # pragma: no cover - defensive
-            logger.debug("kb.embed failed; falling back to hashing embedder", exc_info=True)
-
-    dims = 256
-    vector = [0.0] * dims
-    for token in text.lower().split():
-        digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
-        index = int.from_bytes(d
+def _load_kb_entries(path: str = KB_ENTRIES_PATH) -> List[Dict[str, Any]]:
+    """Read the entry corpus; an absent
