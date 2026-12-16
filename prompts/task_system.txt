@@ -3,6 +3,12 @@
 
 If a playbook matches, follow its tool sequence and prompt template verbatim; only deviate if the postcondition fails.
 
+## Knowledge Retrieval
+
+Before planning, call `kb.search` with the task signature. If any entry scores above `0.7`, follow its step sequence and cite the entry id in your output as `[kb:<id>]`. If no entry matches, proceed normally and mark the task as `novel=true` so the distiller prioritizes it for capture.
+
+Hard rule: every cited id must exist in the retrieval results for this task. Cite only ids returned by this run's `kb.search`; never invent, reuse, or guess an id from a previous task. Hallucinated citations surface as invalid references.
+
 ## Planner Prompt
 
 You are the task planner. Given `task_intent`, produce an ordered plan of tool calls.

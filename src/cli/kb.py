@@ -5,50 +5,32 @@ New top-level command group `kb`, registered on the root parser in
 `src/cli/main.py` alongside the existing top-level commands so it
 appears in `--help`. It owns the task-record corpus in
 `knowledge/base.jsonl` (one JSON object per line, each carrying `id`,
-`signature`, `note`, `tags`, `hit_count`, `confidence`, `domain`,
-`last_hit`, `status`, and `created_at`) and exposes the subcommands
-below. The `kb search` subcommand is additionally called by the task
-executor as a pre-flight step, and `kb stats` is invoked by the daily
-summary job so the corpus's hit rate lands in the morning digest.
-
-    python -m src.cli kb add --tag X --text '...'
-        Appends a new manually authored record built from `--text`,
-        labelled with `--tag X`, to the corpus.
+`signature`, `category`, `steps`, `note`, `tags`, `hit_count`,
+`confidence`, `domain`, `last_hit`, `status`, and `created_at`) and
+exposes the four verbs below.
 
     python -m src.cli kb search <query>
-        Ranks entries with a BM25 + substring hybrid over `signature`
-        and `note`, and returns the top 5 hits with their scores.
+        Scores every entry with a BM25 pass over `signature`,
+        `category`, and `note`, optionally blended with an embedding
+        similarity term when an embedder is configured, and prints the
+        top 5 hits with their score and id.
 
-    python -m src.cli kb harvest [--since 7d] [--min-reuse 3]
-        Distills execution traces from the last `--since 7d` window
-        into distilled heuristics via an LLM summarization pass,
-        keeping only candidates reused at least `--min-reuse 3` times,
-        and writes them to `knowledge/rules.md`.
+    python -m src.cli kb add --signature --category --steps --confidence
+        Appends a new record built from `--signature`, `--category`,
+        and the `--steps` payload to the corpus, stamped with the
+        supplied `--confidence`.
 
-    python -m src.cli kb query <task_type>
-        Prints the top-k matching entries for `<task_type>` with their
-        hit counts.
-
-    python -m src.cli kb promote <id>
-        Marks the entry `<id>` as a durable rule and copies it into
-        `rules/` so it is loaded verbatim on every run.
-
-    python -m src.cli kb prune --stale 30d
-        Archives entries with zero hits in `--stale 30d` days to
-        `knowledge/archive.jsonl`.
+    python -m src.cli kb promote --id <id> --to rules/
+        Writes a matching rule file into `--to rules/` from the
+        high-hit entry `<id>`, so the entry is loaded verbatim on every
+        run.
 
     python -m src.cli kb stats
-        Prints the entry count, the reuse rate, and the top-10
-        most-reused rules.
+        Prints the entry count, the top-10 entries by `hit_count`, the
+        stale entries (hit_count=0 for 30 days), and the coverage % of
+        the last 7 days' task signatures.
 
-The `kb` group is registered in the main CLI entrypoint and every
-subcommand accepts `--json` so the output can be consumed by
-scripting.
-
-`kb search` is wired into the task executor: its top-5 results are
-injected into the prompt as a pre-flight `## Relevant prior
-knowledge` context block, and each retrieved entry has its
-`hit_count` incremented and `last_hit` stamped. `kb stats` is wired
-into the existing daily job, which appends its output to
-`logs/daily_digest.md` so the hit rate is visible every morning.
+The `kb` group is registered in the main argparse/click entrypoint next
+to the existing commands, and every verb accepts `--json` so its output
+can be consumed by scripting.
 """

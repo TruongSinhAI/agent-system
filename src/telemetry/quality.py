@@ -1,4 +1,4 @@
-"""Multi-dimensional task scoring and daily quality reporting.
+Multi-dimensional task scoring and daily quality reporting.
 
 This module replaces the previous binary (pass/fail) notion of task success with
 a multi-axis telemetry layer. Success rate is saturated at 100% and therefore
@@ -95,3 +95,38 @@ signals:
 
     * ``retry_count``                        weight 0.3
     * ``tool_error_count
+
+Graded outcome telemetry
+------------------------
+
+The binary success flag is replaced outright by a *graded* outcome. Every task
+records the following per-task axes via :class:`GradedOutcome`:
+
+    * ``duration_ms``      - wall clock duration of the task
+    * ``retry_count``      - retries performed before the terminal attempt
+    * ``token_cost``       - billed token cost for the task (in and out)
+    * ``tool_call_count``  - total tool invocations, fatal or not
+    * ``self_rating``      - one of ``clean``, ``recovered``, ``slow``,
+                             ``ambiguous``, assigned by :class:`SelfRating`
+
+``self_rating`` is derived, not free-form: a run with no retries, no tool
+errors and a ``duration_ms`` at or below the p95 baseline for its signature is
+``clean``; a run that needed at least one retry or tool error but still
+produced output is ``recovered``; a run whose ``duration_ms`` exceeds
+``SLOW_LATENCY_FACTOR`` times the p95 baseline is ``slow``; and a run whose
+output fails the cheap schema check, is empty, or was re-run within
+``AMBIGUOUS_WINDOW_SECONDS`` is ``ambiguous``. Ratings are ordered by
+severity, so the worst applicable rating wins.
+
+Each graded record is appended to ``data/metrics/graded.jsonl`` and rolled up
+per day into ``metrics/daily.jsonl`` by :class:`GradedRollup`, which emits
+``p50_latency_ms``, ``p95_latency_ms``, ``retry_rate``, ``token_cost``,
+``tool_call_count`` and the per-rating counts for that day.
+
+:func:`quality_trend_widget` (``--widget quality_trend``) renders the
+14-day dashboard: p50 and p95 latency, the retry rate and the share of tasks
+rated ``recovered`` or ``ambiguous``, all bucketed per day. The widget flags
+any *signature* (the task type plus its configured category) whose p95 latency
+rises by more than 40% week-over-week, comparing the trailing 7-day p95
+against the preceding 7-day p95, and prints the offending signature with both
+percentiles and the percentage delta.

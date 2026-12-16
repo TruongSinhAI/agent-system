@@ -121,3 +121,34 @@
     upsert planning but performs no write and leaves ``base.jsonl`` untouched,
     and ``--min-confidence 0.6`` drops any candidate whose confidence falls
     below the threshold (counted as ``skipped`` in the report).
+
+17. **Automatic post-task distiller** -- a fourth hook on the task-completion
+    path that runs **after every successful task completion** and extracts::
+
+        {
+          task_signature, inputs_hash, tool_sequence,
+          final_output_summary, duration_ms, token_cost
+        }
+
+    and **upserts** the result into the knowledge base as an entry::
+
+        {
+          id, signature, category, steps[], outcome,
+          confidence, created_at, hit_count
+        }
+
+    ``task_signature`` is the normalized task text, ``inputs_hash`` a digest of
+    the merged input arguments, ``tool_sequence`` the ordered tool names, and
+    ``final_output_summary`` a truncated digest of the artifact; ``category`` is
+    inferred from the task type, ``steps[]`` from the executed plan, ``outcome``
+    from the verification result, ``confidence`` from the success margin, and
+    ``hit_count`` tracks how often the pattern has recurred.
+
+    Deduplication is keyed on the **signature hash**, so **569 tasks/day collapse
+    into a small set of canonical patterns** instead of 569 near-identical rows:
+    a repeat of an existing signature hash bumps ``hit_count`` (and refreshes
+    ``confidence``) rather than appending a new entry.
+
+    The distiller is wired into the task executor's **``on_success`` hook**, and
+    the **last 7 days of run logs are backfilled** through the same path so the
+    KB starts non-empty rather than accumulating only from the next completion.
