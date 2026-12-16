@@ -21,6 +21,26 @@ Command groups
                                        ``--recipe`` is the free-text procedure and
                                        ``--tags`` is a comma-separated tag list
                                        used by ``kb list --tag``
+            ``kb harvest --since 7d --min-confidence 0.6``
+                                       batch-extract candidate entries from
+                                       ``task_log.jsonl`` into the knowledge base:
+                                       ``--since`` bounds the sweep to records no
+                                       older than N days (default 7d) and
+                                       ``--min-confidence`` drops candidates whose
+                                       extracted confidence is below the threshold
+                                       (default 0.6); candidates are queued as
+                                       ``status: pending`` for ``kb review`` and
+                                       duplicates are merged by entry id
+            ``kb review --status pending``
+                                       interactive accept/reject/edit queue for
+                                       low-confidence candidates: ``--status``
+                                       selects the queue (``pending``,
+                                       ``accepted``, ``rejected``; default
+                                       ``pending``); each candidate is shown with
+                                       its signature, recipe body, tags and
+                                       confidence and can be accepted, rejected
+                                       (with a free-text reason) or edited in
+                                       place before the queue advances
             ``kb list [--kind] [--tag] [--limit]``
                                        enumerate KB entries, optionally filtered
                                        by kind (``--kind``) or tag (``--tag``) and
@@ -67,14 +87,15 @@ Command groups
                                        days to ``knowledge/archive/`` (nothing is
                                        deleted; the default window is 90 days);
                                        prints the archived ids
-            ``kb stats``               print the entry count, the hit-count
+            ``kb stats``               print the entry count, the hit rate, the
+                                       top-10 most-used keys (by
+                                       ``use_count``/``hit_count``) and a
+                                       staleness histogram (entries bucketed by
+                                       idle age), plus the hit-count
                                        distribution (how many entries have never
                                        been retrieved, 1-2 hits, 3-9 hits and
-                                       10+ hits), the hit rate (share of entries
-                                       retrieved at least once) and the average
-                                       retrieved score, the top 10 entries by
-                                       ``use_count``/``hit_count``, a staleness
-                                       report (entries idle beyond
+                                       10+ hits), the average retrieved score, a
+                                       staleness report (entries idle beyond
                                        ``--stale-days``, default 90), the number
                                        of stale entries, the growth rate over the
                                        last 7 and 30
@@ -117,4 +138,9 @@ Command groups
                                        generate a human-readable runbook from the
                                        blessed recipes (``md`` is an alias of
                                        ``markdown``), e.g.
-                                       ``kb export --format md > docs
+                                       ``kb export --format md > KNOWLEDGE.md``
+
+The ``kb`` group is registered on the top-level argparse/click command group
+alongside ``init``, ``run`` and ``status``, and ``kb`` is listed in the
+``--help`` epilogue so the knowledge-base subcommands are discoverable from the
+root usage text.

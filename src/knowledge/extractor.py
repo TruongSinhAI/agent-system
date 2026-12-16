@@ -167,13 +167,4 @@ from the finished record:
 * ``final_output`` — the last observed output of the task, and
 * ``duration_ms`` — wall-clock task duration.
 
-From those it emits **up to 3 structured knowledge entries**, each typed as
-one of ``pattern``, ``anti_pattern``, ``tool_hint`` or ``domain_fact``, and
-each carrying a ``confidence`` score and the ``source_task_id`` of the task it
-was derived from::
-
-    {
-      "type": "pattern",
-      "statement": "db.migrate tasks that dry-run before writing converge on fs.read -> sql.exec -> fs.write",
-      "confidence": 0.84,
-      "source_task
+From those it emits **up to 
