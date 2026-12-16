@@ -22,6 +22,21 @@ accumulate from the first run and are folded into the live store by
 ``promote()`` / ``seed_from_candidates()``, so the store is never at 0 entries
 for long.
 
+Auto-capture pipeline
+---------------------
+On top of the draft/trace path, a post-completion hook writes a structured
+``KnowledgeEntry`` for *every* completed task, successful or not:
+
+``{id, task_type, input_signature, strategy_used, outcome, duration_ms,
+  tokens, created_at, hit_count}``
+
+``input_signature`` is a sha256 of the normalized prompt/params, and is also
+embedded into a fixed-width deterministic vector (:func:`embed`) so entries can
+be compared by cosine similarity rather than by exact key.  The pipeline is
+wired into the task executor's post-completion hook with
+:func:`install_auto_capture`, which is what takes the store from 0 entries to
+roughly 556 candidate entries per day with no manual curation.
+
 Entry schema
 ------------
 ``id``              int    row id (rowid alias)
@@ -33,6 +48,20 @@ Entry schema
 ``hit_count``       int    times this key has been read
 ``last_used_at``    float  unix timestamp of the most recent read
 ``confidence``      float  0.0-1.0 trust score, blended on rewrite
+``canonical``       int    0/1, set once an entry is reused 5 times
+``embedding``       str    JSON list of floats, the input_signature vector
+
+Auto-capture entry schema
+-------------------------
+``id``               str    entry id (uuid4 hex)
+``task_type``        str    executor task type
+``input_signature``  str    sha256 of normalized prompt/params
+``strategy_used``    str    strategy / tool sequence label
+``outcome``          str    ``success`` or ``failure``
+``duration_ms``      int    wall-clock duration
+``tokens``           int    tokens consumed
+``created_at``       float  unix timestamp of capture
+``hit_count``        int    successful reuses, incremented by ``promote()``
 
 Draft schema (``knowledge/candidates.jsonl``, one JSON object per line)
 -----------------------------------------------------------------------
@@ -55,37 +84,31 @@ Public API
     Return the top *k* entries ranked by confidence/recency-weighted term and
     tag overlap.  Each dict carries an extra ``score`` key.
 
+``store.upsert(entry)``
+    Insert or update an auto-captured ``KnowledgeEntry``.  Matching is on
+    ``input_signature``; a repeat collapses into the existing row and blends
+    ``hit_count`` / ``confidence``.  Returns the stored entry dict.
+
+``store.query(task_type, k=3)``
+    Nearest-neighbour lookup over the ``input_signature`` embeddings, filtered
+    to ``task_type``, ranked by cosine similarity.  Each dict carries a
+    ``similarity`` key.
+
+``store.promote(entry)``
+    Increment ``hit_count`` for a successful reuse and flip ``canonical`` to 1
+    once the entry has been reused ``CANONICAL_REUSE_THRESHOLD`` (5) times.
+    Returns the stored entry dict.
+
+``store.capture(task_type, prompt, params, strategy_used, outcome,
+                duration_ms, tokens, task_id=None)``
+    Build an entry from raw task inputs and run it through ``upsert()``.  This
+    is the body of the post-completion hook.
+
+``install_auto_capture(executor, store=None)``
+    Register ``store.capture`` as the executor's post-completion hook so the KB
+    grows without manual curation.  Returns the store.
+
 ``store.record_trace(task_type, tool_sequence, args, duration_ms,
                      output_hash, task_id=None)``
     Append a draft trace to ``knowledge/candidates.jsonl``.  Called after every
-    successful task.  Returns the draft id.
-
-``store.promote(draft_id)``
-    Fold one draft into the live store and mark it promoted.  Returns the
-    stored entry, or ``None`` if the draft is unknown or already promoted.
-
-``store.seed_from_candidates()``
-    Promote every unpromoted draft.  Idempotent.  Returns rows written.
-
-``store.stats()``
-    Row count, distinct keys, mean confidence / hit count and FTS5 row count.
-
-``store.prune(stale_days=90)``
-    Drop entries untouched for *stale_days* days.  Returns rows removed.
-"""
-
-from __future__ import annotations
-
-import hashlib
-import json
-import math
-import os
-import re
-import sqlite3
-import time
-import uuid
-from typing import Any, Dict, Iterable, List, Optional, Sequence
-
-KB_PATH = os.path.expanduser("~/.system/kb.sqlite")
-ROOT = os.path.dirname(os.path.abspath(__file__))
-KNOWLEDGE
+    successful task.  Returns

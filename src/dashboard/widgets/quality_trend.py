@@ -52,4 +52,24 @@ This module provides:
   ``task_metrics`` table (columns ``task_id``, ``ts``, ``task_type``,
   ``duration_ms``, ``tokens_in``, ``tokens_out``, ``retries``, ``success``,
   ``near_miss_flags``).
+* :class:`QualityEfficiencyWidget` -- the ``quality-efficiency`` widget. It
+  renders two panels over a rolling 30-day window (daily buckets):
+
+  1. a combined sparkline/line chart carrying the p95 duration series and the
+     retry-rate series as sparklines, with the success-rate line overlaid on
+     the same axis so that efficiency drift can be read against the success
+     trend without a second chart, and
+  2. a ``Blind Spot`` panel that renders a warning card whenever the window
+     contains a metric that has not been exercised enough to be trustworthy.
+     A card is emitted when ``(failed_tasks == 0 AND canary_probes_run < 24)``
+     -- i.e. a clean record that no probe has meaningfully tested -- or when
+     ``(kb_entries == 0 AND total_tasks > 100)`` -- i.e. a busy window that
+     contributed nothing to the knowledge base. Each warning card carries a
+     one-click action linking to the relevant fix: ``kb harvest`` for the
+     empty-knowledge-base case and ``canary report`` for the unprobed case.
+
+  It is backed by :meth:`QualityEfficiencyWidget.fetch`, which calls
+  ``GET /api/metrics/quality?window=30d`` and reuses the same ``task_metrics``
+  rows as :class:`SignalQualityWidget`, adding the ``canary_probes_run`` and
+  ``kb_entries`` counters.
 * :class:`QualityTrendDetail

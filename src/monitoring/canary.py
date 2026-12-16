@@ -1,4 +1,4 @@
-"""monitoring/canary.py — failure-path self-test ("canary") for the agent runtime.
+monitoring/canary.py — failure-path self-test ("canary") for the agent runtime.
 
 The canary exists to prove that the failure path is still wired up correctly.
 Happy-path smoke tests go green when everything works; they say nothing about
@@ -53,6 +53,66 @@ against that expectation.  Any mismatch raises an alert and flips
 the status ``HEALTHY``.  Every self-test run is appended as one JSON object
 per line to ``metrics/canary.jsonl`` and the current status is surfaced in the
 dashboard header next to the probe-suite verdict.
+
+Synthetic known-answer probe runner
+-----------------------------------
+
+The scheduled self-test above only runs once a day, which leaves a long blind
+spot in which the failure detector can rot unnoticed.  A second runner —
+``SyntheticProbeRunner`` — closes that gap by executing five predefined
+*known-answer* tasks on the same cadence as the probe suite (every 15 minutes,
+``CANARY_INTERVAL_SECONDS``) and additionally once on scheduler start, before
+the first real task is admitted, so a broken detector is caught before it can
+swallow live work.
+
+The five known-answer tasks are deterministic and carry an exact expected
+output (not merely an expected shape):
+
+  1. ``synthetic.echo-exact``      -> deterministic payload, expected byte-exact
+                                      echo of the input
+  2. ``synthetic.classify-bad``    -> malformed argument, expected
+                                      ``BAD_INPUT`` verdict and error code
+  3. ``synthetic.classify-timeout``-> task that overruns its declared budget,
+                                      expected ``TIMEOUT`` verdict
+  4. ``synthetic.classify-empty``  -> tool returning an empty payload,
+                                      expected ``EMPTY_RESULT`` verdict
+  5. ``synthetic.classify-malformed`` -> tool returning an unparseable body,
+                                      expected ``MALFORMED_PAYLOAD`` verdict
+
+Each task is fed the same deterministic input on every run, so the expected
+output is an exact value rather than a range: a probe passes only when the
+observed verdict *and* the observed payload match the recorded expectation
+character for character.  Results are appended to ``metrics/canary.jsonl`` as
+one JSON object per line (``{"runner": "synthetic", "probe": ..., "verdict":
+..., "expected": ..., "pass": ..., "ts": ...}``), sharing the file with the
+daily self-test so a single reader can reconstruct the whole history.
+
+Failure handling
+----------------
+
+If any known-answer probe fails, the runner:
+
+  * emits a ``failure_detection_broken`` alert through the configured hook
+    (stderr by default) and writes it to ``.ledger/canary_alert.json`` with
+    ``kind: "failure_detection_broken"``, the failing probe name, the expected
+    and observed verdicts, and the timestamp;
+  * raises the global ``FAILURE_DETECTION_BROKEN`` flag, which stays set until
+    a subsequent run passes all five probes.
+
+While that flag is set, dashboards suppress the "0 failures" reporting line:
+a zero-failure line would be actively misleading, because the detector that
+produces the count is the thing that is broken.  The dashboard header instead
+shows ``failure detection: BROKEN (last good run <ts>)`` until the flag clears.
+
+Reporting
+---------
+
+``canary report`` prints a human-readable summary of the synthetic runner:
+the probe pass rate over the trailing window (default: the last 96 runs, i.e.
+24 hours at a 15-minute cadence), a per-probe breakdown of passes/failures,
+the timestamp of the last failure, whether ``FAILURE_DETECTION_BROKEN`` is
+currently set, and the path of the JSONL log.  ``--json`` emits the same
+information as a single machine-readable object for tooling.
 
 Failure-detector self-test
 --------------------------

@@ -19,18 +19,31 @@ summary job so the corpus's hit rate lands in the morning digest.
         Ranks entries with a BM25 + substring hybrid over `signature`
         and `note`, and returns the top 5 hits with their scores.
 
+    python -m src.cli kb harvest [--since 7d] [--min-reuse 3]
+        Distills execution traces from the last `--since 7d` window
+        into distilled heuristics via an LLM summarization pass,
+        keeping only candidates reused at least `--min-reuse 3` times,
+        and writes them to `knowledge/rules.md`.
+
+    python -m src.cli kb query <task_type>
+        Prints the top-k matching entries for `<task_type>` with their
+        hit counts.
+
     python -m src.cli kb promote <id>
         Marks the entry `<id>` as a durable rule and copies it into
         `rules/` so it is loaded verbatim on every run.
 
-    python -m src.cli kb prune --older-than 90d --below-confidence 0.5
-        Archives stale rows outside the `--older-than 90d` window and
-        low-value rows below `--below-confidence 0.5` to
+    python -m src.cli kb prune --stale 30d
+        Archives entries with zero hits in `--stale 30d` days to
         `knowledge/archive.jsonl`.
 
     python -m src.cli kb stats
-        Prints the entry count, the tag histogram, the top 10
-        most-reused signatures, and growth over the last 7/30 days.
+        Prints the entry count, the reuse rate, and the top-10
+        most-reused rules.
+
+The `kb` group is registered in the main CLI entrypoint and every
+subcommand accepts `--json` so the output can be consumed by
+scripting.
 
 `kb search` is wired into the task executor: its top-5 results are
 injected into the prompt as a pre-flight `## Relevant prior
