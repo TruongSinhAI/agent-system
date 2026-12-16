@@ -44,6 +44,18 @@ Design
   threshold is routed to the ``needs_review`` queue instead of silently
   counting as success.
 
+* Post-execution verification gate
+    Every task passes through :class:`SilentFailureGate` *before* it is marked
+    successful.  Each task type registers one or more lightweight assertions
+    via :func:`gate_assertion` (exit code == 0, output file exists and is
+    non-empty, JSON output parses, API response contains an expected key, row
+    count > 0).  When an assertion fails the task is reclassified as
+    ``silent_failure`` and appended to the ``near_misses`` log by
+    :class:`NearMissLog`, **with the original success flag left intact** so the
+    near-miss remains attributable to the run that produced it.
+    :func:`compute_metrics` reports ``near_miss_rate`` separately from
+    ``success_rate``.
+
 Manual re-scoring
 -----------------
     python -m src.verification.verify --task-id <id> --replay
@@ -84,6 +96,12 @@ __all__ = [
     "ASSERTION_TIMEOUT_S",
     "VERIFY_STRICT_ENV",
     "VERIFIER_VERSION",
+    "GateOutcome",
+    "SilentFailureGate",
+    "NearMissLog",
+    "gate_assertion",
+    "GATE_ASSERTIONS",
+    "compute_metrics",
 ]
 
 # --------------------------------------------------------------------------
@@ -107,14 +125,27 @@ STATUS_VERIFIED = "verified"
 STATUS_SOFT_FAIL = "soft_fail"
 STATUS_NEEDS_REVIEW = "needs_review"
 STATUS_FAILED = "failed"
+STATUS_SILENT_FAILURE = "silent_failure"
 
 #: Terminal statuses written back onto a :class:`TaskRecord`.
 TERMINAL_STATUSES = (STATUS_SUCCESS, STATUS_VERIFIED, STATUS_SOFT_FAIL)
+
+#: Statuses that count towards ``success_rate``.
+SUCCESS_STATUSES = (STATUS_SUCCESS, STATUS_VERIFIED)
+
+#: Env var / default path for the near-miss log.
+NEAR_MISSES_LOG_ENV = "NEAR_MISSES_LOG"
+NEAR_MISSES_LOG = "near_misses"
 
 
 def verify_strict() -> bool:
     """True when ``VERIFY_STRICT`` promotes ``soft_fail`` to ``failed``."""
     return os.environ.get(VERIFY_STRICT_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def near_misses_path() -> Path:
+    """Location of the ``near_misses`` log (JSON Lines)."""
+    return Path(os.environ.get(NEAR_MISSES_LOG_ENV, "near_misses.jsonl"))
 
 
 # --------------------------------------------------------------------------
@@ -123,12 +154,4 @@ def verify_strict() -> bool:
 
 
 @dataclass
-class CheckResult:
-    """Outcome of a single verification check."""
-
-    name: str
-    passed: bool
-    detail: str = ""
-    severity: str = HARD
-    #: 0.0 - 1.0 contribution of this check towards the quality score.
-    score: float
+class

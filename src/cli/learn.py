@@ -146,3 +146,10 @@ The ``system learn`` command is registered in the same main argparse entrypoint
 under the name ``learn``, so its subcommands are reachable as ``learn harvest``,
 ``learn promote --min-count 3``, ``learn prune --stale 30d`` and
 ``learn report`` in addition to the pre-existing ``learn
+
+system learn distill / report / prune
+-------------------------------------
+The same ``learn`` group gains three further subcommands that drive the success
+distiller and the KB health loop::
+
+    system learn distill [--since 7d] [--dry-run]

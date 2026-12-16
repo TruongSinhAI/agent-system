@@ -153,14 +153,3 @@ routing changes are required.  For programmatic use the same three
 panels are available via ``--widget throughput --format json``, which
 emits a single JSON object keyed by the panel names above; ``json`` is
 the only supported format for that flag and any other value raises
-``ValueError``.
-
-ThroughputAndCostWidget
------------------------
-
-``ThroughputAndCostWidget`` renders three panels from the same
-``data/telemetry/`` log:
-
-``throughput_hourly_with_mean``
-    Tasks-per-hour sparkline for the trailing 24 hours (24 hourly
-    buckets, oldest first

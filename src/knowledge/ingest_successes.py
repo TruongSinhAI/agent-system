@@ -36,6 +36,36 @@ candidate is at least as recent and strictly cheaper, so the KB keeps the
 The KB is wired into the planner prompt: ``PlannerKBHook`` injects the top-3
 highest ``hit_count`` recipes whose signature matches the incoming task before
 execution.
+
+Success-trace distiller
+-----------------------
+
+On top of the nightly pass, ``SuccessTraceDistiller`` runs *incrementally*: it
+buffers completed task traces and flushes every ``DISTILL_BATCH_SIZE`` (25)
+traces into the same knowledge base. Each trace contributes
+
+    (task_type, input_signature, tool_sequence, prompt_variant,
+     duration_ms, token_cost)
+
+and is folded into a KB entry keyed by ``hash(task_type + input_signature)``::
+
+    {
+      "key": "sha1:4b1c...",
+      "value": {
+        "winning_tool_sequence": ["glob", "read", "write"],
+        "avg_duration_ms": 1842.0,
+        "avg_tokens": 3120.0,
+        "confidence": 0.87,
+        "sample_count": 7,
+        "status": "confirmed",
+        "prompt_variant": "v3-terse"
+      }
+    }
+
+A trace whose key has never been seen is stored as a ``candidate``; it is
+promoted to ``confirmed`` once ``sample_count >= CONFIRM_THRESHOLD`` (3).
+The KB is capped at ``KB_MAX_ENTRIES`` (5,000) entries; overflow evicts the
+lowest ``sample_count`` first, breaking ties by least-recently-used.
 """
 
 from __future__ import annotations
@@ -63,6 +93,15 @@ SIMILARITY_THRESHOLD = float(os.environ.get("RECIPE_SIM_THRESHOLD", "0.85"))
 TOP_K_INJECTION = int(os.environ.get("RECIPE_TOP_K", "3"))
 EMBEDDING_DIM = int(os.environ.get("RECIPE_EMBED_DIM", "256"))
 NIGHTLY_WINDOW_HOURS = int(os.environ.get("RECIPE_WINDOW_HOURS", "24"))
+
+# --- success-trace distiller ------------------------------------------------ #
+
+DISTILL_BATCH_SIZE = int(os.environ.get("RECIPE_DISTILL_BATCH", "25"))
+CONFIRM_THRESHOLD = int(os.environ.get("RECIPE_CONFIRM_AT", "3"))
+KB_MAX_ENTRIES = int(os.environ.get("RECIPE_KB_MAX", "5000"))
+
+STATUS_CANDIDATE = "candidate"
+STATUS_CONFIRMED = "confirmed"
 
 SCHEMA_VERSION = 1
 
@@ -111,79 +150,3 @@ def _redact(params: Dict[str, Any]) -> Dict[str, Any]:
     clean: Dict[str, Any] = {}
     for k, v in params.items():
         if any(b in k.lower() for b in secret_bits):
-            clean[k] = "<redacted>"
-        elif isinstance(v, (dict, list, str, int, float, bool)) or v is None:
-            clean[k] = v
-        else:
-            clean[k] = str(v)
-    return clean
-
-
-def _atomic_write_lines(path: Path, lines: Sequence[str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".recipes.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines))
-            if lines:
-                fh.write("\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-
-
-def _atomic_append(path: Path, lines: Sequence[str]) -> None:
-    if not lines:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        for line in lines:
-            fh.write(line if line.endswith("\n") else line + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-
-
-# --------------------------------------------------------------------------- #
-# Embeddings
-# --------------------------------------------------------------------------- #
-
-class Embedder:
-    """Pluggable text embedder.
-
-    Production deployments should inject a real model (see ``make_openai_embedder``).
-    The default is a deterministic hashed bag-of-ngrams vector, which is good
-    enough for near-duplicate detection over short, highly structured task
-    signatures and requires no network access.
-    """
-
-    def __init__(self, dim: int = EMBEDDING_DIM) -> None:
-        self.dim = dim
-
-    @staticmethod
-    def _tokens(text: str) -> List[str]:
-        return [t for t in re.split(r"[^a-z0-9]+", text.lower()) if t]
-
-    def embed(self, text: str) -> List[float]:
-        vec = [0.0] * self.dim
-        toks = self._tokens(text)
-        if not toks:
-            return vec
-        grams = list(toks)
-        grams += ["_".join(toks[i:i + 2]) for i in range(len(toks) - 1)]
-        grams += ["_".join(toks[i:i + 3]) for i in range(len(toks) - 2)]
-        for g in grams:
-            h = int(_stable_hash(g), 16)
-            idx = h % self.dim
-            sign = 1.0 if (h >> 8) & 1 else -1.0
-            vec[idx] += sign
-        norm = math.sqrt(sum(x * x for x in vec)) or 1.0
-        return [x / norm for x in vec]
-
-    def embed_many(self, texts: Sequence[str]) -> List[List[float]]:
-        return [self.embed(t) for t
