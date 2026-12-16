@@ -5,8 +5,9 @@ This module provides three cooperating pieces:
 1. ``KnowledgeBase`` -- a small, append-only JSONL store backed by
    ``data/knowledge.jsonl``.  Every record uses the schema
    ``{id, timestamp, task_type, tags[], insight, source_task_id, confidence,
-   hits, last_used}``.  It exposes ``add``, ``query``, ``promote`` and
-   ``decay`` and nothing else, so it can be dropped into any runner.
+   hits, last_used}``.  It exposes ``add``, ``add_episode``, ``query``,
+   ``promote`` and ``decay`` and nothing else, so it can be dropped into any
+   runner.
 
 2. ``KnowledgeCaptureHook`` -- a hook object that is invoked from
    ``TaskRunner.post_run()``.  It is called at the end of *every* task
@@ -17,12 +18,20 @@ This module provides three cooperating pieces:
    (``task_type``, ``input signature``, ``winning approach``) and upserts it
    with a ``confidence`` weighted by the verification score; lower-scoring
    tasks are still stored, at a reduced confidence, so they can be promoted
-   later.
+   later.  The same hook performs the automatic episode writeback: after
+   every completed task it serializes
+   ``{task_id, prompt_summary, tool_calls_used, final_output_hash,
+   duration_ms, token_count, success}`` into the store as a typed entry with
+   ``category='episode'``.  Episodes are deduplicated on ``final_output_hash``
+   (a repeat of the same output only bumps ``hits``/``last_used``) and the
+   episode set is held to a rolling cap of ``EPISODE_CAP`` (5,000) with FIFO
+   eviction of the oldest episode.
 
 3. ``TaskRunner`` -- the thin runner that wires the hook in: ``pre_run`` queries
    the knowledge base and prepends the top-k entries to the prompt under a
    ``## Relevant prior patterns`` heading; ``post_run`` delegates to the capture
-   hook, which unconditionally calls ``KnowledgeBase.add``.
+   hook, which unconditionally calls ``KnowledgeBase.add`` (pattern) and
+   ``KnowledgeBase.add_episode`` (episode writeback).
 
 Retrieval is TF-IDF cosine similarity over ``tags + insight`` (dependency
 free), with an optional sentence-transformer embedding path when one is
@@ -52,6 +61,9 @@ __all__ = [
     "DEFAULT_DB_PATH",
     "DEFAULT_KB_PATH",
     "CAPTURE_THRESHOLD",
+    "EPISODE_CAP",
+    "EPISODE_CATEGORY",
+    "PATTERN_CATEGORY",
     "PRIOR_PATTERNS_HEADING",
 ]
 
@@ -73,71 +85,13 @@ MIN_CONFIDENCE = 0.05
 PROMOTE_STEP = 0.05
 MAX_CONFIDENCE = 0.99
 
+PATTERN_CATEGORY = "pattern"
+EPISODE_CATEGORY = "episode"
+
+# Rolling cap on stored episodes; oldest episodes are evicted FIFO past this.
+EPISODE_CAP = 5_000
+
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset(
     """a an and are as at be but by for from had has have if in into is it its of on
-    or so that the their then there these they this to was were what when which who
-    will with you your""".split()
-)
-
-
-# --------------------------------------------------------------------------- #
-# Records
-# --------------------------------------------------------------------------- #
-
-
-@dataclass
-class KnowledgeEntry:
-    """One reusable pattern.  Field order matches the JSONL schema exactly."""
-
-    id: str
-    timestamp: float
-    task_type: str
-    tags: List[str]
-    insight: str
-    source_task_id: str
-    confidence: float
-    hits: int = 0
-    last_used: float = 0.0
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "id": self.id,
-            "timestamp": self.timestamp,
-            "task_type": self.task_type,
-            "tags": list(self.tags),
-            "insight": self.insight,
-            "source_task_id": self.source_task_id,
-            "confidence": float(self.confidence),
-            "hits": int(self.hits),
-            "last_used": float(self.last_used),
-        }
-
-    @classmethod
-    def from_dict(cls, raw: Mapping[str, Any]) -> "KnowledgeEntry":
-        return cls(
-            id=str(raw["id"]),
-            timestamp=float(raw.get("timestamp", 0.0)),
-            task_type=str(raw.get("task_type", "")),
-            tags=[str(t) for t in raw.get("tags", [])],
-            insight=str(raw.get("insight", "")),
-            source_task_id=str(raw.get("source_task_id", "")),
-            confidence=float(raw.get("confidence", 0.0)),
-            hits=int(raw.get("hits", 0)),
-            last_used=float(raw.get("last_used", 0.0)),
-        )
-
-    @property
-    def age_days(self) -> float:
-        return max(0.0, (time.time() - self.timestamp) / 86400.0)
-
-
-@dataclass
-class KnowledgeHit:
-    """A retrieved entry plus the score it was retrieved with."""
-
-    entry: KnowledgeEntry
-    score: float
-
-    def as_prompt_block(self) -> str:
-        tags =
+    or so that the their then there these they this to was were what

@@ -41,6 +41,13 @@ eleven subcommands:
   candidate is promoted into `rules/active.md` (appending the rule body and
   recording the promotion in the rule's front matter) instead of only being
   written to `rules/candidates/`.
+- `kb distill --since 7d --min-count 3` — clusters episode entries by
+  tool-call signature over the trailing `--since` window (default `7d`),
+  extracts the recurring patterns that occur in at least `--min-count` episodes
+  (default 3), and promotes each cluster into a durable `pattern` entry with
+  fields {signature, frequency, avg_duration_ms, avg_tokens,
+  recommended_prompt_snippet}; prints a table of the top 10 patterns by
+  frequency and writes them to `knowledge/patterns.jsonl`.
 - `kb harvest --since 7d [--dry-run]` — backfills entries from the execution
   logs: it replays the trailing `--since` window (default `7d`) of raw collector
   records, clusters them by `task_type` + `prompt_hash`, and emits each cluster
