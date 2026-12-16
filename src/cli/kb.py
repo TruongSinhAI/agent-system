@@ -105,4 +105,10 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         `--format md` renders a Markdown reference document with one
         section per entry kind and each entry as a headed block carrying
         its signature, tags, hit count, and body, so the KB can be pasted
-       
+
+    python -m src.cli kb search <query> [--tag a,b] [--kind <kind>]
+                             [--limit 5] [--json]
+        BM25 + tag-filter search over the store. `<query>` is scored with
+        BM25 against the indexed fields (body, tags, signature, tools);
+        `--tag a,b` restricts the candidate set to entries carrying every
+        listed tag

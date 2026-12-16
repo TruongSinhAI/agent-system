@@ -90,10 +90,30 @@ volume over time alongside the current week's gap list. The scheduled form is
 installed with `--install-reports-digest-cron` / `--reports-digest-cron-line`
 (Monday 09:00, running `reports digest --week current`).
 
+`report weekly --kb` emits a knowledge-base–oriented markdown digest covering:
+
+  * tasks/day trend versus the prior 7 days
+  * strict success rate for the period
+  * the top 5 knowledge entries by hit count
+  * the count of newly ingested entries versus decayed (demoted/retired) ones
+  * task-signature coverage — the percentage of tasks that had at least one kb
+    hit
+  * a `blind spots` list of task_types with zero kb entries, ordered by volume
+
+Each run appends its rendered digest to `reports/digests/` (one file per week,
+`reports/digests/<ISOweek>.md`), so successive weeks are directly comparable;
+the week-over-week deltas in the trend sections are computed by diffing the
+previously appended file. The scheduled form is installed with
+`--install-kb-cron` / `--kb-cron-line` (Monday 10:00, running
+`report weekly --kb`), and the same command can be run ad hoc with `--dry-run`
+to render to stdout without appending.
+
 Usage:
     python scripts/weekly_digest.py                 # digest current week
     python scripts/weekly_digest.py --week 2024-W07 # digest a specific week
     python scripts/weekly_digest.py --dry-run       # print
     python scripts/weekly_digest.py report weekly --channel   # post + archive
+    python scripts/weekly_digest.py report weekly --kb        # kb digest
     python scripts/weekly_digest.py reports digest --week current   # scheduled digest
     python scripts/weekly_digest.py --install-reports-digest-cron   # Monday 09:00
+    python scripts/weekly_digest.py --install-kb-cron             # Monday 10:00

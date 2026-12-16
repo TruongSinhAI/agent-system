@@ -97,6 +97,4 @@ is appended to `knowledge/base.jsonl`, and a dedup step keyed on a normalized ha
 `intent_keywords`) collapses repeated task
 
 The empty base is now bootstrapped by an auto-capture pipeline: after every successful task a structured record
-`{task_id, timestamp, intent, tools_used, params, outcome, duration_ms, retry_count}` is appended to
-`knowledge/base.jsonl`, a deduplication step keyed on a normalized intent hash collapses near-identical tasks into one
-entry with an incremented `seen` counter, and the
+`{task_id, timestamp, intent, tools_used,
