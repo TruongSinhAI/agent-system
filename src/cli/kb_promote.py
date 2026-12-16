@@ -19,6 +19,7 @@ Adds the `kb` command group to the agent CLI:
     agent kb promote [--min-count 3] [--window 7d] [--dry-run]
     agent kb promote --min-uses 3 --top 10
     agent kb promote [--min-count 3] [--task-type X]
+    agent kb promote [--min-count 3] [--min-success 1.0] [--top N]
     agent kb demote --stale-days 90
     agent kb demote --stale-days 30
     agent kb prune --stale 90d
@@ -111,7 +112,37 @@ Supporting flags for the success-log form:
                       pattern required for promotion (default 3)
     --task-type <x>   restrict the scan to one task type
 
+`kb promote` has a fifth, dedupe form that reads the curated entry store
+directly.  It scans `knowledge/entries.jsonl`, groups records by
+`dedupe_key`, and promotes any pattern meeting both thresholds into a
+permanent knowledge entry at `knowledge/entries/<slug>.md`, where `<slug>` is
+derived from the dedupe key.  Each written entry contains a canonical prompt
+template, the ordered tool sequence, the average duration across the grouped
+records, and a `verified N times` provenance footer recording how many
+entries contributed to it.  The command prints a unified diff of the new and
+updated entries before writing, so a promotion can be reviewed in place.
+
+    agent kb promote --min-count 3
+    agent kb promote --min-count 3 --min-success 1.0
+    agent kb promote --min-count 5 --min-success 0.9 --top 10
+    agent kb promote --min-count 3 --dry-run
+
+Supporting flags for the dedupe form:
+
+    --min-count <n>   minimum number of entries sharing a dedupe_key
+                      required for promotion (default 3)
+    --min-success <f> minimum success rate over the grouped entries
+                      (default 1.0)
+    --top <n>         cap the number of promoted patterns, ordered by group
+                      size (default: no cap)
+    --dry-run         print the diff of new/updated entries to stdout; write
+                      nothing
+
+The dedupe form is registered in the CLI entrypoint alongside the existing
+`kb` subcommands, so it is reachable as `agent kb promote` with no additional
+wiring.
+
 `kb stats` prints the top-10 patterns by observed count, the coverage
 percentage of today's tasks that matched a promoted rule, and the count of
 stale rules.  It exits non-zero when coverage is below 20% of today's tasks,
-so it can be used as a gate in CI.
+so it can be

@@ -112,32 +112,3 @@ the knowledge base::
 
     {
       "id":                "kn_01JQZ...",
-      "category":          "apply_edit",
-      "trigger_pattern":   "apply edit to {file} then run pytest -k edit",
-      "winning_strategy":  "read_file → apply_edit → run_shell; re-run pytest with -k edit after apply",
-      "tool_chain":        ["read_file", "apply_edit", "run_shell"],
-      "avg_duration_ms":   2914,
-      "times_used":        1,
-      "last_used":         "2024-05-14T09:12:44Z",
-      "
-
-Automatic post-task capture hook
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-A fifth hook writes one knowledge entry per completed task, success or failure, and is the hook that
-seeds the knowledge base with real data rather than leaving it at 0 entries. It is triggered from the
-task lifecycle ``on_complete`` event, so it fires exactly once per task and sees both outcomes::
-
-    {
-      "task_type":        "apply_edit",
-      "inputs_hash":      "sha1:7c41b0...",
-      "approach_taken":   "read_file → apply_edit → run_shell (pytest -k edit after apply)",
-      "duration_ms":      2914,
-      "tools_used":       ["read_file", "apply_edit", "run_shell"],
-      "outcome":          "success",
-      "reusable_snippet": "after apply_edit on a test module, re-run pytest with -k edit; import-order failures clear on re-run"
-    }
-
-Deduplication is by ``task_type`` plus an approach fingerprint -- the sha1 of the ordered tool
-sequence with repeated adjacent calls collapsed and variable arguments stripped. A repeat of the same
-shape therefore updates the existing entry (bumping ``times_used`` and ``last

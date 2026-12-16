@@ -106,3 +106,26 @@ the week-over-week deltas in the trend sections are computed by diffing the
 previously appended file. The scheduled form is installed with
 `--install-kb-cron` / `--kb-cron-line` (Monday 10:00, running
 `report weekly --kb
+
+`report weekly` also accepts `--json`, which emits the same digest as a single
+JSON object on stdout for dashboard consumption (the markdown rendering is
+skipped in that mode). The JSON payload carries:
+
+  * `volume_trend` — task counts for the current week plus the prior 4 weeks,
+    each with the delta versus the preceding week
+  * `success_rate` and `soft_failure_rate` for the period, with the prior-week
+    values for comparison
+  * `latency` — p50 and p95 for the week plus the trailing 4-week series
+  * `top_patterns` — the 10 most-repeated task patterns drawn from the KB,
+    each with its hit count, median duration, and a `suggestion` of either
+    `promote`, `demote`, or `hold`
+  * `knowledge_growth` — a single line object with `added`, `promoted`, and
+    `stale` counts
+
+The markdown form of this command renders the same five blocks: a task volume
+trend table against the prior 4 weeks, success rate, soft-failure rate, a
+p50/p95 latency trend, the top 10 most-repeated KB task patterns with their
+promote/demote suggestions, and a `knowledge growth` line reporting entries
+added, promoted, and stale. It is scheduled for Monday 08:00 via
+`--install-weekly-json-cron` / `--weekly-json-cron-line`, and every run
+appends its output to `reports/digests/` alongside the other digest files.

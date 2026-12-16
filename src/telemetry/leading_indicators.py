@@ -48,6 +48,27 @@ sparkline per task type plus a near-miss leaderboard.  It also alerts when any
 task type's p95 duration rises more than ``P95_RISE_ALERT_THRESHOLD`` (30%)
 over its 7-day rolling baseline.
 
+Daily collector
+---------------
+``DailyCollector`` aggregates the same non-binary signals into one JSON file per
+calendar day at ``telemetry/daily/<date>.json``:
+
+``duration_p50_ms`` / ``duration_p95_ms``   latency percentiles for the day
+``token_cost_total`` / ``token_cost_p50``   token spend and its median
+``tool_calls_total``                        tool calls issued
+``retries_total``                           retries issued
+``soft_failures``                           tasks that returned success but
+                                            required a retry, a fallback path
+                                            or produced an empty result
+``success_rate``                            hard successes / tasks
+``health_score``                            ``1 - (soft_failures / total)``
+
+``health_score`` is reported next to ``success_rate`` so a day that is 100%
+"successful" but full of recoveries scores below 1.0.  When a day's p95
+duration exceeds the trailing 7-day mean p95 by more than
+``P95_RISE_ALERT_THRESHOLD_DAILY`` (40%) an alert is raised by
+``p95_rise_alerts`` and surfaced by ``daily-health``.
+
 HTTP
 ----
 ``GET /metrics/leading-indicators``
@@ -64,6 +85,10 @@ CLI
 ``improve status --metrics``
     prints the 7-day sparkline dashboard, the near-miss leaderboard and any
     p95-duration alerts; exits non-zero (3) when an alert fires.
+``improve daily-health [--date YYYY-MM-DD]``
+    prints the daily report (success rate, health score, p50/p95 duration,
+    token cost, tool calls, retries, soft failures) and any trailing-7-day
+    p95-rise alert; exits non-zero (4) when an alert fires.
 """
 
 from __future__ import annotations
@@ -85,38 +110,4 @@ __all__ = [
     "TaskTelemetry",
     "task_span",
     "record_retry",
-    "revise_plan",
-    "record_tool_call",
-    "record_tool_error",
-    "set_verification_score",
-    "add_token_cost",
-    "write_record",
-    "read_records",
-    "health_report",
-    "health_command",
-    "score_near_miss",
-    "near_miss_score",
-    "write_near_miss",
-    "read_near_misses",
-    "queue_kb_extraction",
-    "leading_indicators",
-    "leading_indicators_handler",
-    "TaskMetrics",
-    "MetricsCollector",
-    "collector",
-    "sparkline",
-    "near_miss_leaderboard",
-    "p95_duration_alerts",
-    "metrics_dashboard",
-    "status_metrics_command",
-    "main",
-]
-
-# --------------------------------------------------------------------------- #
-# Configuration
-# --------------------------------------------------------------------------- #
-
-METRICS_DIR = Path(os.environ.get("IMPROVE_METRICS_DIR", "metrics"))
-LEADING_JSONL = Path(os.environ.get("IMPROVE_LEADING_JSONL", str(METRICS_DIR / "leading.jsonl")))
-COLLECTOR_JSONL = Path(
-    os.environ.get("IMPROVE_COLLECTOR_JSONL
+    "revise_plan
