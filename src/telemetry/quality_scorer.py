@@ -107,10 +107,40 @@ object per task carrying `task_id`, `task_type`, `status`, the raw signals
 `wall_clock_ms`, `schema_ok`), the per-signal scores, the composite
 `task_quality` in 0-1, and a `trace` reference to the run's trace file.
 
+Per-task completion scorer
+--------------------------
+`score_completed_task` is the completion-time scorer. It is invoked by the
+task runner the moment a task reaches a terminal state, and it reduces the
+run to a single 0-1 score from four boolean signals, each weighted:
+
+`score = 0.4 * (retries_used == 0)
+       + 0.3 * (latency_ms < p50_for_task_type)
+       + 0.2 * (tokens_used < token_budget_for_task_type)
+       + 0.1 * (no_manual_correction)`
+
+The weights say what the scorer is for: a clean, retry-free run is worth
+40% of the score on its own, staying inside the p50 latency for the task
+type is worth 30%, staying inside the per-type token budget is worth 20%,
+and never having to be corrected by a human is worth the remaining 10%.
+Every term is boolean, so a score is always one of 0.0, 0.1, 0.2, 0.3, 0.4,
+0.5, 0.6, 0.7, 0.8, 0.9 or 1.0, and a perfect run is 1.0.
+
+`p50_for_task_type` and `token_budget_for_task_type` are read from the same
+per-type baseline table the other scorers use, so the thresholds move with
+the task type rather than being global constants.
+
+The scorer appends one JSON object per completed task to
+`metrics/quality.jsonl` carrying `task_id`, `task_type`, `status`,
+`retries_used`, `latency_ms`, `tokens_used`, `token_budget`,
+`manual_correction`, the four boolean terms, the composite `score`, and a
+`ts` timestamp. The file is append-only and is the sole input to the
+`kb score` command.
+
+The hook is registered as a non-blocking post-hook on the task runner: it
+is dispatched after the task record has been flushed and the success flag
+has been set, it is never awaited by the runner's completion path, and any
+exception raised inside the scorer is swallowed and logged so that a broken
+scorer can never fail, retry or delay the task that produced it.
+
 CLI
 ---
-`metrics quality --last 7d --by task_type` reads `telemetry/quality.jsonl`,
-filters to the trailing window and groups by the requested key, then prints
-a distribution table (count, mean, p10, p50, p90, min, max and the share of
-tasks below QUALITY_FLOOR (0.6)) followed by the 10 worst-scoring task IDs
-with their traces, newest first.

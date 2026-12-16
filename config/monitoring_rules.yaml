@@ -151,27 +151,4 @@ monitors:
   # (g) No learning signal
   # A week with no recorded failures is only meaningful if the knowledge base
   # is also not growing. Zero failures plus zero entries plus real traffic
-  # means the extractors and the failure paths are inactive, so the system is
-  # processing work without learning from any of it.
-  - metric: stagnant_signal
-    description: >
-      Seven days with no recorded failures, no knowledge base growth, and
-      more than 200 tasks executed.
-    window: 7d
-    threshold:
-      all_of:
-        - failed_tasks_7d: "== 0"
-        - knowledge_base_entries: "== 0"
-        - total_tasks: "> 200"
-    severity: warning
-    message: "no learning signal: extractors or failure paths inactive"
-    notify: [kb-owners, #slack]
-    rationale: >
-      Over 200 tasks should not produce zero failures and zero extracted
-      entries; the extractors or the failure paths are not running, so the
-      knowledge base is frozen while volume continues.
-
-  # (h) Near miss — success that cost a retry, a fallback, or the whole budget
-  # A task can finish green while barely holding together. Any of one retry,
-  # a fallback path, or execution past 80% of the time budget is a task that
-  # succeeded by luck rather than by fit, and it is the first place a future
+  # means the extractors and the failure paths
