@@ -72,8 +72,28 @@ and prints the first 5 lines of the rendered digest to stdout. It is also
 installable as its own cron entry (Monday 07:00) via `--install-digest-cron`
 / `--digest-cron-line`.
 
+`reports digest --week current` is the scheduled weekly digest. It resolves
+`--week current` to the ISO week in progress and writes markdown to
+`reports/weekly/` (one file per ISO week, `reports/weekly/ISO-<week>.md`),
+containing:
+
+  * task volume and success trend versus the prior week
+  * p50/p95 latency and cost for the week
+  * the top 5 recurring task types, derived from KB tags
+  * 3 suggested prompt or rule changes derived from the highest-frequency
+    task types
+  * a `knowledge gaps` list of task types with fewer than 3 KB entries
+
+The same content is surfaced as a dashboard widget in
+`src/dashboard/widgets/learning_curve.py`, which plots KB entries and task
+volume over time alongside the current week's gap list. The scheduled form is
+installed with `--install-reports-digest-cron` / `--reports-digest-cron-line`
+(Monday 09:00, running `reports digest --week current`).
+
 Usage:
     python scripts/weekly_digest.py                 # digest current week
     python scripts/weekly_digest.py --week 2024-W07 # digest a specific week
     python scripts/weekly_digest.py --dry-run       # print
     python scripts/weekly_digest.py report weekly --channel   # post + archive
+    python scripts/weekly_digest.py reports digest --week current   # scheduled digest
+    python scripts/weekly_digest.py --install-reports-digest-cron   # Monday 09:00

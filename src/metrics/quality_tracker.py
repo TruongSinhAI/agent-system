@@ -21,6 +21,13 @@ empty-output, truncation, retry count, and a user re-ask within 60s.
 `metrics report --window 24h` prints p50/p95 latency, cost per task, and the
 10 lowest quality_score tasks. Every report persists a snapshot to
 `metrics/daily/<date>.json`.
+
+Non-binary outcome telemetry: 'success' is only pass/fail, so 100% success is
+uninformative. Every task now also records duration_ms, tokens_in/tokens_out,
+cost_usd, retry_count, human_edits_after (diff count against the emitted output),
+and a 1-5 self_critique_score. `metrics report --window 7d` surfaces p50/p95
+latency, cost per task, and a `silent_failure` flag for tasks that succeeded but
+were edited or retried.
 """
 
 import argparse
@@ -54,6 +61,11 @@ QUALITY_WEIGHTS = {
     "re_ask": 0.20,
 }
 RETRY_PENALTY_CAP = 3  # retries at/above this fully consume the retry weight
+
+# Non-binary outcome telemetry
+SELF_CRITIQUE_MIN = 1
+SELF_CRITIQUE_MAX = 5
+DEFAULT_REPORT_WINDOW = "7d"
 
 
 # ---------------------------------------------------------------------------
@@ -102,6 +114,10 @@ class TaskMetrics:
     empty_output: bool = False
     re_ask_within_60s: bool = False
 
+    # Non-binary outcome telemetry
+    human_edits_after: int = 0
+    self_critique_score: Optional[int] = None  # 1-5, None when not self-critiqued
+
     @property
     def resolution_depth(self) -> float:
         """Score: how many extra steps beyond the minimum plausible path."""
@@ -114,6 +130,20 @@ class TaskMetrics:
     @property
     def total_tokens(self) -> int:
         return self.tokens_in + self.tokens_out
+
+    @property
+    def effective_retries(self) -> int:
+        return max(self.retries, self.retry_count)
+
+    @property
+    def edited_after_success(self) -> bool:
+        """True when a human touched the emitted output after the fact."""
+        return self.human_edits_after > 0 or self.human_override
+
+    @property
+    def silent_failure(self) -> bool:
+        """Succeeded, but was edited or retried — pass/fail hides this."""
+        return self.success and (self.edited_after_success or self.effective_retries > 0)
 
     @property
     def quality_score(self) -> float:
@@ -136,6 +166,8 @@ class TaskMetrics:
         d["was_modified"] = self.was_modified
         d["total_tokens"] = self.total_tokens
         d["quality_score"] = self.quality_score
+        d["effective_retries"] = self.effective_retries
+        d["silent_failure"] = self.silent_failure
         return d
 
 
@@ -144,46 +176,4 @@ class TaskMetrics:
 # ---------------------------------------------------------------------------
 
 def percentile(values: Iterable[float], q: float) -> float:
-    """Linear-interpolated percentile; 0.0 for an empty sequence."""
-    vals = sorted(values)
-    if not vals:
-        return 0.0
-    if len(vals) == 1:
-        return float(vals[0])
-    pos = (len(vals) - 1) * min(max(q, 0.0), 1.0)
-    lo = math.floor(pos)
-    hi = math.ceil(pos)
-    if lo == hi:
-        return float(vals[lo])
-    return float(vals[lo] + (vals[hi] - vals[lo]) * (pos - lo))
-
-
-def mean(values: Iterable[float]) -> float:
-    vals = list(values)
-    return statistics.fmean(vals) if vals else 0.0
-
-
-def parse_window(spec: str) -> timedelta:
-    """Parse a window spec such as '24h', '7d', '30m'."""
-    spec = spec.strip().lower()
-    if not spec:
-        raise ValueError("empty window spec")
-    unit = spec[-1]
-    try:
-        amount = int(spec[:-1])
-    except ValueError as exc:
-        raise ValueError(f"invalid window spec: {spec!r}") from exc
-    if unit == "m":
-        return timedelta(minutes=amount)
-    if unit == "h":
-        return timedelta(hours=amount)
-    if unit == "d":
-        return timedelta(days=amount)
-    raise ValueError(f"unknown window unit in {spec!r}")
-
-
-# ---------------------------------------------------------------------------
-# Quality store (metrics/quality.jsonl)
-# ---------------------------------------------------------------------------
-
-def append_quality_record(record: TaskMetrics, p90_by_type: Optional[Dict[str, float]] = None) ->
+    """Linear-inter

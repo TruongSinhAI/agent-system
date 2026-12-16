@@ -1,7 +1,7 @@
 # Replay-Based Regression Harness
 
 Status: proposed → implementable
-Scope: `regression` subcommand, episode capture, golden store, sandbox re-execution, semantic diff, CI/deploy gate.
+Scope: `harness` CLI (`snapshot`, `run`), `regression` subcommand, episode capture, golden store, sandbox re-execution, semantic diff, CI/deploy gate.
 
 ---
 
@@ -10,7 +10,7 @@ Scope: `regression` subcommand, episode capture, golden store, sandbox re-execut
 Any change to a prompt, a model version, or a tool schema can silently degrade agent behaviour. Unit tests assert structure; they do not assert *behaviour*. This harness closes that gap by re-executing a representative sample of **real captured tasks** against the current configuration and comparing results to stored golden outputs.
 
 ```
-regression run --sample 25 --window 7d
+harness run --sample 25 --window 7d
 ```
 
 Behaviour contract:
@@ -86,7 +86,7 @@ Strata (each episode is bucketed by):
 | Outcome | success / degraded / user-negative |
 | Complexity | 1 / 2–4 / 5+ tool calls |
 
-Selection algorithm (`regression/internal/sample.go`):
+Selection algorithm (`harness/internal/sample.go`):
 
 1. Filter episodes to `ts >= now - 7d` and `outcome.status != error` and redaction-clean.
 2. Bucket by stratum key.
@@ -100,37 +100,28 @@ Selection algorithm (`regression/internal/sample.go`):
 
 ## 4. Golden output store
 
-Golden outputs live in `goldens/`, keyed by a stable case ID.
+Golden outputs live in `tests/cases/`, keyed by a stable case ID.
 
 ```
-goldens/
-  reg_01J9ZK4T7Q/
-    case.yaml          # input, stratum, tool-set signature, metadata
-    golden.json        # expected output snapshot
-    embeddings.bin     # embedding of golden final_message
-    approved_at: 2025-06-10T12:00:00Z
-    approved_by: "dana@…"
-    config_fingerprint: { … }
+tests/cases/
+  ep_01J9ZK4T7Q.json    # frozen task: inputs + expected output shape
+  ep_01J9ZK5B2M.json
+  …
 ```
 
-A case is **promoted to golden** when:
+A case file holds the frozen inputs, the expected output shape, the stratum metadata, and the embedding of the golden `final_message`:
 
-- it was selected by the sampler, and
-- it has passed 3 consecutive runs at ≥ 0.85 similarity, and
-- a human approved it (`regression approve <case_id>`).
-
-Golden refresh is an explicit, audited action — never automatic. `regression promote --case <id> --reason "intentional prompt change"` requires a linked change ticket.
-
----
-
-## 5. Sandbox re-execution
-
-Replay must not touch production systems.
-
-- **Egress**: default-deny network namespace; only the model endpoint and an allow-listed mock registry resolve.
-- **Tools**: every tool call is intercepted by the **tool shim**. Read-only tools (`analytics.query`, `search.*`) may hit a frozen fixture snapshot taken at capture time. Mutating tools (`jira.create_issue`, `billing.refund`, `email.send`) execute against **stubs** that return the recorded result and record the call — never a live side effect.
-- **Determinism**: temperature pinned to the config default; `seed` fixed per case; clock frozen to the captured `ts` so relative-date prompts ("last quarter") resolve identically.
-- **Isolation**: one container per case, 10-minute wall-clock timeout, 200k-token budget. Cases that time out or exceed budget are reported as `error`, not `pass`.
-- **Concurrency**: 8 parallel workers by default (`--jobs 8`).
-
-Cases whose captured `config_fingerprint.tool_schemas` no longer resolve against the current schema registry are flagged `schema-drift` and excluded from the
+```json
+{
+  "task_id": "ep_01J9ZK4T7Q",
+  "source_episode": "ep_01J9ZK4T7Q",
+  "captured_at": "2025-06-14T09:31:22Z",
+  "input": { "message": "…", "attachments": [], "context": { "workspace": "ws_4412" } },
+  "stratum": { "intent": "analysis", "tool_signature": ["analytics.query","jira.create_issue"], "complexity": "2" },
+  "expected": {
+    "final_message": "Churn rose 4.2% in Q1, driven primarily by…",
+    "tool_calls": [ { "tool": "jira.create_issue", "args_schema": "jira.create_issue.v3" } ],
+    "artifacts": []
+  },
+  "embedding": "sha256:…",
+  "config_fingerprint": { "prompts": "sha256:8f2c…", "model": "claude-sonnet-4-20250514", "tool_schemas": "sha256:1

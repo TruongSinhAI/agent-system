@@ -29,6 +29,14 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         promotion. Entries added this way start as `candidate` with a
         zero hit count.
 
+    python -m src.cli kb add --task-id <id> --tags a,b [--body '...']
+        Promote a finished task result into curated knowledge by hand:
+        `--task-id <id>` stamps the provenance of the task the result came
+        from, `--tags a,b` takes the comma-separated tags to file it
+        under, and `--body '...'` carries the rule text when it is not
+        read from the task record. Writes one entry under `kb/entries/`
+        with status `candidate`, hit count zero, and a freshly minted id.
+
     python -m src.cli kb add --type procedure --task-type <name> --body '...'
         Operator-shaped write path: `--type` is the entry kind
         (procedure|rule|fact, aliased by `--kind`), `--task-type <name>`
@@ -71,6 +79,15 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
         rendered into the daily report, so the KB's usefulness is visible
         in the operator's normal read rather than hidden behind a command.
 
+    python -m src.cli kb stats [--by-tag] [--by-age] [--by-hits]
+        Store census. `--by-tag` groups entries by tag, `--by-age` buckets
+        them by age (0-7d, 8-30d, 31-90d, 90d+), and `--by-hits` prints the
+        hit-count histogram alongside the top entries by reuse. Also
+        reports the growth rate (entries added per day over the trailing
+        30 days), the top tags by entry count, and the oldest live entry
+        with its age, so an operator can see whether the store is still
+        compounding or has gone flat.
+
     python -m src.cli kb prune --older-than 90d [--dry-run]
     python -m src.cli kb prune --stale 30d [--min-confidence 0.3] [--dry-run]
         Drop entries older than the given age. `--dry-run` prints the
@@ -81,47 +98,11 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
 
     python -m src.cli kb export --format json [--out <path>]
     python -m src.cli kb export --format jsonl [--out <path>]
+    python -m src.cli kb export --format md [--out <path>]
         Serialise the whole store. `--format json` writes a JSON array of
         entry objects; `--format jsonl` writes one entry per line, which
-        is the shape `kb/base.jsonl` and the offline reindex jobs expect.
-        Both write to `--out` or to stdout.
-
-    python -m src.cli kb distill [--since 7d] [--min-cluster 5]
-        Run the clustering/promotion job: bucket the entries created
-        inside the `--since` window by (kind, signature, tool-set), keep
-        the buckets that reached `--min-cluster` members, and print one
-        candidate pattern per surviving bucket with its member count,
-        mean hit count, and the signature it would be distilled from.
-        Nothing is written; promotion stays a human/agent decision made
-        through `kb promote`.
-
-    python -m src.cli kb query <text> [--k 5] [--min-score 0.6]
-        Hybrid retrieval over `knowledge_base/entries`: a BM25 pass over
-        the indexed fields blended with cosine similarity over stored
-        embeddings when an embedder is available. `--k` caps the result
-        set at the top-K entries and `--min-score` drops anything scoring
-        below the threshold. Prints the ranked entries with their
-        `task_signature` and reuse count (hit count) so an operator can
-        see at a glance which precedents have actually paid off.
-
-    python -m src.cli kb add --tag <tag> --body <text> [--kind fact]
-        Manual entry: writes one entry under `kb/entries/` tagged `<tag>`
-        with body `<text>`, status `candidate`, hit count zero, and a
-        freshly minted id. This is the operator path for a lesson that was
-        never captured from a trace.
-
-    python -m src.cli kb stats [--by-tag] [--by-age] [--by-hits]
-        Store census. `--by-tag` groups entries by tag, `--by-age` buckets
-        them by age (0-7d, 8-30d, 31-90d, 90d+), and `--by-hits` prints the
-        hit-count histogram alongside the top entries by reuse.
-
-    python -m src.cli kb prune --older-than 90d --min-hits 0 [--dry-run]
-        Retire unused entries: anything older than `--older-than` whose
-        hit count is at or below `--min-hits` is marked `retired` (or
-        deleted when `--purge` is passed).
-
-    python -m src.cli kb search <query> [--top-k N] [--tag T]
-    python -m src.cli kb show <id>
-    python -m src.cli kb add --task-type T --tags a,b --steps-file f.md
-    python -m src.cli kb stats
-    python -m src.cli kb prune --stale-days
+        is the shape `kb/base.jsonl` and the offline reindex jobs expect;
+        `--format md` renders a Markdown reference document with one
+        section per entry kind and each entry as a headed block carrying
+        its signature, tags, hit count, and body, so the KB can be pasted
+       
