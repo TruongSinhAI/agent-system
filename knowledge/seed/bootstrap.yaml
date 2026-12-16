@@ -2,9 +2,15 @@
 # knowledge/entries.yaml
 # Seeded knowledge base — first week of high-volume task types.
 # Schema documented in knowledge/README.md
+#
+# These are SEED entries (domain priors). src/knowledge/store.py merges them
+# with runtime-captured entries at read time and stamps every record with
+# `provenance: seed` or `provenance: runtime`. Seed entries never carry
+# `retrievals` counts; the loader defaults those to 0.
 
 version: 1
-generated_from: "week 1 task telemetry"
+generated_from: "week 1 task telemetry + domain priors"
+seed: true
 entries:
 
   - id: kb-001
@@ -148,3 +154,10 @@ entries:
 
   - id: kb-012
     task_type: api_integration
+    kind: failure_mode
+    priority: high
+    title: "Retrying non-idempotent calls"
+    body: |
+      Symptom: duplicate rows / double charges after a transient 5xx.
+      Cause: blanket retry applied to POST/POST-equivalent writes.
+      Fix: retry only idempotent verbs, or send an Idempotency

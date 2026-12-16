@@ -1,0 +1,32 @@
+```yaml
+# Routing & retrieval policy
+routing:
+  knowledge_injection:
+    enabled: true
+    top_k: 3
+    min_score: 0.75
+    inject_as: 'system_context'
+
+  self_check:
+    enabled: true
+    on: ['output_empty', 'schema_mismatch', 'latency_outlier']
+    max_retries: 1
+
+# Wiring: self_check trigger -> one re-run with retrieved knowledge appended
+self_check_flow:
+  on_trigger:
+    - output_empty
+    - schema_mismatch
+    - latency_outlier
+  action: re_run_task
+  re_run:
+    attempts: 1
+    append:
+      source: knowledge_injection.retrieved_entries
+      as: system_context
+      position: before_prompt
+      max_entries: 3
+      min_score: 0.75
+    on_success: mark_ok
+    on_failure: mark_failed
+```

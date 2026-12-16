@@ -57,4 +57,12 @@ TOP_N_GAPS = 5
 
 # Dashboard tunables
 DEFAULT_PORT = 8400
-DEFAULT_HOST = "
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_DASHBOARD_FMT = "terminal"  # terminal | html
+DASHBOARD_WIDTH = 78
+TOP_N_RETRIEVED = 10  # panel 3: most-retrieved entries
+UNRETRIEVED_WINDOW_DAYS = 30  # panel 4: "never surfaced in the last 30 days"
+
+SUCCESS_RATE_ALERT = 0.55  # panel 1 alert floor
+CONCENTRATION_ALERT = 0.60  # panel 2: top category share of all tasks
+UN

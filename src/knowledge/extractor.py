@@ -148,3 +148,32 @@ written as a knowledge entry::
       "canonical_steps": ["fs.read", "sql.exec", "fs.write"],
       "avg_latency_ms": 12940,
       "occurrence_count": 17,
+
+PostTaskReflector
+-----------------
+
+A third extractor, ``PostTaskReflector``, runs after **every completed task**
+and is the only one of the three that reasons about the task as a whole rather
+than about its trace shape.  It is exposed as::
+
+    reflector.run(task_record)
+
+and is called from the task completion hook in ``src/core/executor.py``, after
+the raw-log append and the two extractors above.  It takes four inputs pulled
+from the finished record:
+
+* ``task_prompt`` — the original prompt with resolved parameters,
+* ``tool_call_trace`` — the ordered tool-call trace,
+* ``final_output`` — the last observed output of the task, and
+* ``duration_ms`` — wall-clock task duration.
+
+From those it emits **up to 3 structured knowledge entries**, each typed as
+one of ``pattern``, ``anti_pattern``, ``tool_hint`` or ``domain_fact``, and
+each carrying a ``confidence`` score and the ``source_task_id`` of the task it
+was derived from::
+
+    {
+      "type": "pattern",
+      "statement": "db.migrate tasks that dry-run before writing converge on fs.read -> sql.exec -> fs.write",
+      "confidence": 0.84,
+      "source_task
