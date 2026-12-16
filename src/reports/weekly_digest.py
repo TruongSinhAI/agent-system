@@ -141,4 +141,17 @@ A scheduled weekly job emits `reports/weekly-<date>.md` containing:
     types, proposing a template or a dedicated agent for each
 
 It is registered as `scheduler add --job weekly_digest --cron '0 8 * * 1'`.
-"""
+
+`report digest --week <n>` is the compact weekly digest entry point. It writes
+`reports/digest-YYYY-WW.md` (ISO year and zero-padded week number) containing:
+
+  * total tasks for the week and the success rate trend versus the prior week
+  * p50/p95 latency and token spend for the week
+  * the top 10 recurring task_signature clusters, each with its occurrence
+    count
+  * the 5 entries with the highest reuse from kb stats
+  * an auto-generated `candidate rules` section listing any signature that
+    occurred >= 20 times, proposing it be promoted into `rules/` as a
+    dedicated handler or template
+
+It is scheduled for every Monday 06:00 via `--install-report-digest-c

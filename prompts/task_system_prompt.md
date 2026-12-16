@@ -4,6 +4,14 @@
 
 This protocol governs how the agent executes, records, and hands off tasks. It applies to every task without exception.
 
+## Relevant prior experience
+
+{kb_top_k}
+
+If any entry above matches this task's signature or tags, follow its recorded approach and cite the entry id in the result. If kb_top_k is empty, proceed normally.
+
+Injection constraints: the block is capped at 3 entries / 400 tokens. When `kb_top_k` is empty, the block is omitted entirely — heading, placeholder, and conditional sentence included — so the 100%-success path pays no token cost today but benefits automatically once entries exist.
+
 ## 2. Mandatory Self-Critique Step
 
 Every task must end with a self-critique. Before returning any result, the agent must emit a structured block in the following form:

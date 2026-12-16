@@ -8,34 +8,34 @@ appears in `--help`. It owns the task-record corpus in
 `signature`, `note`, `tags`, `hit_count`, `confidence`, `domain`,
 `last_hit`, `status`, and `created_at`) and exposes the subcommands
 below. The `kb search` subcommand is additionally called by the task
-dispatcher, and `kb stats` is invoked by the daily summary job so the
-corpus's hit rate lands in the morning digest.
+executor as a pre-flight step, and `kb stats` is invoked by the daily
+summary job so the corpus's hit rate lands in the morning digest.
 
-    python -m src.cli kb add <text> [--tags a,b]
-        Appends a new record built from `<text>` to the corpus,
-        tagged with the comma-separated `--tags` list.
+    python -m src.cli kb add --tag X --text '...'
+        Appends a new manually authored record built from `--text`,
+        labelled with `--tag X`, to the corpus.
 
-    python -m src.cli kb search <query> [--top-k N] [--min-score F]
-        Ranks entries with BM25 over `signature` and `note`, optionally
-        blended with an embedding cosine term, drops anything scoring
-        below `--min-score F`, and prints the best `--top-k N` hits.
+    python -m src.cli kb search <query>
+        Ranks entries with a BM25 + substring hybrid over `signature`
+        and `note`, and returns the top 5 hits with their scores.
+
+    python -m src.cli kb promote <id>
+        Marks the entry `<id>` as a durable rule and copies it into
+        `rules/` so it is loaded verbatim on every run.
+
+    python -m src.cli kb prune --older-than 90d --below-confidence 0.5
+        Archives stale rows outside the `--older-than 90d` window and
+        low-value rows below `--below-confidence 0.5` to
+        `knowledge/archive.jsonl`.
 
     python -m src.cli kb stats
-        Prints the entry count, the tag histogram, and staleness
-        bucketed by `last_hit`.
+        Prints the entry count, the tag histogram, the top 10
+        most-reused signatures, and growth over the last 7/30 days.
 
-    python -m src.cli kb prune --older-than 90d --unused
-        Evicts records older than the `--older-than 90d` window and,
-        with `--unused`, those never retrieved.
-
-    python -m src.cli kb export --format jsonl|md
-        Dumps the whole corpus as JSON Lines or as Markdown for backup
-        or review.
-
-`kb search` is wired into the task dispatcher: the top-3 matching
-entries are injected into the prompt as a `## Relevant prior
-knowledge` block, and each retrieved entry has its `hit_count`
-incremented and `last_hit` stamped. `kb stats` is wired into the
-existing daily job, which appends its output to `logs/daily_digest.md`
-so the hit rate is visible every morning.
+`kb search` is wired into the task executor: its top-5 results are
+injected into the prompt as a pre-flight `## Relevant prior
+knowledge` context block, and each retrieved entry has its
+`hit_count` incremented and `last_hit` stamped. `kb stats` is wired
+into the existing daily job, which appends its output to
+`logs/daily_digest.md` so the hit rate is visible every morning.
 """
