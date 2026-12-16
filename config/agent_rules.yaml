@@ -189,25 +189,4 @@ post_task_reflection:
   after_task:
     enabled: true
     min_interval: 10
-    prompt: 'State one thing that made this task slower or more expensive than necessary, and one rule that would prevent it next time.'
-    route answer to knowledge/reflections.md
-    dedupe by semantic similarity, threshold 0.85:
-        if similar reflection exists: merge into it (increment occurrence count)
-        else: append as new reflection
-
-weekly_job: promote_reflections
-  schedule: weekly
-  for reflections with occurrence_count >= 3:
-      promote into config/agent_rules.yaml as a standing rule
-
-novelty_capture:
-  after_task:
-    if task.tool_call_sequence OR task.task_type
-
-canary:
-  schedule: daily
-  inject: 3-5 fixed synthetic tasks per day, one per supported task type
-  source: config/canaries.yaml          # fixed inputs + expected outputs, never regenerated at run time
-  priority: low                         # canaries never preempt or delay live work
-  isolation:
-    run in a sandbox namespace
+    prompt: 'State one thing that made this task slower

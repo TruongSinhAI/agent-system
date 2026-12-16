@@ -116,6 +116,10 @@ KB_RULES_FILE = Path(os.environ.get("KB_RULES_FILE", "prompts/rules.md"))
 KB_PATTERNS_FILE = Path(os.environ.get("KB_PATTERNS_FILE", "prompts/patterns.md"))
 KB_EPISODES_DIR = Path(os.environ.get("KB_EPISODES_DIR", "data/episodes"))
 
+# Candidate store and the promoted-entry directory used by the operator verbs.
+KB_CANDIDATES_FILE = Path(os.environ.get("KB_CANDIDATES_FILE", "kb/candidates.jsonl"))
+KB_ENTRIES_DIR = Path(os.environ.get("KB_ENTRIES_DIR", "kb/entries"))
+
 _BM25_K1 = 1.5
 _BM25_B = 0.75
 _EMPTY_INDEX_WARN_AFTER = timedelta(hours=48)
@@ -142,19 +146,5 @@ _NIGHTLY_FAILURE_REPORT = "0 2 * * *  python3 -m src.cli report failures --windo
 #: The entry kinds accepted by ``kb add --kind`` and filtered by ``kb list --kind``.
 KB_KINDS = ("lesson", "pattern", "rule", "episode")
 
-_WINDOW_RE = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$", re.IGNORECASE)
-_WINDOW_UNITS = {
-    "s": "seconds",
-    "m": "minutes",
-    "h": "hours",
-    "d": "days",
-    "w": "weeks",
-}
-
-
-# --------------------------------------------------------------------------
-# small helpers
-# --------------------------------------------------------------------------
-
-
-def _now() -> datetime
+#: The entry types accepted by ``kb add --type``.  ``playbook`` entries are the
+#: ones the task planner injects

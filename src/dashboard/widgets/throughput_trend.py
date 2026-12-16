@@ -26,6 +26,13 @@ button.  Metrics are polled from the metrics store every 60s and rendered
 output is cached for 30s.  Reachable via
 `dashboard --widget combined_trend`.
 
+Adds the 'throughput_cost_trend' widget: a 30-day sparkline of tasks/day with
+p50 and p95 duration per task type and estimated cost per task
+(tokens * unit price).  Adds the 'kb_coverage' widget: the percentage of
+today's tasks that matched a knowledge base entry, plus the total entry count.
+Both read from data/metrics.jsonl and are registered in src/dashboard/layout.py
+under a new 'Trends' tab.
+
 Rendering targets:
   * CLI  -> ASCII  (python dashboard.py --dashboard)
   * Web  -> SVG    (render_svg(), or serve via --serve)
@@ -35,9 +42,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import statistics
 import sys
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 # --------------------------------------------------------------------------
@@ -78,4 +88,33 @@ TOP_TASK_TYPES = 5                # top-N task types by volume
 REPEATED_WORK_MIN = 5             # occurrences before a signature is "repeated"
 ESTIMATED_COST_PER_TASK = 0.042   # USD, fallback when no cost is recorded
 
-SPARK_R
+SPARK_RAMP_GLYPHS = " .:-=+*#@"   # low -> high density sparkline ramp
+SPARK_MIN_COLS = 20               # minimum sparkline width
+SPARK_MAX_COLS = 72               # maximum sparkline width
+
+# --- 'Throughput & Cost Trend' widget -------------------------------------
+
+THROUGHPUT_COST_WINDOW_DAYS = 30      # sparkline window for tasks/day + cost
+THROUGHPUT_COST_PLOT_HEIGHT = 10      # rows in the throughput/cost plot
+THROUGHPUT_COST_PLOT_WIDTH = 60       # columns in the throughput/cost plot
+THROUGHPUT_COST_BAR_GLYPH = "#"       # tasks/day bar glyph
+COST_LINE_GLYPH = "$"                 # estimated cost/task line glyph
+COST_OVERLAP_GLYPH = "&"              # bar + cost line overlap
+COST_PER_TOKEN = 0.000002             # USD per token (unit price, fallback)
+COST_DECIMALS = 4                     # USD precision in the cost readout
+DURATION_DECIMALS = 1                 # seconds precision for p50/p95
+TOP_COST_TASK_TYPES = 5               # task types listed with p50/p95/cost
+
+# --- 'KB Coverage' widget --------------------------------------------------
+
+KB_COVERAGE_WINDOW_DAYS = 14          # trailing coverage trend window
+KB_COVERAGE_TARGET = 0.60             # coverage target used for the flag
+KB_COVERAGE_PLOT_HEIGHT = 6           # rows in the coverage bar strip
+KB_COVERAGE_BAR_GLYPH = "="           # coverage bar glyph
+KB_COVERAGE_TARGET_GLYPH = "|"        # target marker glyph
+KB_COVERAGE_LOW_GLYPH = "!"           # shown when coverage < target
+
+# --- data source + layout registration ------------------------------------
+
+METRICS_PATH = Path(os.environ.get("KB_METRICS_PATH", "data/metrics.jsonl"))
+L
