@@ -125,29 +125,4 @@ is retained only as a compatibility column:
     no_retries         1.0 when retries == 0, else 1 / (1 + retries)      (0.15)
 
     quality_score = 100 * (0.40*output_validated + 0.25*efficiency
-                          + 0.20*tool_economy + 0.15*no_retries)
-
-The result is exposed as ``quality_score`` on each trace record and is folded
-into the daily metrics rollup by :func:`rollup_daily_metrics`, which writes
-``avg_quality`` and ``p95_duration`` per day to
-``data/metrics/rollup_daily.json``. A regression alert fires from
-:func:`quality_regression_alert` whenever ``avg_quality`` drops by more than
-:data:`QUALITY_REGRESSION_DROP` (5.0) points day-over-day, even when the
-success rate stays at 100%; the alert is appended to ``metrics/alerts.jsonl``
-and surfaced with:
-
-    metrics rollup --last 7d --check-regressions
-"""
-
-from __future__ import annotations
-
-import argparse
-import json
-import math
-import os
-import re
-import sqlite3
-import sys
-import time
-from dataclasses import dataclass, field, asdict
-from
+                          + 0.20*tool_economy

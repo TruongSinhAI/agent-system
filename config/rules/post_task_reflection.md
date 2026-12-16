@@ -2,4 +2,6 @@ After every completed task, emit a reflection record containing: task_signature,
 
 Mandatory post-task rule: before marking a task complete, the agent must emit a 3-field reflection block — {pattern_used, deviation_from_pattern (yes/no + one line), reusable_insight (one line or 'none')}. If reusable_insight is not 'none', the rule requires it be written to knowledge/entries.jsonl with tag 'insight'.
 
+Mandatory post-task rule: on completion, emit a reflection block containing (1) the single hardest sub-problem, (2) whether any step was retried or guessed, (3) one reusable heuristic learned. Write it to `knowledge/reflections.jsonl`. If no heuristic can be stated, emit `heuristic: null` rather than skipping. Cap at 3 lines to keep cost low.
+
 Validation step: completion is rejected if the 3-field reflection block is missing; the task remains open and the agent must emit the block before the completion is accepted.

@@ -1,4 +1,3 @@
-```python
 """Knowledge-base seeder.
 
 Mines completed task traces and promotes recurring, high-quality solutions
@@ -150,46 +149,4 @@ def load_entries(path: str = ENTRIES_PATH) -> Dict[str, Entry]:
                 signature=sig,
                 winning_recipe=rec.get("winning_recipe", {}),
                 avg_latency=float(rec.get("avg_latency", 0.0)),
-                avg_cost=float(rec.get("avg_cost", 0.0)),
-                confidence=float(rec.get("confidence", 0.0)),
-                sample_count=int(rec.get("sample_count", 0)),
-                tool_order=list(rec.get("tool_order", [])),
-                last_seen=rec.get("last_seen"),
-            )
-    return entries
-
-
-def merge(existing: Entry, incoming: Entry) -> Entry:
-    """Fold a new observation into an existing entry, preserving counts."""
-    total = existing.sample_count + incoming.sample_count
-    existing.avg_latency = (
-        existing.avg_latency * existing.sample_count + incoming.avg_latency * incoming.sample_count
-    ) / total
-    existing.avg_cost = (
-        existing.avg_cost * existing.sample_count + incoming.avg_cost * incoming.sample_count
-    ) / total
-    existing.sample_count = total
-    existing.confidence = confidence_for(existing.confidence, incoming.confidence, total)
-    if incoming.winning_recipe.get("quality_score", 0.0) >= existing.winning_recipe.get(
-        "quality_score", 0.0
-    ):
-        existing.winning_recipe = incoming.winning_recipe
-    if incoming.tool_order and incoming.tool_order != existing.tool_order:
-        existing.tool_order = incoming.tool_order
-    existing.last_seen = incoming.last_seen or existing.last_seen
-    return existing
-
-
-def confidence_for(a: float, b: float, total: int) -> float:
-    """Blend two confidence estimates, nudging toward the ceiling with volume."""
-    blended = (a + b) / 2.0
-    boost = min(0.15, 0.02 * total)
-    return max(CONFIDENCE_FLOOR, min(CONFIDENCE_CEILING, blended + boost))
-
-
-# --------------------------------------------------------------------------
-# Post-task success miner
-# --------------------------------------------------------------------------
-
-
-def _args_schema(args: Any) -> Dict[str
+                avg_cost=float(rec.get("avg_cost", 

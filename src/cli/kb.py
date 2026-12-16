@@ -129,16 +129,4 @@ Knowledge-base CLI surface (add / search / list / prune / export):
         entry is appended to `kb/entries/` with status `candidate`, a zero
         hit count, and a freshly minted id.
 
-    python -m src.cli kb search "<query>" --top-k 5 --min-score 0.7
-        Retrieve the most relevant entries for `<query>`. `--top-k 5`
-        caps the result set at five hits and `--min-score 0.7` drops any
-        hit whose similarity falls below the threshold, so a weak match
-        never reaches the prompt. Scoring uses embedding cosine similarity
-        over `kb/base.jsonl`; when the embedding index
-
-Recurring-pattern distillation and the matching coverage census:
-
-    python -m src.cli kb distill [--days N] [--min-count 3]
-        Read the raw task logs for the trailing `--days N` window
-        (default 30), group the runs by task signature, and promote every
-        signature seen at
+    python -m src.cli
