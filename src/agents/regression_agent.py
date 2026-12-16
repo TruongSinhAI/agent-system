@@ -9,8 +9,11 @@ CLI
   agent replay --report
   agent replay --install-cron
   agent replay --nightly            # the scheduled 02:00 job
+  system regress --suite core       # nightly core suite (gates deploys)
 
 Failures are appended to regression/failures.jsonl.
+Suite regressions are appended to telemetry/regressions.jsonl and the process
+exits non-zero when any tracked metric worsens by more than 20%.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
@@ -54,6 +57,16 @@ SCHEDULER_CONFIG_DEFAULT = Path("scheduler/config.json")
 LATENCY_BLOWUP_FACTOR = 2.0         # replay latency > 2x recorded => blowup
 COST_INCREASE_FACTOR = 1.25         # replay cost > 1.25x recorded => increase
 
+# `system regress --suite core` ------------------------------------------
+CORE_SUITE_NAME = "core"
+TELEMETRY_BASELINES_DEFAULT = Path("telemetry/baselines/latest.json")
+TELEMETRY_REGRESSIONS_DEFAULT = Path("telemetry/regressions.jsonl")
+FIXTURES_DIR_DEFAULT = Path("telemetry/fixtures")
+CORE_TOP_TYPES = 20                 # 20 highest-frequency task_types
+CORE_TODAY_TASKS = 195              # today's recorded task volume
+CORE_WORSENING_THRESHOLD = 0.20     # >20% worse than baseline => regression
+CORE_METRICS = ("duration_ms", "token_count", "tool_call_count")
+
 
 @dataclass
 class RegressionConfig:
@@ -71,6 +84,12 @@ class RegressionConfig:
     nightly_per_type: int = NIGHTLY_PER_TYPE
     latency_blowup_factor: float = LATENCY_BLOWUP_FACTOR
     cost_increase_factor: float = COST_INCREASE_FACTOR
+    # core suite
+    baselines_path: Path = TELEMETRY_BASELINES_DEFAULT
+    regressions_path: Path = TELEMETRY_REGRESSIONS_DEFAULT
+    fixtures_dir: Path = FIXTURES_DIR_DEFAULT
+    top_types: int = CORE_TOP_TYPES
+    worsening_threshold: float = CORE_WORSENING_THRESHOLD
 
 
 # --------------------------------------------------------------------------
@@ -123,4 +142,12 @@ def _load_json_records(path: Path) -> Iterator[Dict[str, Any]]:
                     print(f"[warn] {path}:{lineno} unreadable: {exc}", file=sys.stderr)
     elif path.suffix == ".json":
         with path.open("r", encoding="utf-8") as fh:
-            data =
+            data = json.load(fh)
+        if isinstance(data, dict):
+            for row in data.get("tasks", data.get("records", [])):
+                yield row
+        elif isinstance(data, list):
+            for row in data:
+                yield row
+    else:
+        print(f"[warn] {path}: unsupported record file", file

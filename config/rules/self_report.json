@@ -1,0 +1,49 @@
+# Task Execution Rules & CLI Reference
+
+## Rule: Structured Self-Assessment on Completion
+
+Every task MUST emit a structured self-assessment when it completes. The assessment is emitted as the final output of the task and is appended to the task log.
+
+Schema:
+
+```json
+{
+  "confidence": 0.0,
+  "steps_that_mattered": [],
+  "steps_that_were_wasted": [],
+  "assumption_unverified": []
+}
+```
+
+Field semantics:
+
+- `confidence` — float in `[0, 1]`. The task's own estimate that its result is correct and complete.
+- `steps_that_mattered` — array of strings. Identifiers or short labels for steps that contributed to the final result.
+- `steps_that_were_wasted` — array of strings. Identifiers or short labels for steps that produced no usable contribution (retries, dead ends, redundant reads, discarded drafts).
+- `assumption_unverified` — array of strings. Assumptions the task relied on that were never confirmed by an observation, test, or source.
+
+## Routing Rule
+
+After a task emits its self-assessment, the entry is routed as follows:
+
+- If `confidence < 0.8` **or** `steps_that_were_wasted` is non-empty, the entry is appended to the review queue at `knowledge/review_queue.jsonl`.
+- Otherwise the entry is accepted directly and no review record is created.
+
+Both conditions are evaluated independently; either one alone triggers routing.
+
+Review queue record format (one JSON object per line):
+
+```json
+{"task_id": "...", "confidence": 0.0, "steps_that_mattered": [], "steps_that_were_wasted": [], "assumption_unverified": [], "queued_at": "...", "status": "pending"}
+```
+
+## CLI: `system review --drain`
+
+Drains `knowledge/review_queue.jsonl`. Each pending entry is presented for a promote-or-discard decision:
+
+- `promote` — the entry is appended to `knowledge/base.jsonl` and marked `status: "promoted"`.
+- `discard` — the entry is marked `status: "discarded"` and is not written to `knowledge/base.jsonl`.
+
+Promoted entries are written to `knowledge/base.jsonl` in the same schema as the self-assessment, plus `promoted_at`.
+
+Drained entries are removed from `knowledge/review_queue.jsonl`. The command is idempotent: re-running it with an empty or fully-drained queue performs no writes.
