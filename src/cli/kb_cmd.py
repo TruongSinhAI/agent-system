@@ -131,3 +131,18 @@ the run logs for the last ``N`` days and appending every qualifying run as a new
 entry.  ``kb stats`` prints the entry count, the top-10 entries by
 ``hit_count`` and the coverage percentage of task types (the share of task types
 that have at least one matching KB entry).  ``kb promote
+
+A ``kb`` CLI command group is registered in the main argparse/clap entrypoint
+alongside the existing commands, exposing four subcommands::
+
+    kb stats
+    kb seed --from-traces <dir> --limit N
+    kb search <query> --top-k N
+    kb prune --stale-days 90
+
+``kb stats`` prints the total entry count, the growth over the last 7 and 30
+days (new entries added in each window) and the top task types by entry volume,
+so operators can see at a glance whether the KB is still being fed and where its
+mass is concentrated.  ``kb seed --from-traces <dir> --limit N`` backfills the KB
+from historical run logs, reading the trace files under ``<dir>`` and importing
+at most ``N`` entries (newest first), which makes it possible

@@ -1,26 +1,30 @@
-```python
-"""quality.py — post-task quality scoring, persistence, and executor wiring.
+"""quality.py — 0-1 quality scoring for completed tasks.
 
-Runs after every task completes and emits a record whose four axes are each
-graded on a 0-10 scale:
+Three cheap signals, each graded on a 0-1 scale, are combined into a single
+quality score for every finished task:
 
-  (a) completeness      — were all of the task's sub-requirements addressed
-  (b) tool_efficiency   — tools called vs. the minimum needed
-  (c) cost              — tokens + wall-clock vs. the task-class median
-  (d) self_confidence   — the agent's own reported confidence, calibrated
+  (a) output validity   — the output is non-empty and satisfies the task's
+                          declared schema (if one was declared)
+  (b) tool efficiency   — tools called vs. the task-type median; anything
+                          above 2x the median is flagged as an outlier
+  (c) self-critique     — a critic pass in which the model rates its own
+                          output 1-5 against the original instruction
 
-``score_task(trace) -> QualityScore`` is the public entry point. Every score is
-appended to ``data/quality_scores.jsonl``. ``attach_to_executor`` wires the
-scorer into an executor so that each task emits exactly one score record
-alongside its success flag.
+Scores are persisted to ``metrics/quality.jsonl`` (one JSON object per line)
+and are surfaced by the task runner behind the ``--with-quality`` flag.
+
+A score below ``SOFT_FAILURE_THRESHOLD`` (0.6) is a *soft failure*: it is
+routed into the same retry/learning path as a hard failure, so a task that
+"worked" but scored poorly still gets retried and still contributes to the
+learning log.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import statistics
-import time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,31 +34,41 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 # Configuration
 # ---------------------------------------------------------------------------
 
-#: Every axis is graded on this scale.
-AXIS_SCALE = 10.0
+#: Quality is always reported on a 0-1 scale.
+SCORE_MIN = 0.0
+SCORE_MAX = 1.0
 
-AXES: Sequence[str] = ("completeness", "tool_efficiency", "cost", "self_confidence")
+AXES: Sequence[str] = ("output_validity", "tool_efficiency", "self_critique")
 
 DEFAULT_WEIGHTS: Dict[str, float] = {
-    "completeness": 0.35,
-    "tool_efficiency": 0.20,
-    "cost": 0.20,
-    "self_confidence": 0.25,
+    "output_validity": 0.35,
+    "tool_efficiency": 0.30,
+    "self_critique": 0.35,
 }
 
-#: Median resource envelope per task class, used by axis (c).
-TASK_CLASS_MEDIAN: Dict[str, Dict[str, float]] = {
-    "default": {"tokens": 20_000.0, "wall_clock_s": 120.0},
-    "code_edit": {"tokens": 30_000.0, "wall_clock_s": 180.0},
-    "research": {"tokens": 45_000.0, "wall_clock_s": 300.0},
-    "refactor": {"tokens": 60_000.0, "wall_clock_s": 420.0},
-    "triage": {"tokens": 8_000.0, "wall_clock_s": 45.0},
+#: Median tool-call count per task type, used by signal (b).
+MEDIAN_TOOL_CALLS: Dict[str, float] = {
+    "default": 3.0,
+    "code_edit": 4.0,
+    "research": 6.0,
+    "refactor": 8.0,
+    "triage": 2.0,
 }
 
-DATA_DIR = Path(os.environ.get("QUALITY_DATA_DIR", "data"))
-QUALITY_PATH = DATA_DIR / "quality_scores.jsonl"
+#: Tools called above this multiple of the median are flagged as outliers.
+OUTLIER_MULTIPLIER = 2.0
 
-SCHEMA_VERSION = 2
+#: Self-critique is rated 1-5; both ends are mapped onto the 0-1 scale.
+CRITIQUE_MIN_RATING = 1
+CRITIQUE_MAX_RATING = 5
+
+#: Below this score a task is a soft failure and joins the retry/learning path.
+SOFT_FAILURE_THRESHOLD = 0.6
+
+METRICS_DIR = Path(os.environ.get("QUALITY_METRICS_DIR", "metrics"))
+QUALITY_PATH = METRICS_DIR / "quality.jsonl"
+
+SCHEMA_VERSION = 3
 
 
 # ---------------------------------------------------------------------------
@@ -67,14 +81,13 @@ class TaskTrace:
     """Everything the scorer needs from a finished task."""
 
     task_id: str
+    instruction: str = ""
     task_type: str = "default"
     output: str = ""
-    acceptance_criteria: Sequence[str] = field(default_factory=list)
+    schema: Optional[Mapping[str, Any]] = None
     tools_called: int = 0
-    minimum_tools: int = 1
     tokens: int = 0
     wall_clock_s: float = 0.0
-    confidence: float = 0.5
     success: bool = True
     ts: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -83,7 +96,7 @@ class TaskTrace:
 
 @dataclass
 class QualityScore:
-    """One graded task: four 0-10 axes plus a weighted overall grade."""
+    """One graded task: three 0-1 axes plus a weighted overall grade."""
 
     task_id: str
     task_type: str
@@ -91,6 +104,9 @@ class QualityScore:
     axes: Dict[str, float]
     overall: float
     success: bool
+    tool_outlier: bool = False
+    soft_failure: bool = False
+    critique_rating: Optional[int] = None
     schema_version: int = SCHEMA_VERSION
 
     def to_json(self) -> str:
@@ -98,48 +114,26 @@ class QualityScore:
 
 
 # ---------------------------------------------------------------------------
-# Axis scorers (each returns 0-10)
+# Signal scorers (each returns 0-1)
 # ---------------------------------------------------------------------------
 
 
-def _clamp(value: float, low: float = 0.0, high: float = AXIS_SCALE) -> float:
+def _clamp(value: float, low: float = SCORE_MIN, high: float = SCORE_MAX) -> float:
     return max(low, min(high, value))
 
 
-def score_completeness(output: str, criteria: Sequence[str]) -> float:
-    """(a) Fraction of sub-requirements addressed, rescaled to 0-10.
+def _schema_valid(output: str, schema: Optional[Mapping[str, Any]]) -> bool:
+    """Lightweight structural check against a declared schema.
 
-    A criterion counts as addressed when a keyword probe derived from it is
-    present in the output. An empty criteria set is not a free ten: it scores
-    a neutral 5.0 because there is nothing to verify.
+    Only the shapes we actually emit are validated: ``{"type": "object"}``
+    requires a JSON object, ``{"type": "array"}`` requires a JSON array, and a
+    ``{"required": [...]}`` schema requires every named key to be present in
+    the parsed payload. Anything unparseable against a schema is invalid.
     """
-    if not criteria:
-        return 5.0
-    haystack = output.lower()
-    met = 0
-    for criterion in criteria:
-        probe = "".join(ch for ch in criterion.lower() if ch.isalnum() or ch == " ")
-        words = [w for w in probe.split() if len(w) > 2]
-        if not words:
-            met += 1
-            continue
-        if any(w in haystack for w in words):
-            met += 1
-    return _clamp(AXIS_SCALE * met / len(criteria))
-
-
-def score_tool_efficiency(tools_called: int, minimum_tools: int) -> float:
-    """(b) 10 when tools called == minimum, decaying with the excess ratio."""
-    minimum = max(1, int(minimum_tools))
-    called = max(1, int(tools_called))
-    ratio = called / minimum
-    if ratio <= 1.0:
-        return AXIS_SCALE
-    return _clamp(AXIS_SCALE / ratio)
-
-
-def score_cost(
-    tokens: int,
-    wall_clock_s: float,
-    median: Mapping[str, float],
-) ->
+    if schema is None:
+        return True
+    expected = schema.get("type")
+    try:
+        payload = json.loads(output)
+    except (TypeError, ValueError):
+        return expected is None

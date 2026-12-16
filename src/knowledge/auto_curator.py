@@ -86,49 +86,21 @@ Return only the shortest tool sequence that reached success, then one
 sentence of guidance. No preamble, no markdown, max 400 characters.
 ```
 
-## 5. Wiring into the executor
+## 5. Post-task curator hook
 
-`src/core/executor.py` calls the curator from the task completion hook. The hook is fire-and-forget: a curator failure must never fail the task.
+A second, per-task path runs on **every** completed task — not batched at N=25 — and writes one distilled entry per task into the knowledge base. It exists so that a single successful run is captured even if the batch pipeline never flushes.
 
-```python
-# src/core/executor.py
-from kb.curator import distill, merge, KB_PATH
+Entry shape:
 
-CURATE_EVERY = 25
-_buffer: list[TaskResult] = []
-
-def _on_task_complete(task_result: TaskResult) -> None:
-    _buffer.append(task_result)
-    if len(_buffer) < CURATE_EVERY:
-        return
-    batch, _buffer[:] = _buffer[:], []
-    try:
-        kb = KB_PATH.load()
-        for result in batch:
-            entry = distill(result)
-            key = (entry["input_signature_hash"], entry["task_type"])
-            existing = kb.get(key)
-            kb[key] = merge(entry, existing)
-        KB_PATH.write(kb)
-    except Exception:
-        log.warning("curate failed", exc_info=True)
+```json
+{
+  "task_type": "shell_edit",
+  "prompt_signature": "shell_edit|edit_file|run_tests",
+  "tools_used": ["shell_edit", "test_run"],
+  "duration_ms": 18422,
+  "output_hash": "b17e2c9a4d5f8031",
+  "reusable_snippet": "Apply the edit, then re-run only the failing subset."
+}
 ```
 
-`_on_task_complete` is registered on the same completion event that drives the post-batch hook, so the knowledge base grows as a side effect of normal task execution.
-
-## 6. CLI
-
-```
-kb curate [--dry-run]
-kb prune [--min-seen 3] [--max-age-days 90] [--dry-run]
-```
-
-- `--dry-run` prints the grouped signatures, the counts, and the proposed inserts/merges without writing.
-- `kb prune` prints the entries returned by `prune()` and, without `--dry-run`, rewrites `entries.jsonl` without them.
-
-## 7. Scheduling
-
-- Post-batch hook: fires after every 25 completed tasks (`CURATE_EVERY`).
-- Nightly cron: `0 2 * * *` — `kb prune` only, to reclaim stale and low-signal entries.
-
-The two are idempotent against each other because step 5 keys on `input_signature_hash + task_type` and merges rather than appends.
+- `prompt_signature` — the normalized prompt signature: task type plus the ordered tool sequence, lowercased, volatile ids/paths stripped, joined with `|`. Same normalization as `pattern`

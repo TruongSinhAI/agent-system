@@ -126,4 +126,32 @@ result to ``reports/weekly/`` as ``YYYY-Www.md``.  The generator reuses
 the ``throughput`` widget's aggregators so the digest and the dashboard
 never disagree; ``--format md`` is the only supported format and any
 other value raises ``ValueError``.
+
+ThroughputWidget
+----------------
+
+``ThroughputWidget`` renders three panels over the trailing
+``THROUGHPUT_DAILY_DAYS`` (30) days:
+
+``throughput_daily_bars``
+    Daily task count as a 30-day bar chart (one bar per local day,
+    oldest first) with a success-rate overlay line drawn on the same
+    x-axis; the line is scaled to the right-hand axis so that both
+    series share a single set of day ticks.
+``quality_by_task_type``
+    Breakdown table of task count and mean quality score per
+    ``task_type``, sorted by task count descending; the mean quality
+    score is the mean of the per-task ``quality`` field, omitted for
+    task types that carry no quality readings.
+``kb_growth``
+    Knowledge-base growth sparkline (entries added per day over the
+    same 30-day window, read from ``knowledge/entries.jsonl``) with the
+    current total entry count rendered alongside it.
+
+The widget renders as HTML and is mounted on the existing dashboard; no
+routing changes are required.  For programmatic use the same three
+panels are available via ``--widget throughput --format json``, which
+emits a single JSON object keyed by the panel names above; ``json`` is
+the only supported format for that flag and any other value raises
+``ValueError``.
 """
