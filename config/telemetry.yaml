@@ -8,80 +8,12 @@ This specification defines the structured telemetry required for every task trac
 
 Every task span MUST carry the following attributes. Tasks that omit any of these are considered non-conforming and should be flagged by a validation hook in the tracing middleware.
 
-The primary metric set for a task is **not** a binary success/failure flag. It is the richer per-task record below: duration distribution inputs (`duration_ms`, aggregated to `duration_p50`/`duration_p95`), `tokens_in`/`tokens_out`, `cost_usd`, the `tool_calls[]` array, `retries`, `cache_hit`, `verification_passed`, `human_override_flag`, and the derived quality flag `degraded`.
+The primary metric set for a task is **not** a binary success/failure flag. It is the richer per-task record below: duration distribution inputs (`duration_ms`, aggregated to `duration_p50`/`duration_p95`), `tokens_in`/`tokens_out`, `cost_usd`, the `tool_calls[]` array, `retries`, `cache_hit`, `verification_passed`, `human_override_flag`, the execution-context keys `agent_id` and `task_template_id`, the retrieval count `kb_hits`, and the derived quality flag `degraded`.
 
 | Attribute | Type | Description |
 |---|---|---|
 | `task_type` | string enum | Task category used for volume-mix analysis and specialization gaps (e.g., `chat`, `summarization`, `code_gen`, `retrieval_qa`, `tool_orchestration`). Cardinality MUST stay bounded; unbounded values are rejected by the validation hook. Alias: legacy `task.type`. |
 | `task.model` | string | Model identifier used (e.g., `gpt-4o`, `claude-3-5-sonnet`). |
 | `task.prompt_version` | string | Git SHA of the prompt template file at invocation time (e.g., `a3f9c21`). Resolved from `git rev-parse HEAD:<prompt_path>` and cached per process. |
-| `duration_ms` | int | End-to-end wall-clock duration for the task in milliseconds. Alias: legacy `latency_ms`. This is the field aggregated into `duration_p50` and `duration_p95`. |
-| `tokens_in` | int | Input token count reported by the model provider. Alias: legacy `token_in`. |
-| `tokens_out` | int | Output token count reported by the model provider. Alias: legacy `token_out`. |
-| `cost_usd` | float | Computed cost in USD based on provider pricing tables. |
-| `tool_calls[]` | array of object | One entry per tool/function invocation: `{ "name": string, "ok": bool, "duration_ms": int, "error": string? }`. `tool_call_count` is the derived length of this array and is retained for cheap aggregation. |
-| `retries` | int | Number of retries attempted before final outcome. `0` means the task completed on its first attempt. Alias: legacy `retry_count`. Retry rate is derived as `count(retries > 0) / count(tasks)`. |
-| `cache_hit` | bool | Whether the task result (or a constituent retrieval/generation step) was served from cache rather than recomputed. Cached tasks SHOULD still emit a full record with `duration_ms` reflecting the cache-served path. |
-| `verification_passed` | bool | Whether the independent post-task verifier accepted the output. **Recorded separately from task completion** — a task may complete and report success while failing verification. |
-| `human_override_flag` | bool | Whether a human accepted, rejected, edited, or re-ran the result outside the automated pipeline. |
-| `degraded` | bool | **New.** Quality dimension. `true` when the task reported success but was expensive or hollow: `duration_ms > 2 × p95_duration_ms` for its `task_type` segment, OR `retries > 3`, OR the output was empty. See §1.2. |
-| `task.status` | string enum | `success`, `failure`, `partial`. Retained for trace completeness and debugging only; it is **not** the primary success metric and MUST NOT be used alone to decide task quality. |
-| `task.kb_hit` | bool | Whether a knowledge-base retrieval step returned at least one usable passage. |
-
-### 1.1 Field Mapping and Migration
-
-Legacy attribute names remain readable for one release cycle. The collector normalizes on ingest so that downstream dashboards and alert rules reference only the canonical names.
-
-| Canonical | Legacy | Notes |
-|---|---|---|
-| `task_type` | `task.type` | Dotted name retained as an alias only. |
-| `duration_ms` | `latency_ms` | Aggregates: `duration_p50`, `duration_p95`. |
-| `tokens_in` / `tokens_out` | `token_in` / `token_out` | |
-| `retries` | `retry_count` | Derives `retry_rate`. |
-| `tool_calls[]` | `tool_call_count` | `tool_call_count` derived as `len(tool_calls)`. |
-| `cache_hit` | — | New field; no legacy equivalent. |
-| `degraded` | — | New field; no legacy equivalent. Defaults to `false` when absent on ingest. |
-
-### 1.2 Quality Dimension: the `degraded` Flag
-
-A 100% `success_rate` is unfalsifiable: it says nothing about whether a task was slow, thrashing, or empty. The `degraded` flag makes the quality dimension observable per task.
-
-`degraded` is computed by the collector at ingest and is `true` when **any** of the following holds:
-
-1. **Latency outlier** — `duration_ms > 2 × p95_duration_ms`, where `p95_duration_ms` is the 95th-percentile duration for the task's `task_type` segment over the trailing 7-day window (the same window used by `success_rate_7d_trailing`). The threshold is recomputed daily and frozen for the day it applies to.
-2. **Retry thrash** — `retries > 3`.
-3. **Empty output** — the task produced an empty output body (zero-length text, zero tokens out, or no non-empty tool result).
-
-Rules:
-
-- `degraded` is only meaningful for tasks that reported success; a task that already failed is captured by `task.status` and is recorded as `degraded: false` so that the denominator of `clean_success_rate
-
-### 1.3 Measurement Configuration
-
-The collector reads an explicit measurement configuration block so that percentile computation, cost accounting, retry accounting, and confidence gating are declared rather than inferred from dashboard code. The configuration lives in `src/telemetry/config.py` and is loaded once per process.
-
-```yaml
-measurement:
-  latency_percentiles: [p50, p95, p99]
-  cost_per_task_tracking: true
-  retry_threshold: 1
-  confidence_floor: 0.7
-  silent_failure_checks:
-    - terminal_status_event_required
-    - unaccounted_task_detection
-
-guardrails:
-  success_definition: quality_score >= 0.8
-  alert_on:
-    success_rate_below: 0.97
-    p95_latency_ms_above: 5000
-    kb_retrieval_hit_rate_below: 0.3
-    kb_entries_stale_days: 14
-  sample_audit:
-    rate: 0.05
-    mode: manual_review
-```
-
-| Key | Value | Meaning |
-|---|---|---|
-| `latency_percentiles` | `[p50, p95, p9
+| `agent_id` | string | Identifier of the agent instance that executed the task (e.g., `agent-retrieval-03`). Required for per-agent p95, cost-drift, and retry attribution; the daily rollup is keyed on it. |
+| `task_template_id` | string | Template/variant identifier that produced the prompt (e.g., `summarize_v3`, `retrieval_qa_rerank_b`). Required for the per-template success-rate alert rule in §3.2 and for template-level drill-down

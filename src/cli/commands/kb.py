@@ -6,14 +6,19 @@ Command groups
 ``run``     execute a task with knowledge-base assistance
 ``status``  show workspace / index state
 ``kb``      knowledge-base maintenance and curation:
-            ``kb add <text> [--kind] [--tags]``
+            ``kb add <text> [--kind] [--tags] [--scope S] [--trigger T] [--lesson L]``
                                        create a new entry from free text on the
                                        command line; ``<text>`` is the recipe
                                        body, ``--kind`` classifies the entry
                                        (``recipe``, ``gotcha``, ``decision``;
                                        default ``recipe``) and ``--tags`` is a
                                        comma-separated tag list used by
-                                       ``kb list --tag``
+                                       ``kb list --tag``; ``--scope`` files the
+                                       entry under a named scope (``task_type``,
+                                       repo, toolchain), ``--trigger`` records
+                                       the condition that should fire the entry
+                                       and ``--lesson`` the one-line rule derived
+                                       from it
             ``kb add --signature <sig> --recipe <text> --tags a,b``
                                        create a new entry from the command line;
                                        ``--signature`` is the normalised task
@@ -41,15 +46,16 @@ Command groups
                                        confidence and can be accepted, rejected
                                        (with a free-text reason) or edited in
                                        place before the queue advances
-            ``kb list [--kind] [--tag] [--limit]``
+            ``kb list [--kind] [--tag] [--scope S] [--limit] [--sort hits]``
                                        enumerate KB entries, optionally filtered
-                                       by kind (``--kind``) or tag (``--tag``) and
-                                       capped by ``--limit`` (default 50);
-                                       ``--sort hits`` orders by
-                                       ``hit_count`` descending (default is
-                                       newest-first); prints id, signature, tags,
-                                       confidence, ``hit_count``, age and a
-                                       one-line recipe summary per entry
+                                       by kind (``--kind``), tag (``--tag``) or
+                                       scope (``--scope``) and capped by
+                                       ``--limit`` (default 50); ``--sort hits``
+                                       orders by ``hit_count`` descending
+                                       (default is newest-first); prints id,
+                                       signature, scope, tags, confidence,
+                                       ``hit_count``, age and a one-line recipe
+                                       summary per entry
             ``kb search '<query>' [-k N] [--min-score 0.6]``
                                        BM25 keyword search plus optional embedding
                                        rerank over ``kb/entries/``; dense
@@ -67,14 +73,21 @@ Command groups
                                        uses, so what is printed here is exactly
                                        what would be injected into the prompt
             ``kb show <id>``           print one entry in full: signature, kind,
-                                       tags, tier, confidence, ``hit_count``,
+                                       scope, tags, tier, confidence,
+                                       ``hit_count``, trigger, lesson,
                                        first/last seen, the source task and the
                                        complete recipe body
             ``kb promote <id> --to core``
                                        move an entry between tiers: ``--to core``
                                        stamps the entry as a blessed/core recipe
                                        eligible for automatic prompt injection
-                                       (``--to archive`` demotes it back)
+                                       and raises its confidence, which also
+                                       exempts it from ``kb prune``;
+                                       ``--to archive`` demotes it back
+            ``kb retire <id>``         retire an entry in place: it is flagged
+                                       retired so retrieval skips it and
+                                       ``kb list`` hides it by default, but the
+                                       body and history are kept for audit
             ``kb reject <id> --reason '<text>'``
                                        retire an entry without archiving it: the
                                        entry is marked rejected, the free-text
@@ -91,7 +104,9 @@ Command groups
                                        top-10 most-used keys (by
                                        ``use_count``/``hit_count``) and a
                                        staleness histogram (entries bucketed by
-                                       idle age), plus the hit-count
+                                       idle age), plus the stale-entry list
+                                       (entries idle for more than 30 days with
+                                       ``hit_count == 0``), the hit-count
                                        distribution (how many entries have never
                                        been retrieved, 1-2 hits, 3-9 hits and
                                        10+ hits), the average retrieved score, a
@@ -104,43 +119,4 @@ Command groups
                                        the top 10 ``task_type``s by entry volume
                                        together with the median duration and
                                        median token cost per task_type, and the
-                                       10 highest-frequency task signatures that
-                                       have no matching entry -- the
-                                       "coverage gaps"
-            ``kb gaps --export gaps.md``
-                                       render the uncovered-signature list as a
-                                       markdown backlog (frequency, last seen and
-                                       a checkbox per signature) for triage
-            ``kb ingest <file.jsonl>`` bulk import of one entry per JSON line;
-                                       malformed lines are skipped and reported,
-                                       duplicates are merged by entry id
-            ``kb prune --older-than 90d [--unused] [--min-hits 0] [--dry-run]``
-                                       reports entries older than N days whose
-                                       confidence is below the threshold or whose
-                                       ``hit_count`` is below ``--min-hits``
-                                       (default 0, i.e. every stale entry
-                                       qualifies); ``--unused`` restricts the
-                                       sweep to entries never retrieved
-                                       (``hit_count == 0``); with ``--dry-run`` it
-                                       only lists the candidates, otherwise it
-                                       archives them to ``knowledge/archive/``
-                                       (nothing is deleted). ``--stale-days`` is
-                                       accepted as an alias of ``--older-than``
-            ``kb export --format json``
-                                       serialise the whole knowledge base as a
-                                       single JSON document (entry count plus one
-                                       object per entry with id, signature, tags,
-                                       confidence, ``hit_count``, tier,
-                                       ``task_type``, duration, token cost and
-                                       recipe body) for backup or for feeding an
-                                       external analyst
-            ``kb export --format md``
-                                       generate a human-readable runbook from the
-                                       blessed recipes (``md`` is an alias of
-                                       ``markdown``), e.g.
-                                       ``kb export --format md > KNOWLEDGE.md``
-
-The ``kb`` group is registered on the top-level argparse/click command group
-alongside ``init``, ``run`` and ``status``, and ``kb`` is listed in the
-``--help`` epilogue so the knowledge-base subcommands are discoverable from the
-root usage text.
+                                       10
