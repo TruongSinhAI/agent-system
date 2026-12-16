@@ -115,7 +115,4 @@ The timeseries file is rendered by a terminal dashboard::
     agent metrics --dashboard [--window N] [--by task_type] [--alert p95_latency>5000]
 
 ``--window`` sets the trend window in days (default 7).  ``--by`` groups the panels
-by task type (default) or by tool name.  The dashboard draws five panels, each with
-a 7-day trend sparkline beneath it:
-
-- **p50/p95/p99 latency by task type** —
+by task type (

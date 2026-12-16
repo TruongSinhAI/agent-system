@@ -44,6 +44,12 @@ import React, { useEffect, useMemo, useState } from "react";
  *     successful trace. Rendered into the daily summary email via
  *     buildKbCompoundingDigestSection(), and mirrored by the `kb health`
  *     CLI which emits the same four numbers as JSON (see KB_HEALTH_CLI).
+ * 11. KB Growth (trace clusters): three panels — (a) KB entry count over the
+ *     last 30 days as a sparkline, (b) top 5 trace clusters by volume with
+ *     their current KB coverage status (covered/uncovered), and (c) a
+ *     'coverage gap' list of clusters with >=5 occurrences and no KB entry.
+ *     Also available from the CLI as `kb-growth --gaps`, which prints the
+ *     same gap list as plain text for scripted use (see KB_GROWTH_CLI_ALIAS).
  *
  * Routing: mounted at /dashboard#kb (see DASHBOARD_KB_ANCHOR).
  * Digest:  rendered into the daily digest email via buildKbDigestSection(),
@@ -133,3 +139,32 @@ export const TASK_TYPE_LIMIT = 10;
 /** Task types below this volume are not considered for the gap list. */
 export const GAP_MIN_VOLUME = 5;
 
+/* ------------------------------------------------------------------ */
+/* KB Growth (trace clusters)                                          */
+/* ------------------------------------------------------------------ */
+
+/** Trace-cluster panel is capped to this many rows. */
+export const KB_GROWTH_TRACE_LIMIT = 5;
+
+/** Clusters below this occurrence count are not listed as coverage gaps. */
+export const KB_GROWTH_GAP_MIN_OCCURRENCES = 5;
+
+/** CLI alias printing the coverage-gap list as plain text. */
+export const KB_GROWTH_CLI_ALIAS = "kb-growth --gaps";
+
+/** A cluster of near-identical traces, with its KB coverage status. */
+export interface TraceCluster {
+  /** Stable cluster id */
+  id: string;
+  /** Human-readable cluster label (e.g. tool-chain signature) */
+  label: string;
+  /** Number of traces grouped into this cluster in the window */
+  occurrences: number;
+  /** True when at least one KB entry matches this cluster */
+  covered: boolean;
+  /** KB entry id backing `covered`, when present */
+  kbEntryId?: string;
+}
+
+export interface KbGrowthWidgetProps {
+  /** 30-day KB entry-count series feeding the sparkline panel */

@@ -77,6 +77,34 @@ kb_write_on_novelty:
         flag trace for harvest: harvest_candidate: true
         # harvest writes the trace into the KB as a new entry
 
+success_pattern_injection:
+  before_task:
+    mandatory: true
+    lookup = knowledge.query_by_task_type_signature(task.task_type, task.signature)
+    if lookup.match AND lookup.match.success_count >= 3:
+        prepend to the system prompt as 'SOFT PLAN HINT (override allowed, justify it)':
+            winning_tool_sequence = lookup.match.winning_tool_sequence
+            avg_latency           = lookup.match.avg_latency
+        log kb_hit: true
+        log hint_source: lookup.match.entry_id
+        rule: deviating from the hint requires an explicit deviation_reason field in the trace
+        rule: if the trace has no deviation_reason AND the executed sequence differs from winning_tool_sequence:
+            log deviation_unjustified: true   # non-blocking, but counted in the deviation audit
+    else:
+        no hint injected
+        log kb_hit: false
+
+low_confidence_flag:
+  before_task:
+    if success_pattern_injection found no KB match:
+        tag the trace exploratory: true
+        tag the trace confidence: low
+        # distillation weights exploratory traces more heavily when promoting them to KB entries
+  after_task:
+    if trace.exploratory == true:
+        raise harvest weight to 2.0 for this trace
+        log exploratory_weighted: true
+
 kb_search_mandatory:
   before_task:
     mandatory: true
@@ -183,10 +211,4 @@ trace_coverage_slo:
   tracked_metric: daily trace_coverage
   target: '>= 99%'
   definition: tasks emitting a trace / tasks completed
-  breach_action: log trace_coverage_breach with the unharvestable task ids
-
-post_task_reflection:
-  after_task:
-    enabled: true
-    min_interval: 10
-    prompt: 'State one thing that made this task slower
+  breach_action: log trace_coverage_b

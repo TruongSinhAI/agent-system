@@ -43,6 +43,30 @@ Each playbook contains:
 * median and p95 duration;
 * observed failure modes.
 
+``kb distill`` — trace mining into the knowledge base
+-----------------------------------------------------
+
+``kb distill [--traces 200] [--since 7d] [--apply] [--dry-run]``
+
+Mines the last N successful task traces (default 200) and writes distilled
+knowledge entries into the KB.
+
+Implementation:
+
+1. read traces from ``traces/*.jsonl``;
+2. cluster by task-type signature (normalized prompt embedding +
+   tool-call sequence);
+3. for clusters with ``>= 3`` occurrences, emit an entry with fields
+   ``{pattern, winning_tool_sequence, avg_latency, avg_tokens,
+   success_count, sample_trace_ids, created_at}``;
+4. dedupe against the existing KB via cosine similarity ``> 0.92``;
+5. print a diff table and require ``--apply`` to commit.
+
+Flags:
+
+* ``--dry-run`` — compute and print the diff table without committing;
+* ``--since 7d`` — restrict mining to traces newer than the given window.
+
 ``kb stats``
 ------------
 
