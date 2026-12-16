@@ -2,15 +2,15 @@
 
 ## 1. Overview
 
-This document replaces the previous **binary success metric** (`task_succeeded: true|false`, aggregated as `success_rate`) with a **multi-dimensional scorecard** that captures latency, cost, tool usage, reliability, output quality, and human intervention.
+This document replaces the previous **binary success metric** (`task_succeeded: true|false`, aggregated as `success_rate`) with a **four-axis scorecard** — `success`, `latency_ms`, `cost_tokens`, and `quality` — that captures latency, cost, tool usage, reliability, output quality, and human intervention.
 
-> **Deprecation notice:** `success_rate` is **deprecated as the headline metric**. It is retained only for backward compatibility in raw event streams and legacy dashboards. Raw `success_rate` is actively misleading: it counts **silent failures** (see §4) as successes, which is how the 100% figure was produced. Headline reporting MUST use the composite scorecard (§5), reported alongside `effective_success_rate` (§3) and `silent_failure_rate` (§4).
+> **Deprecation notice:** `success_rate` is **deprecated as the headline metric**. It is retained only as the first of the four scorecard axes (§17) and for backward compatibility in raw event streams and legacy dashboards. Raw `success_rate` is actively misleading: it counts **silent failures** (see §4) as successes, which is how the 100% figure was produced. Headline reporting MUST use the composite scorecard (§5, §17), reported alongside `effective_success_rate` (§3) and `silent_failure_rate` (§4).
 
 > **Saturation notice:** Even the corrected rate is a single scalar drawn from a Bernoulli population, and it saturates near 1.0 — at which point it cannot distinguish a genuinely reliable pipeline from a noisy small sample. Reporting therefore expands to the **multi-metric set in §6**, sliced **per task type (§7)**, and every rate is published as a **Wilson 95% lower bound (§8)** rather than a raw point estimate (§9).
 
 > **Expansion notice (this revision):** Binary pass/fail is no longer sufficient on its own. A task that succeeds only after four retries, or that takes 3× the median duration for its type, is not equivalent to a clean first-pass success. This revision adds **per-task-type duration percentiles**, **`retry_count`**, **`token_cost`**, **`tool_call_count`**, and a **`near_miss` flag** (§10), publishes them through a **weekly digest job** (§11), and narrows paging to two thresholds only (§12).
 
-> **Rollup notice (this revision):** Schema now carries **`duration_p50/p95/p99_ms` per `task_type`**, **`token_cost_per_task`**, **`retry_count`**, **`tool_error_rate`**, and **`queue_wait_ms`** (§2). These are materialised by a **daily rollup job** writing `metrics/daily.jsonl` (§13), surfaced by **`metrics report --days 7`** (§14), and gated by two **alert rules** that fire independently of `success_rate` (§15).
+> **Rollup notice (this revision):** Schema now carries **`duration_p50/p95/p99_ms` per `task_type`**, **`token_cost_per_task`**, **`retry_count`**, **`tool_error_rate`**, and **`queue_wait_ms`** (§2). These are materialised by a **daily rollup job** writing `metrics/daily_<date>.json` (§13), surfaced by **`metrics report --days 7`** (§14), and gated by the alert rules in §15 and §18 that fire independently of `success_rate`.
 
 ### 1.1 Success definition (no longer exit-code-only)
 
@@ -37,20 +37,4 @@ output_validated = (output_bytes > 0) and output_schema_valid and task_predicate
 
 | Dimension | Type | Definition | Source of truth |
 |---|---|---|---|
-| `first_attempt_success` | boolean | Task completed with **zero retries and zero self-corrections**: `retry_count == 0 and self_correction_count == 0`. A task that failed, corrected itself, and then passed is **not** a first-attempt success. | Runner event log, not the task |
-| `verification_passed` | boolean | An output check **actually executed** and passed — schema validation, a test run, or an explicit assertion. Distinct from `output_schema_valid`, which is vacuously `true` when no checker was invoked. | Verifier span, not the task |
-| `p50_duration_ms` / `p95_duration_ms` | integer | Median and 95th-percentile wall-clock duration, computed **per `task_type`** over the reporting window. | Runner timestamps |
-| `avg_tokens` | float | Mean `token_cost` per task over the reporting window, reported per `task_type` alongside the duration percentiles. | Token meter |
-
-`first_attempt_success` and `verification_passed` are rates over the same denominator as `success_rate` (all tasks in the window), so they are directly comparable to it.
-
-### 16.2 Alert rules
-
-Both rules fire **independently of `success_rate`** and are evaluated on the daily rollup (§13).
-
-| Rule | Condition | Severity | Rationale |
-|---|---|---|---|
-| `first_attempt_success_low` | `first_attempt_success < 0.85` | page | More than 15% of tasks needed a retry or self-correction; the headline rate is hiding rework. |
-| `verification_coverage_low` | `verification_passed < 0.50 × total_tasks` | page | Fewer than half of tasks were actually checked; `success_rate` is unverified above that line. |
-
-A window in which `success_rate == 1.0` while either rule is firing is reported as **unverified success**, not as a clean run. The duration and token dimensions are reported for trend and are not paged on directly; they feed the per-type thresholds in §12 and §15.
+| `first_attempt_success` | boolean |

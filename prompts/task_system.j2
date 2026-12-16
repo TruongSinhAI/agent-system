@@ -1,6 +1,10 @@
 {% if kb_context %}## Relevant prior runs
 {% for e in kb_context %}- [{{ e.hit_count }}x] {{ e.intent_signature }}: {{ e.plan_sequence }}
 {% endfor %}{% endif %}
+{% if knowledge %}## Relevant prior knowledge
+{% for k in knowledge %}- [{{ k.tags|join(',') }}] {{ k.text }} (used {{ k.hits }}x)
+{% endfor %}{% endif %}
+{% if not knowledge %}## No prior knowledge matched — treat this as novel and emit a candidate entry at the end.{% endif %}
 ## PRIOR KNOWLEDGE
 {% if kb_block %}{{ kb_block }}
 {% else %}none
@@ -21,6 +25,8 @@ End your response with a line `confidence: 0-100`.
 
 If a Relevant prior runs section is present, prefer the highest hit_count plan that matches the current intent; deviate only with a one-line justification.
 If prior knowledge conflicts with your approach, state the conflict explicitly before proceeding.
+
+Before finishing, state one reusable rule learned from this task, or `NONE`.
 
 Executor (before prompt render):
     kb_context = retrieve_knowledge(query, k=5)
