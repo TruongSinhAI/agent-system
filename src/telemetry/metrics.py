@@ -117,3 +117,14 @@ The ``Efficiency Drift`` widget reads the ``QualityMetrics`` daily files over a
 
 - the rolling median ``duration_ms`` per task,
 - the rolling median tokens per task (``token_in`` and
+
+## Saturation-aware metrics layer
+
+``success_rate`` is pinned at ``100.0%`` in every roll-up, because the graded
+``outcome`` label already separates ``success`` from ``success_degraded``,
+``partial`` and ``failure`` upstream of the counter; a percentage that never leaves
+``100.0`` carries no signal and is therefore not treated as a health indicator.  In
+its place a saturation-aware layer records and exposes the per-task-type metrics that
+still move while the success counter is saturated:
+
+- **p50/p95/p99 ``duration_ms`` per task type**

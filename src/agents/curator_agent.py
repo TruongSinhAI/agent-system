@@ -1,148 +1,128 @@
 # Curator
 
-Nightly maintenance agent for the knowledge base (KB). Runs after the daily task
-cycle, reads the day's task traces, quality scores, and near-misses, clusters
-them by `task_type`, and drafts a small batch of candidate KB entries plus a
-couple of proposed prompt or rule edits. Proposals are written to
-`.data/curator_proposals.jsonl` and surfaced as a human-reviewable diff.
-Accepting a proposal through `system curate --review` promotes it into the KB
-and logs it with a provenance link back to the source task IDs, so every entry
-carries its evidence.
+Weekly maintenance agent for the knowledge base (KB). Runs once a week, reads
+`knowledge/base.jsonl` and `knowledge/patterns.md`, dedupes lessons, scores
+every entry, archives the dead ones, and writes a report. The agent is a
+scheduled job and is invoked by `kb curate`.
 
 ## Schedule
 
-Registered as a nightly job via cron:
+Registered as a weekly job via cron:
 
 ```bash
-curator schedule add --cron '0 2 * * *'
+kb curate schedule add --cron '0 3 * * 0'
 ```
 
 - **Agent:** `curator`
-- **Cron:** `0 2 * * *` (02:00 local, daily)
-- **CLI:** `curator run --nightly`
+- **Cron:** `0 3 * * 0` (03:00 local, every Sunday)
+- **CLI:** `kb curate --weekly`
+- **Inputs:** `knowledge/base.jsonl`, `knowledge/patterns.md`
+- **Outputs:** `knowledge/KB_REPORT.md`, `knowledge/archive.jsonl`
 - **Idempotency:** the job takes a `kb` write lock for its run; a second
   invocation while a run holds the lock exits `0` and logs `skipped: lock held`.
 - **Timeout:** 30 minutes hard kill; partial runs are resumable via
-  `curator run --nightly --resume`.
+  `kb curate --weekly --resume`.
 
-## Nightly pass
+## Weekly pass
 
-Each run executes five stages in order. Every stage is logged and counted so the
-run report can state them.
+Each run executes four stages in order. Every stage is logged and counted so the
+report can state them.
 
-### 1. Read the day's inputs
+### 1. Dedupe lessons by embedding similarity
 
-Three input streams are pulled for the window:
-
-- **Task traces** — the ordered tool invocations, arguments, and latencies of
-  every task completed in the window.
-- **Quality scores** — the per-task score assigned at close-out, including the
-  score's own justification note.
-- **Near-misses** — tasks that failed, were retried, or were corrected by a
-  human, with the correction text.
+Lessons in `knowledge/base.jsonl` are embedded and compared pairwise. Any pair
+with cosine similarity **> 0.92** is merged into a single entry: the surviving
+entry keeps the higher-quality text, and `support_count` is incremented by the
+number of merged-away entries.
 
 ```bash
-curator collect --window 24h --dry-run   # preview inputs, write nothing
-curator collect --window 24h             # materialize the input set
+kb curate dedupe --threshold 0.92 --dry-run   # preview merges, write nothing
+kb curate dedupe --threshold 0.92             # apply merges
 ```
 
-- Window is `[now - 24h, now)` on `created_at`; inputs older than the window are
-  ignored for proposal drafting but still counted in the run report.
-- The input set is a full recompute, so stale input links never survive a run.
-- Traces with `task_type: null` form no cluster and are skipped.
+- Merged-away entries are removed from `base.jsonl` in the same write.
+- Dedupe is a full recompute, so stale merge links never survive a run.
+- `patterns.md` is rewritten so each merged lesson appears once.
 
-### 2. Cluster by `task_type`
+### 2. Score every entry
 
-Collected inputs are grouped by their `task_type` field. No similarity model is
-involved; the grouping key is the trace's own task type, computed once at write
-time.
+Every surviving entry is scored:
+
+```
+confidence = min(1, support_count / 10) * recency_decay(days_since_last_seen / 90)
+```
+
+- `support_count` is the number of contributing task traces behind the entry.
+- `recency_decay` is a monotone decay over the normalized age
+  `days_since_last_seen / 90`; an entry seen today decays to `1`, an entry not
+  seen in 90 days or more decays toward `0`.
+- `confidence` is written back onto the entry in `knowledge/base.jsonl`.
+
+### 3. Archive dead entries
+
+An entry is archived when **both** conditions hold:
+
+- `confidence < 0.2`, and
+- no hit in the last 90 days.
+
+Archived entries are appended to `knowledge/archive.jsonl` and removed from
+`knowledge/base.jsonl`.
 
 ```bash
-curator cluster --window 24h --dry-run
-curator cluster --window 24h
+kb curate archive --min-confidence 0.2 --idle-days 90 --dry-run
+kb curate archive --min-confidence 0.2 --idle-days 90
 ```
 
-- Clusters are recorded as `cluster_id` on each member input; the clustering
-  step is a full recompute, so stale cluster links never survive a run.
-- Cluster statistics kept for drafting: member count, mean and median quality
-  score, and the set of near-miss corrections.
+- Archiving is append-only; an archived entry is never re-promoted by a run.
+- The archive is never compacted by the run.
 
-### 3. Draft proposals
+### 4. Emit the report
 
-From the clusters the curator drafts **3-5 candidate KB entries** and **1-2
-proposed prompt or rule edits**.
+`knowledge/KB_REPORT.md` is regenerated on every run and contains:
+
+- **Entry count** — live entries in `knowledge/base.jsonl` after dedupe and
+  archive.
+- **Average confidence** — mean `confidence` across live entries.
+- **Top-10 highest-confidence patterns** — ranked by `confidence`, each with its
+  `support_count` and `days_since_last_seen`.
+- **Gaps** — task types with **> 20 occurrences** in the window and **zero
+  promoted patterns**, listed one per line with the occurrence count.
+
+The run then prints the report path and the gap count to stdout:
+
+```
+knowledge/KB_REPORT.md
+gaps=7
+```
+
+## Report shape
+
+```markdown
+# KB Report — 2024-01-07
+
+- entries: 214
+- avg_confidence: 0.61
+
+## Top 10 by confidence
+1. deploy_rollback — conf 0.94 — support 12 — last seen 3d
+2. db_index_rebuild — conf 0.91 — support 11 — last seen 6d
+...
+
+## Gaps
+- log_rotate: 34 occurrences, 0 promoted patterns
+- cert_renew: 27 occurrences, 0 promoted patterns
+```
+
+## Manual runs
 
 ```bash
-curator draft --kb 3-5 --edits 1-2 --dry-run
-curator draft --kb 3-5 --edits 1-2
+kb curate --weekly                 # full weekly pass
+kb curate --weekly --dry-run       # report what would change, write nothing
+kb curate --weekly --resume        # continue an interrupted run
+kb curate report --show            # print knowledge/KB_REPORT.md
 ```
 
-- **KB entry shape:** a title, the `task_type`, the parameterized tool sequence
-  (arguments replaced by `<param>` placeholders with observed values listed as
-  examples), the mean quality score, the median latency, and a provenance list
-  of contributing task IDs.
-- **Edit shape:** the target (a prompt file or a rule), the unified diff, the
-  rationale, and the task IDs that motivated it. At most one edit per target.
-- **Selection:** KB entries are drawn from the largest clusters first, then by
-  quality score descending; near-miss clusters are preferred over clean ones
-  when sizes tie. Edits are drawn only from clusters carrying a repeated human
-  correction.
-- Draft counts are clamped to the configured range; a run with too little
-  material drafts fewer and reports `thin` rather than padding.
-
-### 4. Write proposals
-
-All drafts are appended to `.data/curator_proposals.jsonl`, one JSON object per
-line:
-
-```json
-{"proposal_id":"cur-2024-01-01-001","kind":"kb_entry","task_type":"deploy_rollback","status":"proposed","title":"Roll back a failed deploy","sequence":["deploy","health_check","rollback"],"quality_mean":0.82,"latency_median_ms":41200,"source_task_ids":["t_8812","t_8815","t_8831"]}
-{"proposal_id":"cur-2024-01-01-002","kind":"rule_edit","target":"rules/deploy.md","status":"proposed","rationale":"3 near-misses skipped the health check","source_task_ids":["t_8831","t_8840"]}
-```
-
-- Proposals are keyed by `proposal_id`; re-running the curator never duplicates
-  an accepted or rejected proposal, and re-drafts of the same material update
-  the existing line in place, noting `supersedes`.
-- The file is append-only for new proposals and is never compacted by the run.
-
-### 5. Open a human-reviewable diff
-
-The written proposals are rendered as a single reviewable diff and opened for
-the operator:
-
-```bash
-curator diff --open
-```
-
-- New KB entries appear as added files under `knowledge/`; rule and prompt edits
-  appear as unified diffs against the current file.
-- Each hunk is annotated with its `proposal_id` and the source task IDs, so the
-  reviewer can see the evidence without leaving the diff.
-- The diff is regenerated on every run; proposals left untouched stay
-  `proposed` until reviewed.
-
-## Reviewing proposals
-
-```bash
-system curate --review                # interactive accept/reject
-system curate --review --accept cur-2024-01-01-001
-system curate --review --reject cur-2024-01-01-002 --reason "duplicate of kb/deploy.md"
-system curate --review --list         # proposals still pending
-```
-
-- `--accept` applies the proposal (writes the KB entry or the edit), flips its
-  status to `accepted`, and appends a provenance line.
-- `--reject` flips its status to `rejected` with a reason; rejected proposals
-  are never re-drafted against the same source task IDs.
-- Review is idempotent per `proposal_id`; a second accept is a no-op that exits
-  `0`.
-
-## Provenance log
-
-Accepted proposals are logged one line at a time to `logs/curator_provenance.log`:
-
-```
-2024-01-01T02:14:09 accept proposal=cur-2024-01-01-001 kind=kb_entry path=knowledge/deploy_rollback.md tasks=t_8812,t_8815,t_8831
-```
-
-The same task IDs are embedded in the promoted artifact
+- A manual run takes the same `kb` write lock and produces the same outputs as
+  the scheduled run.
+- The report path and gap count are always printed to stdout, on success and on
+  `--dry-run`.

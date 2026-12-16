@@ -2,6 +2,8 @@
 
 Near-misses are tracked separately from hard failures. A task that fails outright is a hard failure; a task that completes but exhibits a quality, latency, or completeness defect is a near-miss. Near-misses are counted independently so that a signature can look healthy on failure rate while degrading on near-miss rate.
 
+An empty `RECENT FAILURES` stream is not treated as absence of signal. A signature can be quiet on hard failures and still be degrading, so the near-miss rule set below runs independently of the failure stream and produces its own record.
+
 ## Near-Miss Classes
 
 ### `retry_after_error`
@@ -16,6 +18,20 @@ Latency > 3x p95 for that `task_type`. The p95 baseline is computed per `task_ty
 ### `empty_result`
 Task returned success with zero items. Success status with an empty payload counts; an explicit "no matches" outcome counts the same as an unexpected empty result unless the task declares emptiness as a valid terminal state.
 
+## Near-Miss Rule Set
+
+A `soft_failure` event is logged whenever any of the following holds:
+
+- (a) `retry_count >= 1`
+- (b) a tool call returned a non-fatal error or an empty result
+- (c) output failed schema or length validation but was repaired
+- (d) duration exceeded 2x the `task_type` p90
+- (e) the agent issued a clarification or took a fallback path
+
+Conditions are evaluated independently and any single match is sufficient to emit the event. The event records which conditions fired, the `task_type`, the signature, and the measured values (retry count, validation outcome, duration, baseline).
+
+Soft failures are written to `logs/soft_failures.jsonl`, one event per line. They are counted separately from hard failures: a soft failure never increments the hard-failure counter, and a hard failure never increments the soft-failure counter. The daily digest surfaces soft failures with a top-5 near-miss ranking, ordered by count per signature within the trailing 7 days.
+
 ## Rule
 
 If a signature's near-miss rate exceeds 15% over 7 days, auto-create a knowledge entry of type `caution` and surface it in the daily digest.
@@ -24,3 +40,4 @@ If a signature's near-miss rate exceeds 15% over 7 days, auto-create a knowledge
 - A task may belong to more than one class; it counts once toward the rate.
 - The knowledge entry records the signature, the dominant near-miss class, the measured rate, and the window.
 - The daily digest lists active `caution` entries with their rates and classes.
+- The daily digest also lists the top-5 near-miss ranking from `logs/soft_failures.jsonl`, so a signature with an empty `RECENT FAILURES` stream can still appear.
