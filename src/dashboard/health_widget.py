@@ -23,6 +23,8 @@ exposes them through five surfaces:
   * CLI  -- ``dashboard``, the terminal health widget described below, with
     ``--json`` for cron capture and ``--diff`` against the prior day's
     snapshot.
+  * CLI  -- ``dashboard``, the single-screen health panel described below,
+    with exit code 1 when KB growth stalls for three consecutive days.
   * CLI  -- ``system-health``, the top-level sparkline widget described below.
   * CLI  -- ``system --dashboard``, the health dashboard widget described
     below, with ``--json`` for monitoring capture.
@@ -137,3 +139,14 @@ without disturbing the metrics pipeline.
      reporting green.
   3. KB growth curve -- entries added per day across the window with the
      running total, plus the current candidate count (entries awaiting
+
+``dashboard`` (single-screen health panel)
+------------------------------------------
+
+``dashboard`` renders a single-screen health panel that fits one terminal
+page and is intended as the default "how is the run doing" command.  It is
+built on :class:`HealthPanel` and reads only the existing trace and KB
+stores.  Contents:
+
+  1. Task volume sparkline -- tasks per day over the trailing 7 days, drawn
+     with eight-level braille blocks and annotated with the 7

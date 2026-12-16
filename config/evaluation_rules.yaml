@@ -5,8 +5,12 @@
 #     quality_score in [0, 1] derived from three sub-checks.
 # v4: added soft-failure detection so the success metric is not binary;
 #     introduced the composite clean_success_rate metric and its alert.
+# v5: introduced the 'soft_failure' class alongside hard failures (retries,
+#     re-plans, truncated/regenerated output, low self-reported confidence),
+#     recorded to failures/soft_<date>.jsonl and surfaced as 'near-misses'
+#     in the daily summary without affecting the headline success rate.
 
-success_definition_version: 4
+success_definition_version: 5
 
 success_criteria:
   quality_score:
@@ -97,6 +101,58 @@ soft_failure_detection:
     All fired flags are recorded per task in soft_failure_flags and retained
     for the same window as quality_score.
 
+# Soft-failure class: sits alongside hard failures as a distinct outcome
+# class. A task in this class is not a hard failure and not a clean success;
+# it is reported separately so near-miss signal is not lost.
+soft_failure_class:
+  enabled: true
+  alongside: hard_failures
+  affects_headline_success_rate: false
+  triggers:
+    retry_count_gt_zero:
+      type: integer
+      min: 0
+      condition: retry_count > 0
+      description: >
+        Any retry at any level of the task counts; the trigger fires from the
+        first retry onward.
+    re_plans_gt_once:
+      type: integer
+      min: 0
+      condition: re_plan_count > 1
+      description: >
+        The agent re-plans more than once within the same task.
+    output_truncated_or_regenerated:
+      type: boolean
+      condition: output_truncated == true or output_regenerated == true
+      description: >
+        Output ends mid-structure, or a deliverable was regenerated after an
+        initial attempt was discarded.
+    self_reported_confidence_below:
+      type: float
+      range: [0.0, 1.0]
+      threshold: 0.7
+      condition: self_reported_confidence < 0.7
+      description: >
+        The agent's own confidence in its result is below 0.7.
+  recording:
+    path: failures/soft_<date>.jsonl
+    format: jsonl
+    one_record_per_task: true
+    append_only: true
+    fields:
+      - task_id
+      - date
+      - quality_score
+      - hard_success
+      - soft_failure_flags
+      - retry_count
+      - re_plan_count
+      - output_truncated
+      - output_regenerated
+      - self_reported_confidence
+  retention: same window as quality_score
+
 grading_rules:
   partial_success_threshold: 0.7
   partial_success_description: >
@@ -129,40 +185,8 @@ composite_metrics:
     reporting_note: >
       Always report clean_success_rate next to hard_success_rate; the two can
       diverge, and divergence is the signal the metric exists to surface.
-
-status_reporting:
-  success:
-    condition: quality_score >= partial_success_threshold
-    description: >
-      A task reports 'success' only when its quality_score meets or exceeds
-      0.7 and no guard criterion fails.
-  degraded:
-    condition: quality_score < partial_success_threshold
-    description: >
-      Any task scoring below the partial-success threshold is logged as
-      'degraded' rather than as a success.
-  failed:
-    condition: output_valid == false
-    description: >
-      An invalid output is reported as 'degraded' as well, but is excluded
-      from quality_score aggregation.
-  soft_failure:
-    condition: any(soft_failure_flags) == true
-    description: >
-      A hard success carrying one or more soft-failure flags is still reported
-      as 'success', but is excluded from the clean_success_rate numerator and
-      listed in the soft-failure breakdown.
-
-migration:
-  baseline_version: 1
-  baseline_measure: binary pass/fail
-  baseline_tasks: 654
-  baseline_success_rate: 1.0
-  note: >
-    Pre-v2 baseline is 654 tasks at 100% success under the old binary
-    criterion. That figure is not comparable to graded results and must not
-    be silently diffed against them; report baseline and graded numbers
-    separately until a graded baseline is established. The 100% baseline also
-    predates soft-failure detection, so it has no clean_success_rate
-    counterpart and must not be compared against one.
-```
+  near_miss_count:
+    type: integer
+    min: 0
+    definition: >
+      Number of tasks carrying at least one
