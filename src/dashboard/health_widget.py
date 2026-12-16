@@ -112,33 +112,4 @@ monitoring.
 System dashboard (telemetry widget)
 -----------------------------------
 
-``system dashboard`` also renders a four-panel terminal widget built directly
-from the raw telemetry stores: it reads ``telemetry/near_misses.jsonl`` and
-``knowledge/base.jsonl`` and writes no new storage, so it is safe to run from
-a shell or cron.
-
-  1. Task volume sparkline -- tasks per hour over the trailing 7 days, drawn
-     with eight-level braille blocks and annotated with the 7-day total and
-     the peak hour, so an uneven or collapsing run is visible at a glance.
-  2. Success vs. near-miss rate -- dual line overlay of the success rate and
-     the near-miss rate (runs that failed a verification gate but were retried
-     to green) across the same window, so a rising near-miss line under a flat
-     success line is visible without reading numbers.
-  3. Top task types -- the top 5 ``task_type`` values by volume, each row
-     labelled with its p50 and p95 latency so a single slow type cannot hide
-     behind an aggregate mean.
-
-Dashboard (single-screen health panel)
---------------------------------------
-
-``dashboard`` renders a single-screen terminal widget of four panels, sized to
-fit an 80x24 terminal without scrolling, built on the same integrity signals:
-
-  1. Volume + success rate sparkline -- tasks per day and the success rate per
-     day for the trailing 7 days, drawn as two stacked braille sparklines
-     sharing one x-axis, with the 7-day totals labelled so a saturated or
-     collapsing run is visible at a glance.
-  2. Top task types -- the top 5 ``task_type`` values by frequency, each row
-     showing its count, its p95 latency, and a drift arrow (``^`` / ``v`` /
-     ``=``) comparing that p95 against the stored per-type baseline, so a
-     single
+``system dashboard``

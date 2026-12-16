@@ -59,13 +59,50 @@ strips ids, paths and numbers first so that near-identical tasks cluster onto
 the same signature. A signature collision never creates a new row: it increments
 ``hit_count`` and refreshes ``last_hit_at``.
 
+Nightly success-pattern ingestor
+--------------------------------
+``SuccessPatternIngestor`` is the batch counterpart of the two hooks above. It
+is intended to run on a nightly cron (not per task) and, unlike the
+failure-only learner, mines *successful* traces. For the trailing window
+(default: the last 24h) it parses completed task traces of the shape:
+
+    {
+      task_id, prompt, tool_calls, token_count, latency_ms, output_hash
+    }
+
+groups them by task type + tool sequence, and writes distilled entries to the
+knowledge base as:
+
+    {
+      pattern_key, winning_tool_sequence, avg_latency, avg_tokens,
+      times_observed, confidence
+    }
+
+Deduplication is by ``pattern_key = sha1(normalized_task_type + tool_sequence)``
+where ``normalized_task_type`` is the prompt with ids, paths, numbers and
+punctuation stripped. A repeat of the same key folds into the existing row:
+``times_observed`` is incremented and ``avg_latency`` / ``avg_tokens`` are
+updated as running means, so one nightly run never duplicates a pattern.
+
+``confidence`` is a saturating function of observation count, damped by the
+latency dispersion of the group: a pattern seen once is weakly trusted, a
+pattern seen many times with stable latency converges to 1.0.
+
+Exposed on the CLI as:
+
+    kb ingest --source successes --since 24h
+
 Public API
 ----------
     ingest_success(task_record) -> kb_entry_id
     KBIngestWorker              -> background worker, batched every 60s
     PostTaskIngestHook          -> synchronous completion callback
     SuccessIngestor             -> signal-gated post-task hook (<=1 entry/task)
+    SuccessPatternIngestor      -> nightly cron, distils a trailing window
     wire_completion_callback(executor, hook) -> executor
+    parse_since("24h")          -> 86400.0 seconds
+    build_parser()              -> argparse parser (``kb ingest ...``)
+    main(argv)                  -> CLI entry point
 
 Example
 -------
@@ -83,6 +120,11 @@ Example
     ...
     worker.submit(task_record)
     worker.stop()
+
+    nightly = SuccessPatternIngestor(kb, window="24h")
+    nightly.run()                      # or: nightly.install_cron("0 2 * * *")
+
+    $ kb ingest --source successes --since 24h
 """
 
 from __future__ import annotations
@@ -100,8 +142,3 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 # --------------------------------------------------------------------------- #
-# Configuration
-# --------------------------------------------------------------------------- #
-
-DEFAULT_EMBEDDING_DIM = 384
-DEFAULT_SIMILARITY_THRESHOLD = 0.92
