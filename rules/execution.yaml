@@ -1,0 +1,54 @@
+# Macro-Promotion Rule
+
+## Purpose
+Detect repetitive signature patterns in the knowledge base and promote them into reusable macros, so the planner composes step sequences by consulting the macro registry instead of re-deriving steps from scratch.
+
+## Promotion Trigger
+A signature_hash is eligible for promotion when **both** conditions hold:
+
+1. `success_count >= 5` in the knowledge base.
+2. **Identical step ordering across all occurrences** — the ordered list of `step_id`s for every recorded occurrence of that `signature_hash` must be exactly equal. Any divergence in order, count, or step identity disqualifies the hash.
+
+## Guard: Param-Variation Skip
+Promotion is **skipped** when the task's `params` vary on **more than 2 of 5 fields**.
+
+- Compare the 5 tracked param fields across all occurrences of the signature_hash.
+- Count fields whose values differ in any occurrence.
+- If `varying_fields > 2`, the task is not truly repetitive — do not promote. Log the skip with reason `param_variance` and the varying field list.
+- If `varying_fields <= 2`, proceed to promotion.
+
+## Promotion Action
+1. Generate a reusable macro file under `macros/`, named from the signature_hash and a normalized task slug.
+2. The macro records the canonical step ordering, the stable param fields, and the observed success_count.
+3. Register the macro in the macro registry with its signature_hash as the lookup key.
+
+## Planner Prompt Rewrite
+The planner's prompt is rewritten to check the macro registry **before** composing a step sequence:
+
+1. Compute the signature_hash for the incoming task.
+2. Look up the hash in the macro registry.
+3. If a macro exists, expand it into the step sequence and only append steps for params not covered by the macro.
+4. If no macro exists, compose the step sequence normally and record the occurrence for future promotion.
+
+## Pseudocode
+
+```
+def promote(signature_hash, occurrences):
+    if len(occurrences) < 5:
+        return None
+    orderings = {o.step_order for o in occurrences}
+    if len(orderings) != 1:
+        return None                      # step ordering not identical
+    varying = count_varying_fields(occurrences, FIVE_PARAMS)
+    if varying > 2:
+        log_skip(signature_hash, "param_variance", varying)
+        return None                      # guard: not truly repetitive
+    macro = build_macro(signature_hash, occurrences[0].step_order)
+    registry.register(signature_hash, macro)
+    return macro
+```
+
+## Failure Modes
+- **Ordering drift:** treated as distinct signatures; each hash promoted independently.
+- **Param variance > 2:** skipped permanently until the variance drops to 2 or fewer fields.
+- **Registry miss at plan time:** planner falls back to normal composition; no error raised.
