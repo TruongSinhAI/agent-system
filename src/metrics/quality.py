@@ -99,6 +99,28 @@ information; four continuous signals are recorded per task instead:
 They are published as p50/p95 per task_type by the existing report, and any
 task_type whose p95 latency or p95 token_cost exceeds 2x its own trailing
 30-day median is flagged as a spike.
+
+The layer added here is the self-reported quality score.  Every task now also
+carries
+
+    latency_ms      wall-clock cost of the task
+    token_cost      spend attributable to the task
+    retry_count     retries that never surfaced as a failure
+    confidence      the task's own self-reported confidence, 0..1
+
+Each record is appended to metrics/task_quality.jsonl and
+
+    quality_report(window='7d')
+
+returns p50/p95 latency, avg token_cost and a `near_misses` list holding every
+task that succeeded but retried, exceeded 2x the window's median latency, or
+scored confidence < 0.7.  The same numbers drive the dashboard widget
+
+    Health beyond success rate
+
+and the command line surface
+
+    cli report --quality
 """
 
 from __future__ import annotations
@@ -109,4 +131,42 @@ import os
 import re
 import sys
 import time
-from dataclasses import dataclass, field, as
+from dataclasses import dataclass, field, asdict
+from statistics import median
+from typing import Any, Dict, Iterable, List, Optional, Sequence
+
+METRICS_DIR = os.environ.get("TASK_METRICS_DIR", "metrics")
+QUALITY_LOG = os.path.join(METRICS_DIR, "task_quality.jsonl")
+NEAR_MISS_LOG = os.path.join(METRICS_DIR, "near_misses.jsonl")
+
+NEAR_MISS_CONFIDENCE_FLOOR = 0.7
+NEAR_MISS_LATENCY_MULTIPLIER = 2.0
+
+_WINDOW_RE = re.compile(r"^(\d+)([mhdw])$")
+_WINDOW_UNIT_DAYS = {"m": 1 / 30.0, "h": 1 / 24.0, "d": 1.0, "w": 7.0}
+
+DASHBOARD_WIDGETS = (
+    "Success rate",
+    "p95 latency",
+    "Retry rate",
+    "KB hit rate",
+    "Health beyond success rate",
+)
+
+
+def window_seconds(window: str) -> float:
+    """Parse '7d' / '30d' / '12h' / '4w' into a number of seconds."""
+    match = _WINDOW_RE.match(window.strip())
+    if not match:
+        raise ValueError(f"unparseable window: {window!r}")
+    return float(match.group(1)) * _WINDOW_UNIT_DAYS[match.group(2)] * 86400.0
+
+
+@dataclass
+class TaskQualityRecord:
+    """One row of the per-task quality log."""
+
+    task_id: str
+    task_type: str
+    ts: float
+    success

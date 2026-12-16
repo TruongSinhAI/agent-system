@@ -53,6 +53,27 @@ success_sampling:
   retention: 90d
   promote_after_hits: 5
 
+auto_promotion:
+  promotion:
+    min_occurrences: 3
+    min_success_rate: 1.0
+    min_span_days: 2
+    action: append_to_knowledge_store
+  decay:
+    demote_if_unused_days: 45
+    archive_after_days: 90
+  on_failure: capture_failure_trace
+  failure_trace:
+    sections:
+      - RECENT FAILURES
+    record_fields:
+      - task
+      - error_class
+      - stack
+      - attempted_remediations
+    append: always
+    purpose: keeps RECENT FAILURES populated with structured records instead of blank
+
 learning_loop:
   idle_alert:
     when: 7 consecutive days pass with 0 KB entries added
