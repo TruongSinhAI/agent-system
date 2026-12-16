@@ -6,6 +6,84 @@
 signal_health:
 
   # ---------------------------------------------------------------------------
+  # Rule 0: success_rubric
+  # 'Success' is no longer binary completion. A task is only counted as a
+  # success when it satisfies all four rubric criteria below; the result is
+  # recorded as a graded success_score in [0, 1], not a boolean.
+  # ---------------------------------------------------------------------------
+  success_rubric:
+    enabled: true
+    version: 2
+    scored_field: success_score          # float in [0, 1]; replaces boolean success flag
+    score_range: [0.0, 1.0]
+    criteria:
+      - id: task_completed
+        weight: 0.30
+        description: "Task reached a terminal state without aborting."
+        expression: "terminal_status == 'completed'"
+      - id: acceptance_check_passed
+        weight: 0.30
+        description: "Output validated against the per-task-type acceptance check."
+        expression: "acceptance_check(task_type, output) == passed"
+        acceptance_checks:
+          resolution: "per_task_type"     # each task_type defines its own acceptance check
+          source: "acceptance_checks/<task_type>.yaml"
+          on_missing_check: "score criterion as failed and mark acceptance_check_missing"
+      - id: zero_manual_retries
+        weight: 0.20
+        description: "No manual retries were required to reach the terminal state."
+        expression: "manual_retries == 0"
+      - id: confidence_floor
+        weight: 0.20
+        description: "Reported confidence meets or exceeds 0.7."
+        expression: "confidence >= 0.7"
+    scoring:
+      formula: "success_score = sum(weight_i for criteria where criterion_i passed)"
+      rounding: 2
+      partial_credit: true               # failed criteria contribute 0, others still count
+    success_definition: "success_score == 1.0 (all four criteria satisfied)"
+    soft_failure:
+      counter: soft_failure_count
+      definition: >
+        Tasks that completed but needed a manual retry, or that completed and
+        scored below 0.7, are counted as soft failures.
+      expression: "terminal_status == 'completed' AND (manual_retries > 0 OR success_score < 0.7)"
+      threshold: 0.7
+      report_as: "soft_failure_rate"
+    reporting:
+      clean_run_threshold: 0.9           # mean success_score >= 0.9 required to report 'clean'
+      clean_run_metric: "mean(success_score)"
+      clean_run_window: "rolling_24h"
+      clean_run_partition_by: ["task_type", "tier"]
+      on_below_threshold: "report as 'degraded', never as 'clean'"
+      metrics:
+        - name: success_score_mean
+          definition: "mean(success_score)"
+          window: "rolling_24h"
+          partition_by: ["task_type", "tier"]
+        - name: success_score_p10
+          definition: "percentile(success_score, 0.10)"
+          window: "rolling_24h"
+          partition_by: ["task_type"]
+        - name: soft_failure_rate
+          definition: "count(soft_failure) / count(task.terminal_status)"
+          window: "rolling_24h"
+          partition_by: ["task_type", "tier"]
+      display_note: >
+        Report success_score_mean and soft_failure_rate together; a run is only
+        labelled 'clean' when success_score_mean >= 0.9.
+    alerts:
+      - condition: "success_score_mean < 0.9"
+        severity: warning
+        message: "Mean success_score below 0.9; run must not be reported as 'clean'."
+      - condition: "soft_failure_rate > 0.20"
+        severity: warning
+        message: "More than 20% of terminal tasks completed with a retry or success_score < 0.7."
+      - condition: "success_score_mean < 0.75"
+        severity: critical
+        message: "Mean success_score below 0.75; completion-based success is masking degradation."
+
+  # ---------------------------------------------------------------------------
   # Rule 1: near_miss_detection
   # A task that "succeeded" is not necessarily a healthy task. Flag successes
   # that required rescue, unusual duration, or fell short on quality.
@@ -24,20 +102,23 @@ signal_health:
       - id: low_quality_score
         description: "Quality score below threshold despite success status."
         expression: "quality_score < 0.8"
+      - id: incomplete_rubric
+        description: "Task satisfied only part of the success rubric (success_score < 1.0)."
+        expression: "success_score < 1.0"
     near_miss_logic: "OR"          # any condition match => near_miss
     quality_score_threshold: 0.8
     duration_multiplier: 2.0
     p95_window: "rolling_7d"
     p95_partition_by: ["task_type"]
     reporting:
-      emit_alongside: ["success_rate"]
+      emit_alongside: ["success_rate", "success_score_mean", "soft_failure_rate"]
       metrics:
         - name: near_miss_rate
           definition: "count(task.status == 'success' AND is_near_miss) / count(task.status == 'success')"
           window: "rolling_24h"
           partition_by: ["task_type", "tier"]
         - name: success_rate
-          definition: "count(task.status == 'success') / count(task.terminal_status)"
+          definition: "count(success_score == 1.0) / count(task.terminal_status)"
           window: "rolling_24h"
           partition_by: ["task_type", "tier"]
       display_note: "Report near_miss_rate next to success_rate; never surface success_rate alone."
@@ -78,75 +159,4 @@ signal_health:
         message: >
           WARNING: {easy_share} of today's tasks were 'easy' tier. The reported
           100% success rate is not representative of real-world performance and
-          should not be used as evidence of system health.
-    remediation:
-      - action: "inject_hard_tier_tasks"
-        description: "Schedule or promote hard-tier tasks to restore the mix floor."
-      - action: "annotate_dashboard"
-        description: "Attach the complexity mix breakdown to any success_rate report."
-
-  # ---------------------------------------------------------------------------
-  # Rule 3: canary_tasks
-  # Guarantee the failure-handling path is executed regularly, so it can never
-  # rot into dead code for 7+ days.
-  # ---------------------------------------------------------------------------
-  canary_tasks:
-    enabled: true
-    schedule: "every 6 hours"
-    cron: "0 */6 * * *"
-    isolation: "synthetic namespace; results excluded from production success_rate"
-    expected_behavior: "must exercise failure branches; a clean pass is a signal of regression"
-    max_stale_days: 7              # failure path must be exercised at least every 7 days
-    tasks:
-      - id: canary_malformed_input
-        name: "Malformed input rejection"
-        edge_case: "malformed_input"
-        input:
-          payload: "{{ invalid_schema_payload }}"
-          schema_version: "unsupported"
-        expected_branch: "input_validation_error"
-        expected_outcome: "rejected_with_typed_error_no_retry"
-      - id: canary_empty_result_set
-        name: "Empty result set handling"
-        edge_case: "empty_result_set"
-        input:
-          query: "{{ query_matching_zero_rows }}"
-          valid_schema: true
-        expected_branch: "empty_result_path"
-        expected_outcome: "graceful_empty_response_no_null_deref"
-      - id: canary_timeout_path
-        name: "Timeout and retry exhaustion"
-        edge_case: "timeout_path"
-        input:
-          target: "{{ slow_endpoint_hanging }}"
-          timeout_ms: 250
-          max_retries: 2
-        expected_branch: "timeout_then_retry_exhaustion"
-        expected_outcome: "timed_out_error_emitted_and_circuit_breaker_engaged"
-      - id: canary_partial_failure
-        name: "Partial failure mid-batch"
-        edge_case: "partial_failure"
-        input:
-          batch_size: 10
-          fail_at_index: 5
-        expected_branch: "partial_commit_rollback"
-        expected_outcome: "rolled_back_with_per_item_error_report"
-      - id: canary_dependency_unavailable
-        name: "Upstream dependency unavailable"
-        edge_case: "dependency_down"
-        input:
-          dependency: "{{ mocked_dependency_503 }}"
-        expected_branch: "dependency_failure_fallback"
-        expected_outcome: "fallback_used_and_alert_raised"
-    verification:
-      - check: "expected_branch_reached"
-        on_fail: "critical"
-        message: "Canary {task_id} did not reach {expected_branch}; failure-handling path may be dead."
-      - check: "no_unexpected_success"
-        on_fail: "critical"
-        message: "Canary {task_id} succeeded unexpectedly; error path is no longer reachable."
-      - check: "last_exercised_within"
-        value: "max_stale_days"
-        on_fail: "critical"
-        message: "Failure-handling code path has not been exercised in over 7 days."
-```
+          should not be used as

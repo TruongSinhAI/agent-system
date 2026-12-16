@@ -45,6 +45,44 @@ record to ``data/knowledge/rejections.jsonl`` containing the id, the
 claim, and the supplied ``--reason``, so that the same claim is not
 re-proposed by later ``kb distill`` runs.
 
+``kb distill`` — nightly playbook distillation
+----------------------------------------------
+
+``kb distill [--since 7d] [--min-support 3] [--dry-run]``
+
+Registered as a subcommand in ``src/cli/__main__.py`` alongside the
+existing commands and scheduled to run nightly via cron:
+
+    0 2 * * *  cd /srv/kb && kb distill --since 7d --min-support 3
+
+Reads ``knowledge/base.jsonl`` and clusters records by
+``trigger_signature``. For each cluster it derives a playbook entry and
+emits three artifacts:
+
+1. ``knowledge/playbooks.md`` — human-readable top-20 recurring
+   patterns, ordered by support, each with its trigger signature, the
+   dominant tool sequence, a one-sentence rule, and the supporting task
+   ids;
+2. ``knowledge/stale.json`` — playbook entries unused for 30 days, as a
+   JSON array of ``{id, playbook, last_used_at, days_unused}``;
+3. a diff report appended to ``knowledge/changelog.md`` — added,
+   changed and retired playbook entries for this run, with the run
+   timestamp.
+
+Flags:
+
+* ``--since 7d`` — restrict clustering to base records newer than the
+  given window;
+* ``--min-support 3`` — minimum cluster support required to emit a
+  playbook;
+* ``--dry-run`` — compute the clusters and print the top-20 table
+  without writing ``playbooks.md``, ``stale.json`` or the changelog
+  diff.
+
+Exit status: the command exits non-zero if the distill job produced zero
+new playbooks for 14 consecutive days, signalling that the capture loop
+has gone quiet.
+
 ``kb stats``
 ------------
 

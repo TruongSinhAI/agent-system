@@ -34,6 +34,30 @@ object per line to ``metrics/run_log.jsonl``. Nothing is pre-aggregated at
 write time, so percentiles and per-task ratios are always recomputed from the
 raw samples over the requested window.
 
+Four-dimensional metrics collector
+----------------------------------
+A second collector replaces the binary success/fail counter outright: instead
+of incrementing a pass/fail tally per task, it writes one four-dimensional
+record per task to ``metrics/timeseries.jsonl``, labelled with ``task_type``.
+The four dimensions are:
+
+  * **latency** -- the raw ``duration_ms`` sample for the task, from which
+    p50 / p95 / p99 are computed at read time over the window
+  * **cost** -- token or API cost for the task, in the same raw form
+  * ``retry_count`` -- raw retry counter for the task
+  * ``tool_call_count`` -- raw tool-call counter for the task
+
+Each line carries ``ts``, ``task_type``, and the four dimensions above; no
+dimension is pre-reduced at write time, so every aggregate is recomputed from
+the raw per-task samples over the requested window.
+
+``status --metrics`` reads ``metrics/timeseries.jsonl`` and prints a 7-day
+table keyed by ``task_type``, one row per task type, with the columns
+``count``, ``p95_latency``, ``avg_cost``, and ``avg_retries``: ``count`` is
+the number of records for that task type in the window, ``p95_latency`` is the
+p95 of the raw latency samples, and ``avg_cost`` / ``avg_retries`` are the
+means of the raw cost and retry dimensions over those same records.
+
 Latency and throughput layer
 ----------------------------
 Alongside the per-task record, a latency/throughput telemetry layer reads
