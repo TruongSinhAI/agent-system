@@ -14,6 +14,7 @@ Usage:
   metrics [--source PATH] [--window DAYS] [--min-bytes N] [--json]
   metrics --panel task-health [--source PATH] [--window DAYS]
   metrics dashboard [--source PATH] [--window DAYS] [--json]
+  metrics dashboard --html out.html [--source PATH] [--window DAYS]
   metrics report --daily [--source PATH] [--knowledge PATH] [--html]
   metrics report --daily --stale-knowledge [--archive-days N]
 
@@ -46,6 +47,13 @@ renders four panels beyond the success-rate line:
      normally uses tools, or produced empty output
 It is exposed both as `metrics dashboard --window 7d` and as a `GET /metrics`
 JSON endpoint (see `serve_metrics`).
+
+`render_dashboard()` is the terminal/HTML daily dashboard: throughput
+sparkline (tasks/hour over 24h), p50/p95 duration and token cost per
+task_type, retry-and-recovery rate, and knowledge-base growth. Because the
+binary success rate is saturated at 100.0%, the headline metric is
+*first-attempt success rate* (tasks with retry_count == 0 / total) and
+*cost per successful task*.
 """
 
 from __future__ import annotations
@@ -85,6 +93,10 @@ STALE_KNOWLEDGE_DAYS = 30      # hit_count == 0 for this long → archival candi
 # Silent-failure detector tuning.
 SILENT_DURATION_MULTIPLE = 3.0   # duration > 3x p95 for the task_type
 SILENT_MIN_SAMPLES = 4           # p95 needs at least this many runs to be trusted
+
+# Dashboard tuning.
+THROUGHPUT_HOURS = 24          # throughput sparkline window
+KNOWLEDGE_GROWTH_DAYS = 14     # knowledge-base growth line window
 
 
 # --------------------------------------------------------------------------- #
@@ -168,33 +180,4 @@ def load_knowledge(path: Optional[str]) -> List[KnowledgeEntry]:
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
-def percentile(values: Sequence[float], pct: float) -> float:
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    if len(ordered) == 1:
-        return ordered[0]
-    pos = (len(ordered) - 1) * (pct / 100.0)
-    lo = int(pos)
-    hi = min(lo + 1, len(ordered) - 1)
-    frac = pos - lo
-    return ordered[lo] * (1 - frac) + ordered[hi] * frac
-
-
-def sparkline(values: Sequence[float]) -> str:
-    if not values:
-        return ""
-    lo, hi = min(values), max(values)
-    span = hi - lo
-    out = []
-    for v in values:
-        if span <= 0:
-            idx = len(SPARK_RAMP) // 2
-        else:
-            idx = int((v - lo) / span * (len(SPARK_RAMP) - 1))
-        out.append(SPARK_RAMP[idx])
-    return "".join(out)
-
-
-def money(amount: float) -> str:
-    return f"{CURRENCY} {amount / 
+def percentile(values: Sequence[float], pct: float) -> float

@@ -123,3 +123,18 @@ store. It exposes four subcommands:
 Knowledge-base CLI surface (add / search / list / prune / export):
 
     python -m src.cli kb add --intent "..." --tags a,b --body
+
+`kb` command group (recall / add / stats / export), registered in the main
+argparse/click entrypoint alongside the existing command groups:
+
+    python -m src.cli kb recall <query> [--k 5]
+        Hybrid retrieval over `kb/entries.jsonl`: a BM25 pass over the
+        indexed fields is blended with an embedding cosine pass when an
+        embedder is configured. Prints the top-k entries, highest score
+        first, each line carrying its blended score and its reuse count,
+        so the operator can see both how close the match is and how often
+        the precedent has already paid off. `--k` caps the result set and
+        defaults to 5.
+
+    python -m src.cli kb add --text "..." --tags a,b --source task:<id>
+        Append one entry to `kb/entries.jsonl`. `--text

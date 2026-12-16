@@ -1,0 +1,31 @@
+# Outcome Classification & Degradation Tracking
+
+## 1. Outcome taxonomy
+
+| outcome | definition |
+|---|---|
+| `success` | Task completed with `retry_count == 0`, no fallback tool used, and duration <= p95 duration threshold for its `task_type`. |
+| `success_degraded` | Task completed, but met **any** near-miss condition (see §2). |
+| `failure` | Task did not complete. Hard failure detection is unchanged (see §4). |
+
+## 2. `near_miss` classification layer
+
+A completed task is classified `outcome='success_degraded'` (not plain `success`) when **any** of the following holds:
+
+1. **Retry:** `retry_count >= 1`
+2. **Fallback tool:** the task required a fallback tool (any tool invocation resolved via the fallback path for the requested capability)
+3. **Duration:** task duration exceeded the p95 duration threshold for its `task_type`
+
+These conditions are evaluated independently and are not mutually exclusive; a task meeting several is still recorded once as `success_degraded`.
+
+## 3. Rolling-window flagging and prompt review queue
+
+- Maintain a rolling 7-day window of `success_degraded` entries, keyed by `task_type`.
+- When any `task_type` accumulates **3 or more** `success_degraded` entries within that window:
+  - the `task_type` is **flagged in the daily dashboard**, and
+  - its prompt is **queued for review**.
+- The window is evaluated per `task_type`; counts reset as entries age out beyond 7 days.
+
+## 4. Hard failure detection
+
+Unchanged. Hard failure detection continues to operate exactly as before and is not affected by the near-miss layer.

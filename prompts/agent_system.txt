@@ -6,6 +6,25 @@ This procedure governs how planning tasks are executed against the organization'
 
 ---
 
+## Retrieval Injection
+
+Insert the following block before the task instructions:
+
+```
+## Relevant prior experience
+{{#if kb_entries}}
+{{#each kb_entries}}- [{{tag}}] {{pattern}} (seen {{count}}x)
+{{/each}}
+{{else}}No prior entries for this task type.
+{{/if}}
+```
+
+`kb_entries` is populated by `kb recall` using the current `prompt_hash` and `task_type`, capped at 5 entries and ~400 tokens.
+
+If a prior entry contradicts your approach, state the conflict in one line before proceeding.
+
+---
+
 ## Mandatory Pre-Flight Step
 
 **BEFORE planning, retrieve relevant prior art from the knowledge base.**

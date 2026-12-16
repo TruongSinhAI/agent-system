@@ -1,0 +1,40 @@
+{
+  "hook": {
+    "id": "post_task_write",
+    "event": "task.completed",
+    "when": "outcome == \"success\"",
+    "action": "append",
+    "file": "task_outcomes.json",
+    "record_schema": [
+      "id",
+      "timestamp",
+      "task_type",
+      "prompt_hash",
+      "tools_used",
+      "duration_ms",
+      "tokens_in",
+      "tokens_out",
+      "retry_count",
+      "outcome",
+      "extracted_pattern",
+      "count"
+    ],
+    "dedupe": {
+      "key": ["prompt_hash", "task_type"],
+      "on_conflict": "increment",
+      "field": "count",
+      "note": "repeated identical successes collapse into a single entry; count is incremented and timestamp is left at first occurrence"
+    },
+    "backfill": {
+      "source": "execution_logs",
+      "window_days": 7,
+      "window_start": "2026-02-09T00:00:00Z",
+      "window_end": "2026-02-15T23:59:59Z",
+      "successful_tasks_seeded": 157,
+      "unique_entries_after_dedupe": 140,
+      "collapsed_duplicates": 17
+    }
+  },
+  "entries": [
+    {"id": "po-0001", "timestamp": "2026-02-09T01:12:44Z", "task_type": "file_edit", "prompt_hash": "a91f3c7e04b8d215", "tools_used": ["read", "edit"], "duration_ms": 4210, "tokens_in": 1840, "tokens_out": 620, "retry_count": 0, "outcome": "success", "extracted_pattern": "single-symbol-rename", "count": 1},
+    {"id": "po-0002", "timestamp": "2026-02-09T02:03:11Z", "task_type":
