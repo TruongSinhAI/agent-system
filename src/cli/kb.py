@@ -80,3 +80,41 @@ The four verbs are the operator-facing surface of the store:
 
     python -m src.cli kb search <query> [-k N]
         Print the top matching knowledge
+
+The `kb` group is registered in `src/cli/__main__.py` alongside the other
+top-level command groups, so it appears in the root `--help` next to them.
+Its operator surface is:
+
+    python -m src.cli kb add <text> [--tags a,b]
+        Write one entry to the store. `<text>` is the rule body and
+        `--tags a,b` takes the comma-separated tags to file it under. The
+        entry lands under `kb/entries/` with status `candidate`, hit count
+        zero, and a freshly minted id.
+
+    python -m src.cli kb search <query> [--limit N]
+        Rank the store against `<query>` and print the hits highest score
+        first. Each line carries its rank, its blended score, and the full
+        `action_sequence` of the entry, so the operator can inspect exactly
+        what the system would have recalled for this query. `--limit N`
+        caps the result set and defaults to `TOP_K_DEFAULT`.
+
+    python -m src.cli kb list --tag X
+        Enumerate the entries filed under `--tag X`, oldest first, one line
+        per entry with its id, kind, status, hit count, and age.
+
+    python -m src.cli kb prune --older-than 90d --unused
+        Drop entries that no longer earn their place. `--older-than 90d`
+        is the age threshold and `--unused` restricts the sweep to entries
+        whose hit count is still zero; together they name the candidates,
+        and the removal is applied unless `--dry-run` is passed.
+
+    python -m src.cli kb export --json <path>
+        Serialize the whole store to `<path>` as a JSON document, one
+        object per entry with its id, kind, status, body, tags, signature,
+        tools, hit count, and timestamps, so the knowledge base can be
+        carried between machines or snapshotted before a sweep.
+
+    python -m src.cli kb stats
+        Print the store census: entry count, hit rate (fraction of entries
+        with a non-zero hit count), average entry age, and the top tags by
+        entry count. The same figures are rendered into the daily report.

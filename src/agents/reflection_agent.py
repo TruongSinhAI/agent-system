@@ -135,3 +135,38 @@ To avoid review fatigue the pass is capped at :data:`MAX_PENDING_PROPOSALS`
 already in the queue, further triggered tasks are counted but not written, and
 the digest notes how many were suppressed. The counter resets at midnight
 (:func:`pending_today`).
+
+Pattern-mining reflection
+-------------------------
+A fourth pass, also implemented by :class:`ReflectionAgent`, mines *recurring
+shape* out of the completed task log rather than out of failures. It is
+scheduled on cron **once a day** and additionally fires **after every
+:data:`PATTERN_BATCH_SIZE` (**25**) completed tasks**, whichever comes first, so
+that a busy day does not have to wait for midnight to record a pattern::
+
+    # daily, at 03:10
+    10 3 * * *  python -m src.agents.reflection_agent --patterns
+
+:func:`mine_patterns` performs the pass:
+
+1. it groups **completed** tasks by ``task_type`` (:func:`group_by_task_type`);
+   in-flight and cancelled runs are excluded, so a pattern is only ever derived
+   from work that actually finished,
+2. within each ``task_type`` it clusters tasks that share an
+   ``action_sequence`` (:func:`common_action_sequence`) and keeps only clusters
+   of **3 or more occurrences** (:data:`MIN_CLUSTER_SIZE`) — anything smaller is
+   treated as noise and dropped,
+3. every surviving cluster is written as a knowledge-base entry tagged
+   ``pattern:auto`` (:func:`write_pattern_entry`) whose
+   ``confidence`` is ``cluster_size / total_tasks_of_type`` for that
+   ``task_type`` (:func:`pattern_confidence`), i.e. how much of the type's
+   traffic the pattern accounts for,
+4. any ``task_type`` whose **median** duration exceeds **1.5x** the median for
+   that same ``task_type`` over the trailing window (:data:`SLOW_FACTOR`) is
+   tagged ``pattern:slow`` and flagged for review rather than written as an
+   automatic entry (:func:`flag_slow_types`).
+
+Writes are deduplicated by ``intent_hash`` — a stable hash of the
+``task_type`` plus the canonicalised ``action_sequence``
+(:func:`intent_hash`). A pattern whose ``intent_hash`` already exists in the
+knowledge base is skipped, so the same pattern is never written twice no matter

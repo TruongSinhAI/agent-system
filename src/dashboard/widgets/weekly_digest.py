@@ -110,26 +110,3 @@ The same object appears in the JSON payload:
     "kb_hit_rate": 0.18,
     "prior_kb_hit_rate": 0.16,
     "threshold": 0.2,
-    "consecutive_weeks": 2,
-    "entries_total": 241,
-    "message": "KB is populated but not being used."
-  }
-]
-```
-
-A single week below `0.2` produces no warning and no failure.
-
-## `weekly_digest` dashboard widget
-
-The `weekly_digest` widget is the dashboard surface for the digest. It renders one Markdown page per week with five panels, and is driven by the same week selection and timezone rules as `report digest --week`. The widget page is a superset of the four-panel report: panels 1–4 below replace the report's panels, and panel 5 is new.
-
-```
-weekly_digest [<iso-week>] [--tz <iana-tz>] [--channel <name>] [--out <path>]
-```
-
-- Omitting `<iso-week>` renders the most recently completed week, matching `report digest --week`.
-- `--channel` is the same channel accepted by `digest send`; passing it here only selects the destination, it does not send.
-
-### 1. Volume and success rate trend
-
-- Daily task count for the seven days, Monday through Sunday, and the week total.
