@@ -191,16 +191,40 @@ outcome_schema:
       sentinel: no_lesson               # literal value when nothing was learned
       enforce_by: post_task_hook
       on_missing: block_close           # task cannot be closed without the field
+    # (7) degradation watch: rolling signals that indicate the pipeline is
+    # drifting rather than a single task failing. Any trigger emits a warning
+    # and attaches the offending task IDs to the next consolidation run so the
+    # drift is examined alongside the rest of the batch.
+    degradation_watch:
+      evaluate: rolling_window
+      window_days: 7
+      baseline: trailing_7d
+      triggers:
+        p95_latency_rise_pct_gt: 25     # p95 latency vs trailing 7-day baseline
+        retry_rate_pct_gt: 5            # retries_used / tasks_completed
+        tool_call_share_pct_gt: 40      # any single tool's share of all calls
+      on_trigger:
+        emit: warning
+        metric: degradation_watch
+        attach_task_ids_to: knowledge_consolidation_next_run
+        field: flagged_task_ids
+        dedupe: true
+      note: >
+        Triggers are evaluated independently; a task that contributes to any
+        trigger is attached once per consolidation run.
+    # (8) knowledge base growth: at current task volume the base should keep
+    # absorbing new signatures. A run of days below the floor means capture is
+    # stalling and the base will stop informing planning.
+    kb_growth:
+      metric: knowledge_base_entries_added
+      window: daily
+      min_entries_per_day: 20
+      on_below: alert
+      alert_channel: knowledge_ops
+      note: >
+        Evaluated against current daily task volume; alerting does not block
+        task closure.
 
 # -----------------------------------------------------------------------------
 # TEMPLATE PROMOTION
-# A signature that has succeeded repeatedly with zero retries is stable enough
-# to stop being planned free-form. Once such a signature reaches the promotion
-# threshold, its winning prompt is frozen into a template file under
-# templates/, and the dispatcher short-circuits planning for any task that
-# matches it. Every match is flagged on the task record so reuse is measurable
-# rather than inferred from the success rate alone.
-# -----------------------------------------------------------------------------
-template_promotion:
-  threshold:
-    count_gte: 5                       # promotions are counted per signature
+# A signature that has succeeded repeatedly with zero retries is
