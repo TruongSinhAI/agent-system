@@ -69,4 +69,17 @@ reflection:
         - daily_kb_utilization_series
         - top_task_types_without_retrieval
         - candidate_entries_never_promoted
+
+    - id: structured_learning_capture
+      when: task.completed AND (duration_s > 2 * p50_duration_s(task_type) OR tool_sequence_is_unusual)
+      action: emit_learning
+      object:
+        what_worked: string
+        what_cost_extra_time: string
+        reusable_rule: string
+      target: data/knowledge/pending.jsonl
+      otherwise: skip
+      constraints:
+        - max_learnings_per_task: 1
+        - max_learnings_per_task_type_per_day: 1
 ```

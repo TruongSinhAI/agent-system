@@ -1,28 +1,30 @@
-13. **Post-task pattern-ingestion pipeline** -- after every *successful* task
-    the runner normalizes the trace (intent, tools called, argument shapes,
-
-14. **Automatic trace-to-knowledge ingestion pipeline** -- after every task
-    completes, the runner serializes a normalized record::
+13. **Automatic post-task ingestion pipeline** -- after every task completes,
+    the runner serializes a normalized record::
 
         {
-          task_id, task_type, prompt_hash, tool_calls[], args,
-          duration_ms, tokens, result_summary, success
+          task_type, prompt_summary, tools_used, steps,
+          duration_ms, token_cost, output_hash
         }
 
-    and appends it to ``.traces/YYYY-MM-DD.jsonl`` (one object per line, file
-    created on first write for that day).
+    and appends it to a rolling JSONL buffer at ``data/knowledge/pending.jsonl``
+    (file created on first write; the buffer is the only durable state between
+    runs).
 
-    ``KnowledgeIngestor.ingest(trace)`` consumes those records and computes a
-    similarity key from ``task_type`` plus a **normalized prompt embedding**.
-    When a near-duplicate already exists in the store -- cosine similarity
-    **>= 0.85** -- the matching entry's ``seen_count`` is incremented and the
-    new ``args`` are appended to its ``variants`` list; otherwise a brand-new
-    entry is created in ``knowledge/entries.jsonl``::
+    A **nightly compaction job** then consumes that buffer: records are clustered
+    by ``task_type``, and any cluster that has accumulated **>= 5 occurrences** is
+    promoted into a knowledge base entry::
 
         {
-          id, key, task_type, canonical_prompt, winning_args,
-          seen_count, last_used, avg_duration_ms, avg_tokens, success_rate
+          id, pattern, trigger_conditions, winning_strategy,
+          avg_duration_ms, avg_tokens, occurrences, last_seen
         }
 
-    The pipeline is registered as a **post-task hook**, so the currently-empty
-    knowledge base grows on every run without manual curation.
+    ``pattern`` is derived from the dominant ``tools_used``/``steps`` shape in the
+    cluster, ``trigger_conditions`` from the shared ``prompt_summary`` features,
+    and ``winning_strategy`` from the highest-scoring ``output_hash`` variant;
+    ``avg_duration_ms``/``avg_tokens`` are cluster means and ``occurrences``/
+    ``last_seen`` track the cluster size and most recent promotion.
+
+    The job is wired into the existing **task-completion hook**, so the currently
+    empty knowledge base (0 entries) begins accumulating from today's 391 tasks
+    with no manual curation.

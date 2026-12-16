@@ -1,4 +1,3 @@
-```python
 #!/usr/bin/env python3
 """
 metrics — dashboard widget for task-run telemetry.
@@ -17,6 +16,7 @@ Usage:
   metrics dashboard --html out.html [--source PATH] [--window DAYS]
   metrics report --daily [--source PATH] [--knowledge PATH] [--html]
   metrics report --daily --stale-knowledge [--archive-days N]
+  metrics report --since 7d [--source PATH] [--json]
 
 `--json` emits a single machine-readable object on stdout for piping:
   metrics --json | jq '.panels.silent_failures[].task_id'
@@ -54,6 +54,33 @@ task_type, retry-and-recovery rate, and knowledge-base growth. Because the
 binary success rate is saturated at 100.0%, the headline metric is
 *first-attempt success rate* (tasks with retry_count == 0 / total) and
 *cost per successful task*.
+
+Four-panel widget (`TaskHealthPanel`, `metrics report --since 7d`)
+-------------------------------------------------------------------
+The single success-rate headline is replaced by a four-panel view, because a
+binary success rate is saturated at 100.0% and therefore carries no signal:
+
+  panel 1  success rate          (kept, demoted from headline to one panel)
+  panel 2  latency percentiles   p50/p95/p99 per task_type
+  panel 3  token / cost          tokens per task and daily spend total
+  panel 4  volume                7-day sparkline of tasks per day
+
+Every panel is rendered by `render_four_panel()` and is reachable two ways:
+`metrics dashboard --panel task-health` (widget) and `metrics report --since
+7d` (text). `--since` accepts `Nd`, `Nh`, or `Nw` and defaults to `7d`; the
+same window is used by both entry points so the widget and the CLI never
+disagree.
+
+Telemetry backing store (`src/metrics/collector.py`)
+----------------------------------------------------
+Panels are backed by `MetricsCollector`, which appends one row per task to
+`data/metrics/timeseries.db` (SQLite, WAL mode) recording `duration_ms`,
+`tokens_in`, `tokens_out`, and `cost_usd`, plus task_type, exit_code, retry
+count and output_bytes for the panels that need them. `MetricsCollector` is
+the in-repo mirror of `src/metrics/collector.py`; `record()` is called on
+every task completion, and `rows()` is the single read path used by all four
+panels. When no database exists yet the collector falls back to the JSON
+`--source` file so the widget still renders.
 """
 
 from __future__ import annotations
@@ -61,123 +88,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import statistics
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 SPARK_RAMP = " .:-=+*#%@"
-CURRENCY = os.environ.get("METRICS_CURRENCY", "USD")
-PRICE_PER_1K = float(os.environ.get("METRICS_PRICE_PER_1K", "0.002"))
-
-# Signal tuning — success rate is saturated at 100.0%, so the panel is built
-# from four non-saturated signals instead.
-TREND_DAYS = 7
-BASELINE_DAYS = 30
-FLAG_THRESHOLD = 0.20          # 7-day mean vs trailing 30-day baseline
-EXPECTED_OUTPUT_BYTES = 2048   # reference length for the length-deviation proxy
-TOOL_ERROR_WITHIN_SUCCESS_RATE = 0.02
-
-# Regression flags — amber when a 7-day metric exceeds the trailing 7-day mean
-# by more than this ratio, regardless of success rate.
-REGRESSION_RATIO = 1.25        # >25% above the trailing 7-day mean
-AMBER = "\033[33m"
-RESET = "\033[0m"
-
-# Daily report / knowledge defaults.
-HISTORY_DIR = os.environ.get("METRICS_HISTORY_DIR", "metrics/history")
-STALE_KNOWLEDGE_DAYS = 30      # hit_count == 0 for this long → archival candidate
-
-# Silent-failure detector tuning.
-SILENT_DURATION_MULTIPLE = 3.0   # duration > 3x p95 for the task_type
-SILENT_MIN_SAMPLES = 4           # p95 needs at least this many runs to be trusted
-
-# Dashboard tuning.
-THROUGHPUT_HOURS = 24          # throughput sparkline window
-KNOWLEDGE_GROWTH_DAYS = 14     # knowledge-base growth line window
-
-
-# --------------------------------------------------------------------------- #
-# model
-# --------------------------------------------------------------------------- #
-@dataclass
-class TaskRun:
-    task_id: str
-    task_type: str
-    started_at: str                 # ISO-8601
-    duration_s: float
-    exit_code: int
-    output_bytes: int
-    token_cost: int
-    retry_count: int
-    validator_warnings: List[str] = field(default_factory=list)
-    turn_count: int = 0
-    tool_errors: int = 0
-
-
-@dataclass
-class KnowledgeEntry:
-    entry_id: str
-    title: str
-    created_at: str                 # ISO-8601
-    promoted_at: Optional[str] = None
-    hit_count: int = 0
-    last_hit_at: Optional[str] = None
-
-
-# --------------------------------------------------------------------------- #
-# loading
-# --------------------------------------------------------------------------- #
-def load_runs(path: Optional[str]) -> List[TaskRun]:
-    if not path:
-        return []
-    with open(path, "r", encoding="utf-8") as fh:
-        raw = json.load(fh)
-    rows = raw.get("runs", raw) if isinstance(raw, dict) else raw
-    return [
-        TaskRun(
-            task_id=r["task_id"],
-            task_type=r.get("task_type", "unknown"),
-            started_at=r["started_at"],
-            duration_s=float(r.get("duration_s", 0.0)),
-            exit_code=int(r.get("exit_code", 0)),
-            output_bytes=int(r.get("output_bytes", 0)),
-            token_cost=int(r.get("token_cost", 0)),
-            retry_count=int(r.get("retry_count", 0)),
-            validator_warnings=list(r.get("validator_warnings", [])),
-            turn_count=int(r.get("turn_count", r.get("retry_count", 0))),
-            tool_errors=int(r.get("tool_errors", 0)),
-        )
-        for r in rows
-    ]
-
-
-def load_knowledge(path: Optional[str]) -> List[KnowledgeEntry]:
-    if not path:
-        return []
-    if not os.path.exists(path):
-        return []
-    with open(path, "r", encoding="utf-8") as fh:
-        raw = json.load(fh)
-    rows = raw.get("entries", raw) if isinstance(raw, dict) else raw
-    entries: List[KnowledgeEntry] = []
-    for r in rows:
-        entries.append(
-            KnowledgeEntry(
-                entry_id=r["entry_id"],
-                title=r.get("title", ""),
-                created_at=r["created_at"],
-                promoted_at=r.get("promoted_at"),
-                hit_count=int(r.get("hit_count", 0)),
-                last_hit_at=r.get("last_hit_at"),
-            )
-        )
-    return entries
-
-
-# --------------------------------------------------------------------------- #
-# helpers
-# --------------------------------------------------------------------------- #
-def percentile(values: Sequence[float], pct: float) -> float
+CURRENCY = os.environ.get
