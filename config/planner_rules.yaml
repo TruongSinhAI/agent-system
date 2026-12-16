@@ -27,11 +27,20 @@ Before decomposing any task, run `kb search` against the task description.
 
 Ties are broken by highest similarity, then by highest `seen`.
 
-## Post-Execution Rule
+## Retrieval-First Planning Rule
 
-After a task completes, compare the tool sequence actually executed against the KB.
+Before emitting a plan, the planner must call `kb search` on the task description. If any result scores above 0.75 similarity, reuse that result's stored approach rather than planning afresh, and set `reused_from: <task_id>` in the task record, where `<task_id>` is the identifier of the task the retrieved approach originated from.
 
-- If the executed sequence is **not present in the KB** (i.e. it is a novel tool sequence), write a new KB entry recording that sequence, with `seen` initialized to 1.
-- If the executed sequence matches an existing entry, do not write a new entry; the existing entry's counters are updated by the normal KB update path.
+This rule is independent of the Precedent-First Rule: the 0.75 threshold governs reuse of a stored approach and the `reused_from` field, while the 0.85 / 0.6 thresholds govern verbatim reuse and advisory hints. When a result above 0.75 also satisfies the Direct reuse conditions, both the verbatim reuse log and the `reused_from` field are recorded.
 
-A sequence counts as "not present in the KB" when no existing entry records the same ordered tool sequence, regardless of the similarity score of the nearest entry.
+## Task Type Classification Rule
+
+Every completed task is tagged with a `task_type` classifier so retrieval can be scoped by type rather than pure text similarity. Use exactly these buckets:
+
+- `code_edit`
+- `search`
+- `data_transform`
+- `comms`
+- `infra_ops`
+
+The tag is written to the task record on completion and to any KB entry created by the Post-Execution Rule. When `kb search` is called for a task whose type is known, the query is scoped to that `task_type`; unscoped search is used only when the type is unknown or the scoped search returns no results.
