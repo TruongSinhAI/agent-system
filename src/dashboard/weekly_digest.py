@@ -76,3 +76,21 @@ After a successful write, a single line is appended to `reports/history.jsonl`:
 ```
 
 The line is the only source of week-over-week deltas: each delta in the
+
+### Panels
+
+The digest renders exactly five panels, in this order. Each panel is emitted both as a Markdown section and as a JSON object under the matching `panels` key, so the dashboard and the file never diverge.
+
+| # | Panel | Window | Source |
+| --- | --- | --- | --- |
+| 1 | `throughput_trend` | 14 days ending at `--until` | task ledger |
+| 2 | `near_miss_rate_trend` | 14 days ending at `--until` | `near_miss_events.jsonl` |
+| 3 | `top_task_clusters` | target week | task ledger, clustered by task type |
+| 4 | `kb_growth` | target week | KB index |
+| 5 | `compounding_index` | target week | KB index |
+
+**1. Throughput trend (14 days).** Daily completed-task counts for the 14 days ending on the target week's end date, rendered as a sparkline plus a table of `date`, `tasks`, `success_rate`. Days with no activity are emitted as `0`, not omitted, so the series is always 14 points long.
+
+**2. Near-miss rate trend (14 days).** Near-miss events are read from `near_miss_events.jsonl` and bucketed by the same 14-day window. The rate is `near_misses / tasks` per day, reported to three decimals alongside the raw counts. Days where the ledger has no tasks are reported as `null` rather than `0.0` to avoid a false zero rate.
+
+**3. Top task clusters by volume.** The `--top <n

@@ -1,127 +1,3 @@
-# Retrospective Agent
-
-## 1. Overview
-
-The **retrospective** agent is a scheduled, read-mostly analysis agent that closes the loop between
-task execution and backlog grooming. Once per week — every Monday at 09:00 — it reads the trailing
-7 days of task records and the knowledge base diffs produced in the same window, computes volume,
-latency, and cost distributions, clusters the week's work by `task_type` and input signature,
-detects whether the self-improvement loop is actually compounding, and emits a report at
-`reports/retro-<date>.md` containing:
-
-1. a `task_type` frequency histogram,
-2. the top 5 most-retrieved knowledge entries,
-3. every `kb_gap` task (novel types with no KB coverage),
-4. efficiency outliers drawn from the telemetry layer, and
-5. a ranked list of 3 proposed new knowledge entries or rule changes.
-
-The report is **piped to a review queue**, never auto-applied. Only suggestions a human accepts are
-logged back into `knowledge/base.jsonl` with the tag `retro`.
-
-A **nightly** variant runs the same loop over a rolling window every night. It reads telemetry and
-knowledge entries, clusters failures / unverified / low-score tasks by `error_class` and
-`task_type`, and writes `data/reports/retro-YYYY-MM-DD.md` with the top 3 recurring issues, 3
-proposed changes, and a draft knowledge entry per recurring pattern.
-
-A second, lighter **nightly metrics** agent runs at 03:00 (§9) over `metrics/history.db` and the
-last 24h of task logs, and publishes the five slowest and five highest-retry task types plus a KB
-growth delta and three ranked suggestions.
-
-A **daily** `RetrospectiveAgent` (§10) runs at 02:00 over `metrics/daily.jsonl` and the last 24h of
-task logs, emits `reports/retro-YYYY-MM-DD.md` with day-over-day deltas and signature-level retry /
-verification signals, and writes up to 3 proposed rule changes to `config/rules/proposed/` for human
-approval.
-
-It never mutates task records and never mutates prompt files. Its only writes are the report file,
-an append to the review queue, and — for accepted suggestions only — an append to
-`knowledge/base.jsonl` tagged `retro`. Nothing a retrospective proposes is ever applied
-automatically — see §7.
-
----
-
-## 2. Agent definition
-
-```yaml
-# agents/retrospective.yaml
-name: retrospective
-kind: analysis
-schedule:
-  type: cron
-  expr: "0 9 * * 1"          # 09:00 every Monday
-  timezone: local            # inherits from runtime config
-  catch_up: skip             # do not backfill missed runs; next Monday wins
-  lock: reports/.retrospective.lock
-window:
-  days: 7
-  anchor: "00:00 Monday"     # [prev Monday 00:00, this Monday 00:00)
-inputs:
-  tasks: task_store          # 7 days of task records
-  kb_diffs: knowledge/diffs/ # KB additions/edits within the window
-  prompts: prompts/          # target files for prompt-tweak proposals
-  kb: knowledge/             # existing playbooks, for dedupe
-  telemetry: metrics/history.db   # latency / retry / token-cost outliers
-  backlog: backlog/inbox.md  # for dedupe of prior proposals
-outputs:
-  report: "reports/retro-{iso_date}.md"   # e.g. retro-2025-02-17.md
-  review_queue: queue/reviews.jsonl       # every proposal, status: pending
-  proposals: proposals/proposals.db       # status: open|accepted|rejected
-  accepted_log: knowledge/base.jsonl      # append-only, tag: retro
-  inbox_append: backlog/inbox.md          # only with --emit-proposals
-report_sections:
-  - task_type_histogram
-  - top_retrieved_kb_entries   # top_n: 5
-  - kb_gap_tasks               # all, unfiltered
-  - efficiency_outliers        # from telemetry layer
-  - ranked_proposals           # top_n: 3
-review:
-  mode: queue                  # never auto-apply
-  auto_apply: false
-  accept_command: "retro accept <proposal_id>"
-clustering:
-  keys: [task_type, input_signature]
-  input_signature: "sha1(normalize(args_schema + tool_set))"
-  min_cluster_size: 3
-  merge_threshold: 0.85      # Jaccard similarity over normalized signatures
-ranking:
-  score: "volume * (1 - avg_rubric_score)"
-  secondary: p95_latency_ms
-  top_n: 3
-proposal_types: [kb_entry, rule_change, prompt_tweak, new_tool, kb_playbook]
-permissions:
-  read: [task_store, prompts/, knowledge/, knowledge/diffs/, metrics/history.db, backlog]
-  write: [reports/, queue/reviews.jsonl, proposals/, knowledge/base.jsonl, backlog/inbox.md]
-limits:
-  max_proposals: 3
-  min_samples_for_percentile: 5
-  min_samples_for_compounding: 10
-  max_task_ids_per_proposal: 25
-```
-
-Register via the `schedule` task:
-
-```bash
-scheduler add --job weekly-retro --cron "0 9 * * 1"
-```
-
----
-
-## 3. Analysis pipeline
-
-Each run executes seven stages in order. Every stage is a pure function of the window's task
-records and KB diffs; failures in a stage abort the run without partial writes.
-
-### 3.1 Ingest
-
-Pull all task records whose `started_at` falls in `[prev Monday 00:00, this Monday 00:00)`, plus
-every KB diff recorded in the same window. Records missing `rubric_score` are retained for volume
-and latency statistics but excluded from score-derived ranking; the report states the excluded
-count explicitly.
-
-### 3.2 Cluster
-
-Group tasks by `task_type`, then sub-group each type by `input_signature` — a hash over the
-normalized argument schema and tool set of
-
 ## 10. Daily RetrospectiveAgent (02:00)
 
 A lightweight companion to the weekly retrospective. It runs every night at 02:00, reads
@@ -151,3 +27,130 @@ outputs:
   report: "reports/retro-{iso_date}.md"
   proposed_rules: config/rules/proposed/   # one file per proposal, status: pending
   decision_log: reports/retro-decisions
+```
+
+---
+
+## 11. Nightly Retrospective Agent (post-batch)
+
+A third variant that is **event-triggered rather than clock-triggered**: it runs once the daily task
+batch completes, so it always sees a complete day of traces rather than a truncated window. Where
+the weekly agent (§2) and the daily agent (§10) produce reports for humans, this agent produces
+**machine-readable knowledge entries** that the planner can retrieve at task time.
+
+It reads the day's task trace log — one record per task carrying `task_id`, `prompt`, the ordered
+list of tool calls, `step_count`, `latency_ms`, `token_cost`, and the final output — clusters tasks
+by **intent signature**, and for every cluster with **>= 3 occurrences** emits a structured
+knowledge entry describing the approach that actually worked.
+
+### 11.1 Agent definition
+
+```yaml
+# agents/retro-nightly.yaml
+name: RetrospectiveAgent
+kind: analysis
+trigger:
+  type: on_batch_complete        # fires when the daily task batch reports done
+  batch: daily_task_batch
+  catch_up: skip                 # a missed batch does not retro-fire
+  lock: knowledge/.retro-nightly.lock
+window:
+  scope: current_batch           # exactly the traces the batch produced
+inputs:
+  trace_log: logs/tasks/{date}.jsonl
+    fields: [task_id, prompt, tool_calls, step_count, latency_ms, token_cost, final_output]
+  existing_entries: knowledge/entries/   # for dedupe by pattern_signature
+clustering:
+  key: intent_signature
+  intent_signature: "sha1(normalize(prompt_embedding) + tool_sequence_hash)"
+  prompt_embedding: embedding(normalize(prompt))   # lowercased, whitespace-folded, args stripped
+  tool_sequence_hash: "sha1(concat(tool_name for tool in tool_calls))"
+  min_cluster_size: 3
+dedupe:
+  by: pattern_signature
+  similarity: cosine
+  threshold: 0.85
+  on_match: increment_occurrence_count
+outputs:
+  entries: knowledge/entries/*.json
+  run_log: logs/retro-nightly.jsonl
+limits:
+  min_cluster_size: 3
+  max_entries_per_run: 20
+```
+
+### 11.2 Clustering
+
+Each trace's `prompt` is normalized (lowercased, whitespace-folded, argument literals stripped) and
+embedded; the embedding is concatenated with a hash of the ordered tool-call sequence and hashed to
+produce the **intent signature**. Two tasks land in the same cluster when their prompts are
+semantically equivalent *and* they exercised the same tool sequence — clusters are therefore
+"same intent, same route", not merely "same topic".
+
+Clusters with fewer than 3 occurrences are dropped: a two-occurrence pattern is not yet evidence of
+a repeatable approach. The dropped count is recorded in the run log.
+
+### 11.3 Emitted knowledge entry
+
+For every surviving cluster the agent emits:
+
+```json
+{
+  "pattern": "summarize a PDF into a bulleted brief",
+  "winning_approach": "extract text once, chunk at 8k, map-reduce with a single final pass",
+  "tool_sequence": ["pdf.extract", "text.chunk", "llm.map", "llm.reduce"],
+  "avg_steps": 4.2,
+  "avg_latency_ms": 9180,
+  "avg_tokens": 6340,
+  "pitfalls": [
+    "re-extracting the PDF per chunk doubles latency",
+    "map pass without a reduce pass truncates the brief"
+  ]
+}
+```
+
+Written to `knowledge/entries/*.json` under the persisted schema:
+
+```json
+{
+  "id": "ent_01HZ...",
+  "pattern_signature": "sha1:9f2c...",
+  "category": "pdf_summarization",
+  "approach": "extract text once, chunk at 8k, map-reduce with a single final pass",
+  "tool_sequence": ["pdf.extract", "text.chunk", "llm.map", "llm.reduce"],
+  "metrics": {
+    "avg_steps": 4.2,
+    "avg_latency_ms": 9180,
+    "avg_tokens": 6340,
+    "occurrence_count": 11
+  },
+  "confidence": 0.78,
+  "created_from_task_ids": ["t_8812", "t_8840", "t_8903", "t_8977"],
+  "last_validated": "2025-02-17"
+}
+```
+
+`confidence` is derived from cluster size, rubric-score mean over the cluster's tasks, and the
+spread of `latency_ms`; it is never asserted as a fixed constant.
+
+### 11.4 Deduplication
+
+Before writing, each candidate signature is compared against existing entries in
+`knowledge/entries/` by **cosine similarity over the prompt embedding**, with a threshold of
+`0.85`. Above the threshold the agent does **not** create a new file: it increments
+`occurrence_count`, refreshes the averaged `metrics`, appends any new `task_id` to
+`created_from_task_ids`, and updates `last_validated`. Below the threshold the candidate is written
+as a new entry.
+
+### 11.5 CLI
+
+```bash
+retro run                     # process the most recent completed batch
+retro run --date 2025-02-17   # process a specific day's trace log
+retro run --dry-run           # cluster and print entries; write nothing
+```
+
+`--dry-run` performs clustering, dedupe matching, and entry construction, then prints the entries
+that would be written without touching `knowledge/entries/` or the run log.
+
+Like the weekly and daily variants, this agent never mut

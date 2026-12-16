@@ -4,4 +4,6 @@ Mandatory post-task rule: before marking a task complete, the agent must emit a 
 
 Mandatory post-task rule: on completion, emit a reflection block containing (1) the single hardest sub-problem, (2) whether any step was retried or guessed, (3) one reusable heuristic learned. Write it to `knowledge/reflections.jsonl`. If no heuristic can be stated, emit `heuristic: null` rather than skipping. Cap at 3 lines to keep cost low.
 
+Mandatory post-task rule: After completing any task that required more than 4 tool calls, a retry, a disambiguation question, or a non-default tool choice, append one knowledge entry to knowledge/entries/ capturing: the trigger condition, the approach chosen, why alternatives were rejected, and the exact tool sequence. Entries must be <=120 words and must include a machine-readable pattern_signature field. Do not write entries for tasks that completed in <=4 tool calls with default choices.
+
 Validation step: completion is rejected if the 3-field reflection block is missing; the task remains open and the agent must emit the block before the completion is accepted.
