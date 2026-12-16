@@ -74,12 +74,4 @@ appends one JSON object per line to ``metrics/runs.jsonl``:
   * ``duration_ms`` (int): wall-clock duration of the task, one raw sample per
     task; the full distribution is kept so p50/p95/p99 can be computed at
     query time rather than pre-baked
-  * ``step_count`` (int): raw step counter for the task
-  * ``tokens_in`` / ``tokens_out`` (int), ``tokens_used`` (int; the sum of the
-    two, written at record time so that consumers never re-derive it) and
-    ``cost_usd`` (float): the raw token counts plus the cost estimate derived
-    from them at write time
-  * ``tool_calls`` / ``tool_call_count`` (int)
-  * ``retries`` / ``retry_count`` (int) and ``self_correction_count`` (int)
-  * ``complexity_score`` (int 1-5): computed at write time from ``step_count``
-    and
+  * ``step_count`` (

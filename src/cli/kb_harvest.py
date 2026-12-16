@@ -12,6 +12,7 @@ Commands
              [--dry-run] [--apply]
   kb harvest [--since 7d] [--min-count 3] [--dry-run] [--promote]
   kb harvest --min-occurrences N --since 7d [--dry-run]
+  kb harvest [--since 7d] [--dry-run]
   kb stats
   kb promote --intent <id>
   kb kb-harvest [--min-occurrences N] [--since 7d] [--dry-run] [--promote]
@@ -86,6 +87,24 @@ re-running never duplicates a signature. Wired as a nightly cron job
 (`kb harvest --since 7d --min-occurrences 3 --out knowledge/base.jsonl --apply`)
 so the KB self-refills.
 
+`kb harvest [--since 7d] [--dry-run]` is the canonical-pattern harvester. It
+scans completed task logs for the requested window (default `7d`), clusters them
+by task-type signature -- the tool sequence combined with a hash of the input
+schema -- and writes the top-N recurring successful execution traces into the
+knowledge base as canonical patterns. Each entry stores:
+
+    * signature (tool sequence + input-schema hash)
+    * winning tool sequence
+    * avg duration
+    * avg token cost
+    * 1-3 example payloads
+
+Entries are deduplicated by signature, so re-harvesting the same window is
+idempotent and never grows the base with a second copy of a pattern. A diff
+summary is emitted to stdout listing the patterns added, the existing patterns
+whose aggregates were refreshed, and the duplicates skipped. `--dry-run` prints
+that same summary without touching the knowledge base.
+
 `kb harvest [--since 7d] [--dry-run] [--min-count 3]` is the success-trace
 harvester. It reads successful task traces from the requested window (default
 `7d`), groups them by normalized intent plus tool-call sequence, keeps every
@@ -131,22 +150,3 @@ at end-of-day (or from cron) and turns today's completed work into knowledge:
 populate a zero-entry knowledge base without waiting for failures to occur.
 
 `kb harvest --promote` marks every entry seen >= 5 times as `canonical`, making
-it the preferred hit in retrieval ranking for matching tasks.
-
-`kb stats` reports the shape of the current knowledge base: the total entry
-count, the top-10 intents by frequency, and the median duration per intent.
-
-    ENTRIES  148
-    INTENT                        COUNT  MEDIAN-DUR
-    deploy-service                   42        8.3s
-    rebuild-index                    31        4.1s
-    ...
-
-`kb promote --intent <id>` marks a high-frequency entry as a reusable playbook
-and registers it in the task router, so matching intents skip planning entirely
-and replay the stored tool sequence directly.
-
-`kb kb-harvest` is the self-filling trace miner. It scans the last N successful
-task traces (default N=500, or the window given by `--since`), clusters them by
-task-type signature (normalized prompt + tool-call sequence), and writes one
-knowledge base entry per cluster containing: task signature

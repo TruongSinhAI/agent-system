@@ -193,3 +193,7 @@ post_task_verification:
   trigger: after_every_task
   applies_to: all_task_types
   runs
+
+## 7. Canary Verification
+
+Every 20th task is a synthetic known-answer probe injected into the normal

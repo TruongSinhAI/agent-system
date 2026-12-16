@@ -156,4 +156,39 @@ including failed and aborted ones:
 ## Trailing Block
 confidence: high|medium|low
 assumptions:
-- <assumption 
+- <assumption
+
+## 3. Mandatory Closing Block (executor prompt)
+
+Every task run must end with a closing block in exactly this shape. No field may be
+omitted, merged, or reworded, and the block must appear even when the task failed or
+was aborted.
+
+```markdown
+## Closing Block
+confidence: low|medium|high
+assumptions_made:
+- <assumption 1>
+- <assumption 2>
+if_this_fails: <fallback action>
+```
+
+Field rules:
+
+- `confidence` — one of the three literal grades `low`, `medium`, or `high`. Do not
+  emit a number here; the numeric `CONFIDENCE` value belongs to the post-flight block
+  only.
+- `assumptions_made` — a non-empty list of every assumption you had to make in order
+  to complete the task. If you genuinely made none, emit the single line
+  `- none` rather than an empty list.
+- `if_this_fails` — one concrete fallback action to take if the delivered output does
+  not pass verification: name the action, not merely "retry".
+
+### Routing rule for low confidence
+
+Any task that self-reports `confidence: low` in this closing block is **not** counted
+as a plain success. Route it to the review queue instead:
+
+- Record the outcome as `queued_for_review` rather than `success`.
+- Emit `review_queue: true` and a one-line `review_reason` in the structured
+  self-report above.
