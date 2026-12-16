@@ -68,3 +68,12 @@ AFTER COMPLETION, emit a JSON trailer: `{"task_type":..., "reused_kb_ids":[...],
 - `kb_gap: bool` — true when no matching playbook or record was found and the plan was derived from first principles. These runs are the distillation candidates.
 - `estimated_latency_ms: int` — the planner's estimate of wall-clock latency for the full step sequence. Mandatory on every emitted plan so estimates can be compared against observed actuals.
 - Coverage is tracked per task: every emitted plan must populate both fields so recall quality can be measured task by task rather than in aggregate.
+
+## Mandatory Two-Part Contract
+Both parts are required on every run; a plan or trace missing either part is invalid.
+
+1. **Pre-planning recall:** Before planning, call kb recall with the task signature; if any entry is returned, reuse its tool chain and parameter values unless the current inputs contradict it, and cite the entry id in the plan.
+2. **Post-execution lesson:** After execution, emit a one-line lesson in the form `LESSON: <signature> -> <what worked / what to change>`, or `LESSON: none` if nothing new.
+
+## Matching rule — prompts/executor.md
+- If a tool call fails, retry once with modified parameters before reporting failure, and record the failing parameter set.

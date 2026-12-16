@@ -9,36 +9,34 @@ The module is intentionally usable in two ways:
 
 1. As a CLI command group with four subcommands::
 
-       kb query "how do I refactor a module" --limit 5 --task-type refactor
+       kb recall "how do I refactor a module" --limit 5 --task-type refactor
+       kb add "split the parser before adding the new grammar" --tags parser,refactor
        kb stats
-       kb promote 417 --to rules
-       kb dedupe --threshold 0.92
+       kb prune --unused-days 30
 
-   * ``kb query`` runs a hybrid search (FTS5 BM25 + cosine over the vector
-     index) and returns the top-k entries with similarity scores, confidence
-     and sample_count.
-   * ``kb stats`` prints the entry count, the 30-day growth rate, the top
-     categories and the stalest entries (oldest ``last_hit_at``).
-   * ``kb promote`` graduates an entry into an active rule/prompt fragment: it
-     flips ``promoted``, upserts the fragment into the ``rules`` table and
-     appends it to ``rules.md`` next to the store.
-   * ``kb dedupe`` merges near-duplicate entries whose cosine similarity
-     exceeds ``--threshold`` (default 0.92), keeping the richer record and
-     recording the merge in ``merges``.
+   * ``kb recall`` ranks stored entries by signature similarity plus recency
+     and prints, for each hit, the signature, the score, the recorded tool
+     chain and the average duration of the runs that produced it.
+   * ``kb add`` stores a new entry from free text, tagging it with ``--tags``
+     and computing its signature/embedding immediately.
+   * ``kb stats`` prints the entry count, the top 10 most-reused signatures
+     (by ``hits``) and the stale entries that have not been hit for 30+ days.
+   * ``kb prune`` deletes entries unused for ``--unused-days`` (default 30) and
+     reports how many rows and FTS rows were removed.
 
 2. As a library, so the planner can pull context before generating a plan::
 
-       from agent_cli.kb import kb_query
+       from agent_cli.kb import kb_recall
 
-       for hit in kb_query("migrate the database schema", task_type="migration", limit=3):
-           print(hit.signature, hit.score)
+       for hit in kb_recall("migrate the database schema", task_type="migration", limit=3):
+           print(hit.signature, hit.score, hit.tool_chain, hit.avg_duration_ms)
 
-       context = kb_query("migrate the database schema").as_prompt_context()
+       context = kb_recall("migrate the database schema").as_prompt_context()
 
-The task planner is wired to ``kb query``: ``planner_prompt()`` prepends the
-retrieved entry's ``params`` to the prompt as a *proven configuration* block,
-and records the hit so the growth/staleness numbers in ``kb stats`` stay
-meaningful.
+The task planner is wired to ``kb recall``: ``planner_prompt()`` prefixes every
+task plan with the 3 most similar prior entries (signature, tool chain and avg
+duration) as a *proven configuration* block, and records the hits so the reuse
+and staleness numbers in ``kb stats`` stay meaningful.
 
 Register the group from the main entrypoint::
 
@@ -64,19 +62,24 @@ from typing import Iterable, Sequence
 
 __all__ = [
     "KBEntry",
-    "kb_query",
-    "kb_stats",
-    "kb_promote",
-    "kb_dedupe",
+    "kb_recall",
     "kb_add",
+    "kb_stats",
+    "kb_prune",
     "register_kb",
+    "planner_prompt",
     "store_path",
     "connect",
 ]
 
 VEC_DIM = 256
-DEFAULT_THRESHOLD = 0.92
-GROWTH_WINDOW_DAYS = 30
+DEFAULT_UNUSED_DAYS = 30
+STALE_DAYS = 30
+TOP_REUSED = 10
+PLANNER_PREFIX_HITS = 3
+RECENCY_HALF_LIFE_DAYS = 21.0
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
 # --------------------------------------------------------------------------
@@ -97,69 +100,22 @@ def store_path() -> str:
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS entries (
-    id           INTEGER PRIMARY KEY,
-    signature    TEXT NOT NULL,
-    params       TEXT NOT NULL DEFAULT '{}',
-    note         TEXT NOT NULL DEFAULT '',
-    tags         TEXT NOT NULL DEFAULT '',
-    category     TEXT NOT NULL DEFAULT 'general',
-    confidence   REAL NOT NULL DEFAULT 1.0,
-    source       TEXT NOT NULL DEFAULT 'manual',
-    sample_count INTEGER NOT NULL DEFAULT 0,
-    hits         INTEGER NOT NULL DEFAULT 0,
-    promoted     INTEGER NOT NULL DEFAULT 0,
-    created_at   TEXT NOT NULL,
-    last_hit_at  TEXT
+    id              INTEGER PRIMARY KEY,
+    signature       TEXT NOT NULL,
+    params          TEXT NOT NULL DEFAULT '{}',
+    note            TEXT NOT NULL DEFAULT '',
+    tags            TEXT NOT NULL DEFAULT '',
+    category        TEXT NOT NULL DEFAULT 'general',
+    tool_chain      TEXT NOT NULL DEFAULT '',
+    avg_duration_ms REAL NOT NULL DEFAULT 0.0,
+    confidence      REAL NOT NULL DEFAULT 1.0,
+    source          TEXT NOT NULL DEFAULT 'manual',
+    sample_count    INTEGER NOT NULL DEFAULT 0,
+    hits            INTEGER NOT NULL DEFAULT 0,
+    promoted        INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL,
+    last_hit_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS entries_category_idx ON entries(category);
 CREATE INDEX IF NOT EXISTS entries_last_hit_idx ON entries(last_hit_at);
-
-CREATE TABLE IF NOT EXISTS vectors (
-    id  INTEGER PRIMARY KEY,
-    vec BLOB NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS rules (
-    entry_id   INTEGER PRIMARY KEY,
-    fragment   TEXT NOT NULL,
-    target     TEXT NOT NULL DEFAULT 'rules',
-    promoted_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS merges (
-    id        INTEGER PRIMARY KEY,
-    keeper    INTEGER NOT NULL,
-    dropped   INTEGER NOT NULL,
-    score     REAL NOT NULL,
-    merged_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS tasks (
-    id        INTEGER PRIMARY KEY,
-    task_type TEXT NOT NULL DEFAULT '',
-    hit       INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-);
-"""
-
-_FTS = """
-CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
-    signature, note, tags, category,
-    content='entries', content_rowid='id', tokenize='porter unicode61'
-);
-"""
-
-_FTS_TRIGGERS = """
-CREATE TRIGGER IF NOT EXISTS entries_ai AFTER INSERT ON entries BEGIN
-  INSERT INTO entries_fts(rowid, signature, note, tags, category)
-  VALUES (new.id, new.signature, new.note, new.tags, new.category);
-END;
-CREATE TRIGGER IF NOT EXISTS entries_ad AFTER DELETE ON entries BEGIN
-  INSERT INTO entries_fts(entries_fts, rowid, signature, note, tags, category)
-  VALUES ('delete', old.id, old.signature, old.note, old.tags, old.category);
-END;
-CREATE TRIGGER IF NOT EXISTS entries_au AFTER UPDATE OF signature, note, tags, category ON entries BEGIN
-  INSERT INTO entries_fts(entries_fts, rowid, signature, note, tags, category)
-  VALUES ('delete', old.id, old.signature, old.note, old.tags, old.category);
-  INSERT INTO entries_fts(rowid, signature, note, tags, category)
-  VALUES (new.id,
+CREATE
