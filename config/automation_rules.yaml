@@ -1,0 +1,23 @@
+# Automation Candidate Promotion Rule
+
+## Trigger
+
+When `kb.recall` returns an entry whose `task_signature` satisfies **all** of the following:
+
+1. The signature has been observed **>= 3 times** in the knowledge base.
+2. The **mean quality** of those observations is **above the 70th percentile** of the quality distribution across all signatures.
+
+## Actions
+
+On trigger, the system must:
+
+1. **Emit an `automation candidate` event** recording the `task_signature`, observation count, mean quality, and the percentile threshold that was exceeded.
+2. **Write a draft template** to `templates/<signature>.md` containing:
+   - the **shared prompt skeleton** common to the observed instances,
+   - the **fixed tool sequence** derived from those instances,
+   - the **observed median duration** of the task.
+
+## Activation
+
+- The template remains a draft until a human runs `templates promote <signature>`.
+- Activation is tracked in `templates/registry.json`.

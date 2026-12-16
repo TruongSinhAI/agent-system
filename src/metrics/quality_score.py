@@ -1,4 +1,4 @@
-"""Multi-dimensional task outcome scoring for the agent harness.
+Multi-dimensional task outcome scoring for the agent harness.
 
 Adds four sub-scores per task alongside the existing binary ``success`` flag:
 
@@ -126,3 +126,38 @@ is retained only as a compatibility column:
 
     quality_score = 100 * (0.40*output_validated + 0.25*efficiency
                           + 0.20*tool_economy
+
+Weighted composite quality score (complements the binary success flag)
+----------------------------------------------------------------------
+
+:func:`weighted_quality_score` computes a single normalized number in
+``[0.0, 1.0]`` from four axes, so that a task which "succeeded" slowly,
+expensively, or only after a human fix still scores below a clean one:
+
+    normalized_latency        latency / p50(task_type), inverted so faster == higher
+    normalized_token_cost     tokens / p50(task_type), inverted so cheaper == higher
+    retry_rate                retries / max(1, retries + 1), inverted
+    human_correction_flag     1.0 when a human corrected the output, else 0.0
+
+    quality = w1*(1/normalized_latency)
+            + w2*(1/normalized_token_cost)
+            + w3*(1 - retry_rate)
+            + w4*(1 - human_correction_flag)
+
+with default weights :data:`QUALITY_WEIGHTS` = ``[0.3, 0.3, 0.2, 0.2]``
+(latency, token cost, retries, human correction). Weights are overridable per
+call and via ``--quality-weights w1,w2,w3,w4``; they are normalized to sum to
+1.0 before use, and each inverted axis is clamped to ``[0.0, 1.0]`` so a
+pathologically fast task cannot inflate the composite.
+
+The score is persisted per task in the same log as the success/failure record
+(``metrics/task_outcomes.jsonl``), as an additional ``quality`` field on the
+existing line -- no separate log is written, so success/failure and quality
+stay in lockstep for every task. Records missing any of the four inputs
+(e.g. no ``p50`` for an unseen task type, or no ``human_correction`` field)
+are scored on the available axes with the missing weight redistributed
+proportionally, and are tagged ``quality_partial: true``.
+
+Surfacing:
+
+    stats --quality                 per-task
