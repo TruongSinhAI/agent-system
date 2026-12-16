@@ -80,3 +80,21 @@
 #   side_effects_confirmed: bool
 #   confidence:          0.0 .. 1.0
 #   validators
+#
+# ---------------------------------------------------------------------------
+# QUALITY RUBRIC — replaces the implicit binary success flag
+# ---------------------------------------------------------------------------
+#
+# A task no longer "succeeds" by absence of failure. Every task type declares an
+# explicit completion rubric, and every executed task is scored 0..100 against it.
+# The score is persisted to `task_result.quality` and is the only figure the
+# dashboard, the weekly digest, and the watchlist are allowed to read.
+#
+# Per-task-type completion criteria (all four must hold for a task to be
+# considered *complete*; failing any of them caps quality below 60):
+#   completion_criteria:
+#     output_non_empty:        true   # result body must contain >= 1 non-whitespace char
+#     required_fields_present: []     # every key in this list must exist and be non-null
+#     no_unresolved_placeholders: true
+#                                     # no '{{...}}', 'TODO', 'TBD', 'FIXME', '...',
+#                                     # '<

@@ -104,6 +104,18 @@ spliced into the system prompt before the task runs, hard-capped at
 when the best cosine similarity is below ``MIN_COSINE_SIMILARITY`` (0.62) the
 block is *skipped entirely* and a ``novel_task`` flag is logged, which marks the
 run as a knowledge-base candidate for new patterns.
+
+Prior-knowledge injection
+-------------------------
+
+``retrieve(query, k=5)`` is the thin retrieval layer used by the prompt builder.
+It scores every entry with BM25 over ``entry.rule`` + ``entry.approach_taken``,
+falls back to a cheap hashed embedding similarity when the lexical pass finds no
+overlap, and ranks the survivors by ``relevance * log(1 + seen_count)`` so that
+frequently useful lessons float to the top.  ``format_for_prompt(entries)``
+renders the result as a numbered ``PRIOR KNOWLEDGE`` block, and
+``build_task_prompt`` prefixes every task prompt with that block.  Set
+``KB_INJECT_TOP_K = 0`` to disable the injection entirely.
 """
 
 from __future__ import annotations
@@ -130,27 +142,4 @@ FAISS_INDEX = Path("knowledge/index.faiss")
 SQLITE_VEC_TABLE = "kb_vectors"
 INDEX_VERSION = 4
 
-PRIOR_HEADING = "## Prior successful approaches"
-PRIOR_TOKEN_BUDGET = 400
-EMBED_DIM = 256
-
-# Hybrid fusion weights.
-SEMANTIC_WEIGHT = 0.6
-KEYWORD_WEIGHT = 0.4
-SUCCESS_WEIGHT = 0.4
-
-# Semantic/lexical fusion used by the retrieval path (0.7 * semantic +
-# 0.3 * lexical) is expressed here so both call sites agree.
-FUSED_SEMANTIC_WEIGHT = 0.7
-FUSED_LEXICAL_WEIGHT = 0.3
-
-# --------------------------------------------------------------------------
-# kb_search / Precedents configuration
-# --------------------------------------------------------------------------
-
-PRECEDENTS_HEADING = "Precedents"
-PRECEDENTS_TOKEN_BUDGET = 800
-MIN_COSINE_SIMILARITY = 0.62
-NOVEL_TASK_FLAG = "novel_task"
-INDEX_REFRESH_SECONDS = 300.0  # 5-minute file-watch interval.
-DEFAULT_K = 3
+PRIOR_HEADING = "## Prior

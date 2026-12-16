@@ -133,3 +133,48 @@ carries the full shape of the run rather than a summary of its tool sequence::
         "duration_ms":       <int>,
         "token_count":       <int>,
         "outcome_notes":     "<free-text
+
+KnowledgeCollector
+------------------
+A fourth collector, :class:`KnowledgeCollector`, runs as a post-task hook on
+**every** completed task — success or failure alike — and extracts one
+structured entry per run into the knowledge base::
+
+    {
+        "task_id":          "<uuid4 of the task run>",
+        "task_type":        "<executor category>",
+        "input_signature":  "<sha256 of the normalised prompt + task category>",
+        "approach_taken":   "<short free-text description of the strategy taken>",
+        "tool_calls_used":  ["<tool or agent>", ...],
+        "duration_ms":      <int>,
+        "tokens_used":      <int>,
+        "outcome":          "<success | failure | partial>",
+        "reusable_rule":    "<1-2 sentence rule distilled from this run>"
+    }
+
+``input_signature`` is the hash of the normalised prompt concatenated with the
+task category, so it collapses rewordings of the same request while keeping
+different categories of work apart.  ``reusable_rule`` is the only field written
+by the model rather than derived from the trace; the remainder is read straight
+off the completed task.
+
+Entries are written to ``knowledge/entries.jsonl`` and deduplicated on the key
+``task_type + input_signature``.  A run whose key already exists does **not**
+append a second line: the existing entry is located and its ``seen_count`` field
+is incremented in place, with ``outcome`` and ``reusable_rule`` refreshed to the
+latest run.  Only a first sighting of a key appends, with ``seen_count`` seeded
+at ``1``.  The effect is one line per recurring task shape rather than one line
+per execution, so a shape seen fifty times is a single line carrying
+``seen_count: 50``.
+
+The collector exposes a single ingest method, ``collector.ingest(task_result)``,
+which performs the extraction, the dedupe lookup and the append-or-increment in
+one call::
+
+    from src.core.knowledge import KnowledgeCollector
+
+    collector = KnowledgeCollector("knowledge/entries.jsonl")
+
+    collector.ingest(task_result)
+
+There is no gate and no confidence threshold: unlike :class:`SuccessPattern

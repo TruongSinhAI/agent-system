@@ -1,14 +1,23 @@
 {% if kb_context %}## Relevant prior runs
 {% for e in kb_context %}- [{{ e.hit_count }}x] {{ e.intent_signature }}: {{ e.plan_sequence }}
 {% endfor %}{% endif %}
-{% if kb_hits %}RELEVANT PRIOR KNOWLEDGE (cite by id when used): {% for e in kb_hits %}[{{e.id}}] {{e.content}} {% endfor %}{% endif %}
+## PRIOR KNOWLEDGE
+{% if kb_block %}{{ kb_block }}
+{% else %}none
+{% endif %}
+If a prior entry applies, follow it; if it conflicts with the current task, say so explicitly and prefer the current task.
+
 <prior_runs>
 {% for r in prior_runs %}- task_id={{ r.task_id }} intent={{ r.intent }} tool_sequence={{ r.tool_sequence }} params={{ r.params }}
 {% endfor %}</prior_runs>
 
 If a prior run for a similar intent exists, reuse its tool_sequence unless the current inputs differ materially; state which prior task_id you are pattern-matching. If no prior runs are supplied, note that this is a first-of-kind task.
 
-CONFIDENCE: high|medium|low — <one line>
+## PROVENANCE
+End your response with a line `knowledge_used: [ids]` listing the entry IDs you applied, or `none`.
+
+## CONFIDENCE
+End your response with a line `confidence: 0-100`.
 
 If a Relevant prior runs section is present, prefer the highest hit_count plan that matches the current intent; deviate only with a one-line justification.
 If prior knowledge conflicts with your approach, state the conflict explicitly before proceeding.
@@ -18,9 +27,19 @@ Executor (before prompt render):
     task.record["kb_entry_ids"] = [e.id for e in kb_context]
     prior_runs = knowledge.query(intent, k=3)
     task.record["prior_run_ids"] = [r.task_id for r in prior_runs]
-    prompt = render(template, kb_context=kb_context, kb_hits=kb_context, prior_runs=prior_runs, ...)
+    prompt = render(template, kb_context=kb_context, kb_block=retriever.format_for_prompt(kb_context), prior_runs=prior_runs, ...)
 
 Executor (after completion):
     task.record["kb_cited_ids"] = [i for i in task.record["kb_entry_ids"] if cited(i, task.output)]
+    task.record["knowledge_used_ids"] = parse_provenance_line(task.output)  # [ids] | none
     task.record["prior_run_matched_id"] = matched_task_id(task.output, task.record["prior_run_ids"])
-    task.record["confidence"] = parse_confidence_line(task.output)  # high|medium|low
+    task.record["confidence"] = parse_confidence_line(task.output)  # 0-100
+
+    collector.add_provenance(
+        task_id=task.id,
+        retrieved_ids=task.record["kb_entry_ids"],
+        applied_ids=task.record["knowledge_used_ids"],
+        cited_ids=task.record["kb_cited_ids"],
+        prior_run_matched_id=task.record["prior_run_matched_id"],
+    )
+    collector.add_confidence(task_id=task.id, value=task.record["confidence"])
