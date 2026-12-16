@@ -178,48 +178,59 @@ outcome_schema:
         `knowledge_promotion` below.
 
 # -----------------------------------------------------------------------------
-# DEGRADED LEDGER RULE
-# Any task with retries > 0 or confidence < 0.6 is written to the ledger with
-# `outcome: degraded` and counted in `degraded_rate` rather than being
-# silently counted as success.
+# PRE-FLIGHT RULE
+# Runs before execution, after classification. Retrieves the top-2 matching
+# knowledge entries plus a task-type classifier; when confidence is low or
+# nothing matches, the task is flagged `novel` and must carry an explicit
+# assumption list into its plan and a mandatory post-run reflection.
 # -----------------------------------------------------------------------------
-degraded_ledger:
-  applies_when: retries > 0 OR confidence < 0.6
-  write_to: ledger
-  outcome: degraded
-  metric: degraded_rate
-  exclude_from_success_rate: true
-  fields:
-    - task_id
-    - task_type
-    - retries
-    - confidence
-    - verifier_score
-    - latency_ms
-    - outcome
-  on_missing_confidence:
-    applies_when: require_confidence AND confidence is null
-    outcome: degraded
-    reason: missing_confidence
+pre_flight:
+  applies_to: all_tasks
+  order: after_classification
+  steps:
+    - retrieve_knowledge
+    - classify_task_type
+  retrieve_knowledge:
+    top_k: 2                         # top-2 matching knowledge entries
+    source: knowledge_base
+    on_no_match: mark_novel
+  classify_task_type:
+    required: true
+    fallback: unclassified
+  mark_novel:
+    applies_when: >
+      retrieval_confidence < 0.6 OR no_matching_entry
+    flag: novel
+    then:
+      - append_assumptions
+      - route_post_flight
+  append_assumptions:
+    target: plan
+    required: true
+    explicit: true                   # assumptions listed, not implied
+    min_items: 1
+    fields:
+      - assumption
+      - rationale
+      - source                       # inference | prior_task | heuristic
+  route_post_flight:
+    applies_when: flag == novel
+    step: post_flight.reflection
+    mandatory: true
 
 # -----------------------------------------------------------------------------
-# SELF-AUDIT (probe mode)
-# A zero-failure week is not evidence of health — it may only mean nothing
-# hard was attempted. When failures go quiet while volume stays high, one
-# deliberately handicapped canary task per day is executed so the pipeline is
-# still exercised end to end and its output quality is measured rather than
-# assumed.
+# POST-FLIGHT RULE
+# Reflection output is required for any task flagged as a near-miss by
+# telemetry, so the review stream always carries a written account rather than
+# only a metric.
 # -----------------------------------------------------------------------------
-self_audit:
-  probe_mode:
+post_flight:
+  applies_to: all_completed_tasks
+  order: after_verification
+  reflection:
     applies_when: >
-      failed_tasks_7d == 0 AND total_tasks_today >= 20
-    cadence: once_per_day             # at most one canary per day
-    max_probes_per_day: 1
-    task:
-      risk: low                       # canary must never be high-stakes
-      exclude_task_types:
-        - deployment
-        - code_edit
-        - data_query
-      prompt_variant: deliberately_de
+      telemetry_flags near_miss OR flag == novel
+    required: true
+    write_to: knowledge/pending.jsonl
+    dedupe_key: task_signature
+    on_duplicate

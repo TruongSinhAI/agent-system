@@ -24,7 +24,8 @@
         "success.quality",
         "uncovered.task_types",
         "throughput.latency",
-        "cost.per_task"
+        "cost.per_task",
+        "efficiency.scatter"
       ]
     },
     {
@@ -36,7 +37,9 @@
         "knowledge.growth.weekly",
         "cost.latency.p95",
         "playbook.coverage",
-        "learning.curve"
+        "learning.curve",
+        "learning.curve.cumulative",
+        "pattern.leaderboard"
       ]
     }
   ],
@@ -123,64 +126,55 @@
       ],
       "empty_state": "No learning telemetry available."
     },
-    "knowledge.growth": {
-      "id": "knowledge.growth",
-      "title": "Knowledge Growth",
-      "type": "sparkline+stat",
-      "row": "reliability",
-      "size": { "w": 4, "h": 2 },
+    "learning.curve.cumulative": {
+      "id": "learning.curve.cumulative",
+      "title": "Learning Curve",
+      "type": "sparkline+dual-axis",
+      "row": "learning",
+      "size": { "w": 8, "h": 3 },
+      "sources": ["metrics/telemetry.jsonl", "knowledge/base.jsonl"],
       "series": [
         {
-          "id": "kb_entries",
+          "id": "kb_entries_cumulative",
+          "label": "Cumulative KB Entries",
           "kind": "sparkline",
           "metric": "kb.entry_count",
-          "window": "30d",
+          "window": "90d",
           "granularity": "1d",
-          "source": "knowledge_base.entries",
+          "source": "knowledge/base.jsonl",
           "aggregate": "count",
+          "accumulate": true,
+          "color": "#34C38F"
+        },
+        {
+          "id": "kb_hit_rate",
+          "label": "KB Hit Rate",
+          "kind": "sparkline",
+          "metric": "tasks.kb_hit",
+          "window": "90d",
+          "granularity": "1d",
+          "source": "metrics/telemetry.jsonl",
+          "formula": "tasks_matched_prior_entry / tasks_total",
+          "numerator": {
+            "source": "metrics/telemetry.jsonl",
+            "filter": "kb_match_id != null",
+            "window": "90d"
+          },
+          "denominator": {
+            "source": "metrics/telemetry.jsonl",
+            "window": "90d"
+          },
+          "format": "0.0%",
           "color": "#4C8BF5"
         }
       ],
-      "stats": [
-        {
-          "id": "coverage_pct",
-          "label": "Coverage",
-          "kind": "percent",
-          "formula": "tasks_with_kb_template / tasks_total",
-          "numerator": {
-            "source": "tasks",
-            "filter": "kb_template_id != null",
-            "window": "today"
-          },
-          "denominator": {
-            "source": "tasks",
-            "window": "today"
-          },
-          "format": "0.0%",
-          "thresholds": { "warn": 0.6, "critical": 0.4 }
-        },
-        {
-          "id": "coverage_by_task_type",
-          "label": "Coverage by Task Type",
-          "kind": "percent",
-          "formula": "tasks_with_kb_template / tasks_total",
-          "group_by": "task_type",
-          "numerator": {
-            "source": "tasks",
-            "filter": "kb_template_id != null",
-            "window": "30d"
-          },
-          "denominator": {
-            "source": "tasks",
-            "window": "30d"
-          },
-          "format": "0.0%",
-          "sort": "asc",
-          "limit": 10,
-          "thresholds": { "warn": 0.6, "critical": 0.4 }
-        }
-      ],
-      "empty_state": "No KB entries recorded in the last 30 days."
+      "overlay": "dual-axis",
+      "thresholds": { "warn": 0.35, "critical": 0.2 },
+      "empty_state": "No telemetry or knowledge-base records in the last 90 days."
     },
-    "knowledge.growth.capture": {
-      "id": "knowledge.growth.capture
+    "efficiency.scatter": {
+      "id": "efficiency.scatter",
+      "title": "Efficiency Scatter",
+      "type": "scatter",
+      "row": "reliability",
+      "size": { "w": 6, "

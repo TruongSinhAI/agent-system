@@ -1,34 +1,27 @@
-`kb distill` — candidate playbook promotion
+`kb distill` — candidate knowledge promotion
 --------------------------------------------
 
-``kb distill [--since 7d] [--min-occurrences 5] [--limit 50] [--dry-run] [--write]``
-mines the last N successful task traces (default 7 days) and writes
-reusable knowledge entries.
+``kb distill [--days 7] [--min-occurrences 3]``
+scans the task-outcome log for the last N days (default 7) and emits
+candidate knowledge entries for recurring patterns.
 
 Implementation:
 
-1. read the trace store at ``data/traces/*.jsonl``;
-2. group tasks by normalized signature
-   (``task_type`` + tool sequence + input schema hash);
-3. for clusters with ``>= --min-occurrences`` occurrences and 100%
-   success, emit an entry with fields
-   ``{id, signature, task_type, winning_tool_sequence,
-   params_that_worked, avg_latency_ms, avg_tokens, source_trace_ids,
-   confidence = occurrences / (occurrences + 10), created_at}``;
-4. dedupe against existing entries by ``signature`` and update counts
-   instead of duplicating;
-5. flags: ``--since 7d``, ``--min-occurrences 5``, ``--dry-run``,
-   ``--limit 50``, and ``--write`` to ``data/kb/entries.jsonl``.
+1. read the task-outcome log;
+2. cluster tasks by normalized intent using embedding similarity
+   (threshold ``0.82``);
+3. for any pattern seen ``>= --min-occurrences`` times, emit a candidate
+   entry with fields: pattern signature, canonical step sequence, tools
+   used, average duration and average tokens, and a one-line heuristic;
+4. write candidates to ``knowledge/candidates.jsonl``.
 
-Print a summary table of the top 10 clusters by frequency.
+Print a summary table of the top clusters by frequency.
 
-With ``--dry-run`` the clusters and candidate entries are computed and
-reported but nothing is written to disk; entries are only persisted when
-``--write`` is given.
+Curation is done with the ``promote``/``reject`` subcommand:
 
-The command is registered in ``src/cli/registry.py`` so that it appears
-in ``--help``.
+    kb promote <id>
+    kb reject <id>
 
-    kb distill --since 7d --min-occurrences 5
-    kb distill --limit 50 --write
-    kb distill --dry-run
+``kb promote <id>`` moves a curated candidate from
+``knowledge/candidates.jsonl`` into ``knowledge/base.jsonl``;
+``kb reject <id>`` discards it.
