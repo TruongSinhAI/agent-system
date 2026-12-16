@@ -23,7 +23,9 @@ per line, to `metrics/runs.jsonl` (with the same records mirrored into
     consumers reading a single line can see the shape of the distribution
     without a query)
   * ``tokens_in`` / ``tokens_out`` (raw token counts, mirrored by
-    ``input_token_count`` / ``output_token_count``)
+    ``input_token_count`` / ``output_token_count``) and ``tokens_used`` (int;
+    alias of ``tokens_in + tokens_out``, the single raw token figure the
+    efficiency views aggregate over)
   * ``cost_usd``
   * ``retries`` / ``retry_count`` (raw retry counter)
   * ``tool_calls`` / ``tool_call_count`` (raw tool-call counter)
@@ -53,9 +55,9 @@ Telemetry collector
 -------------------
 A telemetry collector records, per task, the fields that the success-rate
 counter alone never captured: ``task_id``, ``started_at``, ``duration_ms``,
-``tokens_in`` / ``tokens_out``, ``tool_calls``, ``retries``,
-``complexity_score``, and ``retrieved_entry_ids``. Each task appends one JSON
-object per line to ``metrics/runs.jsonl``:
+``tokens_used``, ``tool_call_count``, ``retry_count``, ``complexity_score``,
+and ``retrieved_entry_ids``. Each task appends one JSON object per line to
+``metrics/runs.jsonl``:
 
   * ``ts`` (ISO-8601 UTC), ``task_id``, ``task_type``
   * ``started_at`` (ISO-8601 UTC): the task's wall-clock start time, written
@@ -64,10 +66,12 @@ object per line to ``metrics/runs.jsonl``:
     task; the full distribution is kept so p50/p95/p99 can be computed at
     query time rather than pre-baked
   * ``step_count`` (int): raw step counter for the task
-  * ``tokens_in`` / ``tokens_out`` (int) and ``cost_usd`` (float): the raw
-    token counts plus the cost estimate derived from them at write time
-  * ``tool_calls`` (int)
-  * ``retries`` (int)
+  * ``tokens_in`` / ``tokens_out`` (int), ``tokens_used`` (int; the sum of the
+    two, written at record time so that consumers never re-derive it) and
+    ``cost_usd`` (float): the raw token counts plus the cost estimate derived
+    from them at write time
+  * ``tool_calls`` / ``tool_call_count`` (int)
+  * ``retries`` / ``retry_count`` (int)
   * ``complexity_score`` (int 1-5): computed at write time from ``step_count``
     and the number of distinct tools invoked, so that the report can weight
     outcomes by how hard a task actually was
@@ -106,16 +110,4 @@ JSONL append so the two stores cannot diverge:
     (default N = 500, ring-buffered in ``task_metrics_window``); the window is
     recomputed on insert, so a single row carries the percentiles that were
     current at the time the task ran
-  * ``token_in`` INTEGER NOT NULL, ``token_out`` INTEGER NOT NULL
-  * ``cost_usd`` REAL NOT NULL
-  * ``retry_count`` INTEGER NOT NULL
-  * ``tool_call_count`` INTEGER NOT NULL
-  * ``retrieved_entry_ids`` TEXT NOT NULL -- the list serialised as JSON, so
-    that the knowledge-hit rate is a plain ``retrieved_entry_ids != '[]'``
-    predicate
-  * ``outcome`` TEXT NOT NULL, ``success`` INTEGER NOT NULL
-  * ``ts`` TEXT NOT NULL, indexed for windowed queries
-
-Reporting
----------
-The daily report is extended so that a raw percentage is no longer the only
+  * ``token_in``

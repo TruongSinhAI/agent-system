@@ -1,16 +1,35 @@
 ```yaml
 # planning_pipeline.yaml
 # Task planning pipeline. Nodes execute in declared order; the first node is
-# a knowledge lookup that may constrain every downstream planning step.
+# a mandatory pre-flight retrieval step that gates every downstream planning
+# step, followed by a knowledge lookup that may constrain planning.
 
 pipeline:
   name: task-planning
   version: 2
 
   nodes:
+    - id: preflight_retrieval
+      kind: kb_search
+      position: first          # mandatory; runs before any task execution
+      mandatory: true
+      match_on:
+        - task_type
+        - intent_keywords
+      top_k: 3
+      on_results:
+        # Any entry with hit_count >= 3 becomes the preferred path.
+        preferred_path_if: "hit.hit_count >= 3"
+        inject_into_plan:
+          preferred_path:
+            prompt_template_used: "{{ hit.prompt_template_used }}"
+            tools_invoked: "{{ hit.tools_invoked }}"
+        record_in_result:
+          kb_hits: "{{ [hit.id] }}"   # ids of all retrieved hits
+
     - id: knowledge_lookup
       kind: kb_search
-      position: first          # runs before task decomposition
+      position: after_preflight_retrieval
       query: "{{ task.title }} {{ task.description }}"
       top_k: 5
       score_threshold: 0.6
@@ -29,16 +48,18 @@ pipeline:
 
     - id: decompose
       kind: task_decompose
-      depends_on: [knowledge_lookup]
+      depends_on: [preflight_retrieval, knowledge_lookup]
       respects:
         - constraints.preferred_tool_order
         - constraints.avg_duration_ms
+        - plan.preferred_path
 
     - id: emit_plan
       kind: emit
       depends_on: [decompose]
       carries:
         novelty: "{{ task.novelty | default(false) }}"
+        kb_hits: "{{ task.kb_hits | default([]) }}"
 
 fallback_rule:
   condition: "no kb hit scores above 0.6"
@@ -47,4 +68,10 @@ fallback_rule:
     - set `novelty: true` on the task record
     - enqueue the task record in `post_hoc_promotion` so it can be promoted
       into the knowledge base later
+
+fallback_rule:
+  condition: "preflight retrieval returns zero results for a novel task_type"
+  actions:
+    - set `kb_gap: true` on the task record
+    - queue the task record for human or agent review
 ```

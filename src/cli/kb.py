@@ -124,7 +124,4 @@ entry, plus the compact retrieval index in `kb/base.jsonl`:
     python -m src.cli kb show <id>
     python -m src.cli kb add --task-type T --tags a,b --steps-file f.md
     python -m src.cli kb stats
-    python -m src.cli kb prune --stale-days 30
-        The operator-facing `kb` command group over the retrieval index in
-        `knowledge/base.jsonl`. `kb search <query>` scores the index
-        against `<query>` with BM2
+    python -m src.cli kb prune --stale-days

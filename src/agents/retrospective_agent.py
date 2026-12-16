@@ -3,10 +3,20 @@
 ## 1. Overview
 
 The **retrospective** agent is a scheduled, read-mostly analysis agent that closes the loop between
-task execution and backlog grooming. Once per week it reads the trailing 7 days of task records,
-computes volume, latency, and cost distributions, clusters the week's work by `task_type` and input
-signature, detects whether the self-improvement loop is actually compounding, and emits three
-concrete improvement proposals in the canonical backlog shape.
+task execution and backlog grooming. Once per week — every Monday at 09:00 — it reads the trailing
+7 days of task records and the knowledge base diffs produced in the same window, computes volume,
+latency, and cost distributions, clusters the week's work by `task_type` and input signature,
+detects whether the self-improvement loop is actually compounding, and emits a report at
+`reports/retro-<date>.md` containing:
+
+1. a `task_type` frequency histogram,
+2. the top 5 most-retrieved knowledge entries,
+3. every `kb_gap` task (novel types with no KB coverage),
+4. efficiency outliers drawn from the telemetry layer, and
+5. a ranked list of 3 proposed new knowledge entries or rule changes.
+
+The report is **piped to a review queue**, never auto-applied. Only suggestions a human accepts are
+logged back into `knowledge/base.jsonl` with the tag `retro`.
 
 A **nightly** variant runs the same loop over a rolling window every night. It reads telemetry and
 knowledge entries, clusters failures / unverified / low-score tasks by `error_class` and
@@ -17,9 +27,10 @@ A second, lighter **nightly metrics** agent runs at 03:00 (§9) over `metrics/hi
 last 24h of task logs, and publishes the five slowest and five highest-retry task types plus a KB
 growth delta and three ranked suggestions.
 
-It never mutates task records and never mutates prompt files. Its only writes are the report file
-and an append to the `proposals` table (plus, with `--emit-proposals`, the backlog inbox). Nothing a
-retrospective proposes is ever applied automatically — see §7.
+It never mutates task records and never mutates prompt files. Its only writes are the report file,
+an append to the review queue, and — for accepted suggestions only — an append to
+`knowledge/base.jsonl` tagged `retro`. Nothing a retrospective proposes is ever applied
+automatically — see §7.
 
 ---
 
@@ -31,7 +42,7 @@ name: retrospective
 kind: analysis
 schedule:
   type: cron
-  expr: "0 6 * * 1"          # 06:00 every Monday
+  expr: "0 9 * * 1"          # 09:00 every Monday
   timezone: local            # inherits from runtime config
   catch_up: skip             # do not backfill missed runs; next Monday wins
   lock: reports/.retrospective.lock
@@ -40,13 +51,27 @@ window:
   anchor: "00:00 Monday"     # [prev Monday 00:00, this Monday 00:00)
 inputs:
   tasks: task_store          # 7 days of task records
+  kb_diffs: knowledge/diffs/ # KB additions/edits within the window
   prompts: prompts/          # target files for prompt-tweak proposals
   kb: knowledge/             # existing playbooks, for dedupe
+  telemetry: metrics/history.db   # latency / retry / token-cost outliers
   backlog: backlog/inbox.md  # for dedupe of prior proposals
 outputs:
-  report: "reports/retro-{iso_year}-W{iso_week}.md"   # e.g. retro-2025-W07.md
-  proposals: proposals/proposals.db                   # status: open|accepted|rejected
-  inbox_append: backlog/inbox.md                      # only with --emit-proposals
+  report: "reports/retro-{iso_date}.md"   # e.g. retro-2025-02-17.md
+  review_queue: queue/reviews.jsonl       # every proposal, status: pending
+  proposals: proposals/proposals.db       # status: open|accepted|rejected
+  accepted_log: knowledge/base.jsonl      # append-only, tag: retro
+  inbox_append: backlog/inbox.md          # only with --emit-proposals
+report_sections:
+  - task_type_histogram
+  - top_retrieved_kb_entries   # top_n: 5
+  - kb_gap_tasks               # all, unfiltered
+  - efficiency_outliers        # from telemetry layer
+  - ranked_proposals           # top_n: 3
+review:
+  mode: queue                  # never auto-apply
+  auto_apply: false
+  accept_command: "retro accept <proposal_id>"
 clustering:
   keys: [task_type, input_signature]
   input_signature: "sha1(normalize(args_schema + tool_set))"
@@ -56,10 +81,10 @@ ranking:
   score: "volume * (1 - avg_rubric_score)"
   secondary: p95_latency_ms
   top_n: 3
-proposal_types: [prompt_tweak, new_tool, kb_playbook]
+proposal_types: [kb_entry, rule_change, prompt_tweak, new_tool, kb_playbook]
 permissions:
-  read: [task_store, prompts/, knowledge/, backlog]
-  write: [reports/, proposals/, backlog/inbox.md]
+  read: [task_store, prompts/, knowledge/, knowledge/diffs/, metrics/history.db, backlog]
+  write: [reports/, queue/reviews.jsonl, proposals/, knowledge/base.jsonl, backlog/inbox.md]
 limits:
   max_proposals: 3
   min_samples_for_percentile: 5
@@ -70,85 +95,24 @@ limits:
 Register via the `schedule` task:
 
 ```bash
-scheduler add --job weekly-retro --cron "0 6 * * 1"
+scheduler add --job weekly-retro --cron "0 9 * * 1"
 ```
 
 ---
 
 ## 3. Analysis pipeline
 
-Each run executes five stages in order. Every stage is a pure function of the window's task
-records; failures in a stage abort the run without partial writes.
+Each run executes seven stages in order. Every stage is a pure function of the window's task
+records and KB diffs; failures in a stage abort the run without partial writes.
 
 ### 3.1 Ingest
 
-Pull all task records whose `started_at` falls in `[prev Monday 00:00, this Monday 00:00)`.
-Records missing `rubric_score` are retained for volume and latency statistics but excluded from
-score-derived ranking; the report states the excluded count explicitly.
+Pull all task records whose `started_at` falls in `[prev Monday 00:00, this Monday 00:00)`, plus
+every KB diff recorded in the same window. Records missing `rubric_score` are retained for volume
+and latency statistics but excluded from score-derived ranking; the report states the excluded
+count explicitly.
 
 ### 3.2 Cluster
 
 Group tasks by `task_type`, then sub-group each type by `input_signature` — a hash over the
-normalized argument schema and tool set of the call. Signatures with Jaccard similarity ≥
-`merge_threshold` are merged so that near-identical invocations collapse into one cluster.
-Clusters below `min_cluster_size` are reported as a single `long_tail` bucket and are never
-eligible for proposal generation.
-
-### 3.3 Rank
-
-Two independent rankings are computed over clusters:
-
-| Ranking | Metric | Reads as |
-| --- | --- | --- |
-| Primary | `volume * (1 - avg_rubric_score)` | "how much do we lose here?" |
-| Secondary | `p95_latency_ms` | "where is it slow?" |
-
-A cluster enters the candidate set if it places in the top 3 of **either** ranking. Candidates are
-then merged into a single list, primary ranking first, and truncated to `top_n: 3`. Clusters that
-top both lists are flagged `compound` in the report.
-
-### 3.4 Detect compounding
-
-Compare this week's median rubric score and p95 latency against the trailing 4 weeks for the same
-`task_type`. Requires `min_samples_for_compounding` samples per comparison; otherwise the section
-reports `insufficient_samples` rather than a trend. A week where scores are flat or declining while
-volume rises is reported as a **stalled loop**, which is itself a proposal trigger.
-
-### 3.5 Propose
-
-For each of the top 3 clusters, select one proposal type by the decision rules in §4 and emit a
-proposal with supporting task IDs.
-
----
-
-## 4. Proposal generation
-
-Each proposal carries exactly one of three types, chosen by the cluster's dominant failure signal:
-
-**`prompt_tweak`** — chosen when rubric scores are low but latency is normal and the dominant
-`error_class` is instruction-following (wrong format, missing constraint, scope drift). The
-proposal names the target prompt file, quotes the offending clause, and states the replacement.
-Supporting task IDs are the lowest-scoring members of the cluster.
-
-**`new_tool`** — chosen when latency is high *and* the cluster repeatedly invokes the same tool
-sequence. The proposal specifies the tool's signature and the sequence it collapses. Supporting
-task IDs are the highest-p95 members of the cluster.
-
-**`kb_playbook`** — chosen when the cluster's failures are heterogeneous but recur across sessions.
-The proposal
-
----
-
-## 5. Nightly retro agent
-
-A second scheduled agent runs every night and performs the same cluster-then-write loop over a
-single day, but its output is not a proposal — it is a **candidate knowledge entry**. The nightly
-agent reads that day's traces plus any recorded failures, clusters them, and for every cluster with
-`sample_count >= 5` writes a candidate KB entry into `kb/candidates/`. Candidates are promoted to
-`kb/entries.jsonl` automatically once `confidence >= 0.8`, or by a human via
-`kb approve <id>`.
-
-### 5.1 Agent definition
-
-```yaml
-# agents/retro-nightly.yaml
+normalized argument schema and tool set of
