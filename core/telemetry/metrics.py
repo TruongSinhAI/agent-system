@@ -1,19 +1,39 @@
 from __future__ import annotations
 
-"""Task outcome tracking and reporting.
+"""Task outcome tracking, metrics aggregation and dashboard reporting.
 
 Replaces the previous binary success boolean with a four-state outcome enum
-and records per-task duration_ms, retry_count and tool_call_count.  The
-reported metric is now a tuple of
+and records per-task duration_ms, token_in/token_out, tool_call_count,
+retry_count and cost.  Every task is appended to a daily metrics log at
+``metrics/daily.jsonl`` which is then aggregated into
 
     (success_rate, (p50_duration_ms, p95_duration_ms), retry_rate, degraded_rate)
 
 instead of the old single 'Success rate: 100.0%' float.
+
+The ``dashboard`` CLI command renders that data twice: a fixed-width terminal
+table and a self-contained HTML widget with four panels:
+
+    1. tasks/day trend
+    2. p50/p95 latency by task_type
+    3. token cost per task_type
+    4. knowledge base growth curve
 """
 
-from dataclasses import dataclass, field
+import argparse
+import json
+import os
+import sys
+from dataclasses import dataclass, field, asdict
+from datetime import date, datetime, timezone
 from enum import Enum
+from html import escape
+from pathlib import Path
 from typing import Iterable, Sequence
+
+METRICS_DIR = Path("metrics")
+DAILY_JSONL = METRICS_DIR / "daily.jsonl"
+DASHBOARD_HTML = METRICS_DIR / "dashboard.html"
 
 
 class Outcome(Enum):
@@ -43,6 +63,11 @@ class TaskResult:
     retry_count: int = 0
     tool_call_count: int = 0
     detail: str = ""
+    task_type: str = "generic"
+    token_in: int = 0
+    token_out: int = 0
+    cost: float = 0.0
+    kb_entries_added: int = 0
 
     @property
     def succeeded(self) -> bool:
@@ -51,6 +76,10 @@ class TaskResult:
     @property
     def degraded(self) -> bool:
         return self.outcome.degraded
+
+    @property
+    def tokens(self) -> int:
+        return self.token_in + self.token_out
 
 
 @dataclass
@@ -100,3 +129,27 @@ def _percentile(sorted_values: Sequence[float], pct: float) -> float:
 def report(results: Iterable[TaskResult]) -> str:
     """Human-readable replacement for 'Success rate: 100.0%'."""
     return RunReport(list(results)).format_metric()
+
+
+# --------------------------------------------------------------------------
+# Metrics layer: per-task records aggregated into metrics/daily.jsonl
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class MetricsRecord:
+    """One line of metrics/daily.jsonl."""
+
+    day: str
+    task_id: str
+    task_type: str
+    outcome: str
+    duration_ms: float
+    token_in: int
+    token_out: int
+    tool_call_count: int
+    retry_count: int
+    cost: float
+    kb_entries_added: int = 0
+
+   
