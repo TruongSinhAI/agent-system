@@ -113,6 +113,38 @@ Notes:
 - `degraded` is a reporting status. It does **not** alter retries, side effects,
   or downstream control flow unless a caller explicitly opts in.
 
+## Near-miss gate — `near_miss`
+
+A final gate applied to every completed task, immediately before its status is
+written. It catches runs that are almost acceptable but not quite, so they are
+not counted as clean successes.
+
+```yaml
+near_miss:
+  retries_max: 1
+  latency_p95_multiplier: 2.0
+  empty_output: false
+  truncated_output: true
+```
+
+Conditions tripped by the gate:
+
+- the task consumed more than `retries_max` retries;
+- the task's duration exceeded `latency_p95_multiplier` × the rolling p95 for
+  that task signature;
+- the primary output was empty (`empty_output: false` means an empty output is
+  treated as a near miss, not as a hard failure);
+- the primary output was truncated (`truncated_output: true`).
+
+Behavior:
+
+- Any task tripping a condition is logged with status `degraded` rather than
+  `success`; the tripped condition is recorded in `detail`.
+- Degraded tasks are **excluded from the 100% headline figure** and are reported
+  separately as a `degradation_rate`.
+- The gate runs in the task executor's completion path, before the status is
+  written, so no `success` status is ever persisted for a near-miss run.
+
 ## Verification
 
 Success is asserted, not inferred. A zero exit code is necessary but not
