@@ -89,56 +89,22 @@ argparse entrypoint by :func:`register_all`, alongside the existing
 entrypoints wire the same group in via
 ``src/cli/main.py:register(kb_command)``.
 
-"""
+The retrieval-facing verbs added for the dispatcher integration are:
 
-from __future__ import annotations
-
-import argparse
-import json
-import os
-import re
-import sys
-import uuid
-from collections import Counter
-from datetime import datetime, timedelta, timezone
-from difflib import SequenceMatcher
-from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
-
-from src.kb.retriever import BM25TagRetriever, RetrievedEntry
-
-KB_INDEX_PATH = Path(os.environ.get("KB_INDEX_PATH", "data/knowledge/index.json"))
-KB_ARCHIVE_DIR = Path(os.environ.get("KB_ARCHIVE_DIR", "kb_archive"))
-KB_TRACE_LOG = Path(os.environ.get("KB_TRACE_LOG", "data/traces/log.jsonl"))
-KB_RULE_INDEX = Path(os.environ.get("KB_RULE_INDEX", "data/rules/index.json"))
-KB_DISTILL_STATE = Path(os.environ.get("KB_DISTILL_STATE", "data/knowledge/distill.json"))
-KB_RULES_FILE = Path(os.environ.get("KB_RULES_FILE", "prompts/rules.md"))
-KB_PATTERNS_FILE = Path(os.environ.get("KB_PATTERNS_FILE", "prompts/patterns.md"))
-KB_EPISODES_DIR = Path(os.environ.get("KB_EPISODES_DIR", "data/episodes"))
-
-# Candidate store and the promoted-entry directory used by the operator verbs.
-KB_CANDIDATES_FILE = Path(os.environ.get("KB_CANDIDATES_FILE", "kb/candidates.jsonl"))
-KB_ENTRIES_DIR = Path(os.environ.get("KB_ENTRIES_DIR", "kb/entries"))
-
-_BM25_K1 = 1.5
-_BM25_B = 0.75
-_EMPTY_INDEX_WARN_AFTER = timedelta(hours=48)
-_TOKEN_RE = re.compile(r"[a-z0-9_]+")
-
-DEFAULT_INGEST_WINDOW = "7d"
-DEFAULT_TOP_K = 5
-STALE_AFTER = timedelta(days=30)
-TOP_N_STATS = 10
-DIGEST_TOP_PATTERNS = 5
-DIGEST_PRUNE_CANDIDATES = 3
-
-DEFAULT_SEARCH_LIMIT = 5
-DEFAULT_PRUNE_BELOW_REUSE = 0
-DEFAULT_PRUNE_OLDER_THAN = "30d"
-
-# The nightly cron line that already carries the 7-day failure report.
-_NIGHTLY_FAILURE_REPORT = "0 2 * * *  python3 -m src.cli report failures --window 7d"
-
-# --------------------------------------------------------------------------
-# kb list / show / add / prune / digest
-# --------------------------------------------------------------------------
+  kb query "<text>" [--top-k 5]
+                                        BM25 (k1=1.5, b=0.75) retrieval over
+                                        ``data/knowledge/base.jsonl`` blended
+                                        with ``data/knowledge/patterns.jsonl``,
+                                        re-ranked by an exponential recency
+                                        weight; prints the top 5 with their
+                                        combined scores.
+  kb promote <id>
+                                        manually mark an entry as a proven
+                                        pattern: it is copied into the pattern
+                                        store with ``proven=True`` so future
+                                        retrievals treat it as authoritative.
+  kb stats [--json]                     entry count, growth rate per day, the
+                                        top 10 most-retrieved patterns and the
+                                        stale entries with zero hits in 30 days.
+  kb inject --task-type <t> [--top-k 3]
+                                        emit a ready-to-paste context block for

@@ -129,3 +129,16 @@ promote/demote suggestions, and a `knowledge growth` line reporting entries
 added, promoted, and stale. It is scheduled for Monday 08:00 via
 `--install-weekly-json-cron` / `--weekly-json-cron-line`, and every run
 appends its output to `reports/digests/` alongside the other digest files.
+
+A scheduled weekly job emits `reports/weekly-<date>.md` containing:
+
+  * task volume and clean rate versus the prior 4 weeks
+  * the top 5 slowest and top 5 most expensive task types
+  * new knowledge entries captured this week and how many times each was
+    retrieved
+  * the count of patterns promoted to proven procedures
+  * a generated `next actions` list derived from the three highest-cost task
+    types, proposing a template or a dedicated agent for each
+
+It is registered as `scheduler add --job weekly_digest --cron '0 8 * * 1'`.
+"""

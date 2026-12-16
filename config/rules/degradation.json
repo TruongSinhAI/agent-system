@@ -1,0 +1,81 @@
+```markdown
+# Task Outcome Tiering: success / soft failure / failure
+
+## 1. Outcome classes
+
+Every completed task run is classified into exactly one of three tiers.
+
+| Tier | Meaning | Log destination |
+|---|---|---|
+| `success` | Clean run: no retry, no cost/duration anomaly, all content assertions pass | `runs` |
+| `soft_failure` | Run completed and is structurally valid, but is degraded in some way | `degradations` |
+| `failure` | Run did not complete, or did not pass schema validation | `failures` |
+
+A run that trips more than one soft-failure condition is still a single
+`soft_failure` entry; all tripped conditions are recorded in `reasons[]`.
+
+## 2. Soft-failure conditions
+
+A run is a `soft_failure` if **any** of the following is true:
+
+- **(a) Retried.** `retry_count >= 2`
+- **(b) Slow.** `duration_ms > 3 * median_duration_ms(task_type)`
+- **(c) Expensive.** `token_cost > 2 * median_token_cost(task_type)`
+- **(d) Content-degraded.** `schema_valid == true` **and** at least one content
+  assertion fails:
+  - `empty_section` — a required section is present but has no non-whitespace body
+  - `placeholder_text` — body matches `/(TBD|TODO|Lorem ipsum|\[insert[^\]]*\]|\.\.\.)\b/i`
+  - `truncated_length` — `len(body) < 0.5 * expected_min_length(task_type)`
+
+Conditions (b) and (c) are evaluated against **task-type medians**, computed over
+completed runs of the same `task_type` in the trailing 7-day window, excluding
+runs already classified as `failure`. If fewer than 10 such runs exist, the
+median is undefined and (b)/(c) are skipped for that run.
+
+Condition (d) is evaluated only when schema validation passes; a run that fails
+schema validation is a `failure`, never a `soft_failure`.
+
+## 3. Classification order
+
+```
+if not completed or not schema_valid:      -> failure
+elif retry_count >= 2:                     -> soft_failure (reason: retried)
+elif duration_ms > 3 * median_duration:    -> soft_failure (reason: slow)
+elif token_cost   > 2 * median_token_cost: -> soft_failure (reason: expensive)
+elif content_assertions_failed:            -> soft_failure (reason: content)
+else:                                      -> success
+```
+
+## 4. Routing
+
+`soft_failure` runs are appended to the `degradations` log, **not** to the
+`failures` log. Each entry carries:
+
+```json
+{
+  "run_id": "...",
+  "task_type": "...",
+  "retry_count": 2,
+  "duration_ms": 41200,
+  "token_cost": 18400,
+  "reasons": ["retried", "expensive"],
+  "content_assertions": ["empty_section"],
+  "schema_valid": true,
+  "ts": "2024-01-01T00:00:00Z"
+}
+```
+
+`failures` retains only non-completions and schema-validation failures.
+
+## 5. Dashboard headline
+
+The headline metric changes from **Success rate** to **Clean rate**:
+
+```
+clean_rate = 1 - (failures + degradations) / total
+```
+
+where `total = successes + degradations + failures` over the selected window.
+The previous `successes / total` figure is retained below the headline as a
+secondary metric so historical comparisons remain possible.
+```
