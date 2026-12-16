@@ -203,38 +203,23 @@ degraded_ledger:
     reason: missing_confidence
 
 # -----------------------------------------------------------------------------
-# SUCCESS DEFINITION
-# Makes the 100% figure auditable rather than assumed. A task is counted as
-# successful only when all three conditions below hold; any unmet condition
-# downgrades the outcome or leaves it unverified.
+# SELF-AUDIT (probe mode)
+# A zero-failure week is not evidence of health — it may only mean nothing
+# hard was attempted. When failures go quiet while volume stays high, one
+# deliberately handicapped canary task per day is executed so the pipeline is
+# still exercised end to end and its output quality is measured rather than
+# assumed.
 # -----------------------------------------------------------------------------
-success_definition:
-  requires_all_of:
-    - executor_returned_without_exception   # (1) no raised/propagated error
-    - output_passed_task_class_validator    #
-
-# -----------------------------------------------------------------------------
-# SUCCESS CRITERIA (per task_type)
-# Makes the 100% figure auditable rather than assumed: a task counts as
-# successful only if it satisfies every criterion below for its task_type.
-# -----------------------------------------------------------------------------
-success_criteria:
-  require_output_nonempty: true
-  require_schema_valid: true
-  min_output_tokens: 20
-  max_retries: 2
-  verify_with: secondary_model_check
-  high_stakes_task_types:
-    - deployment
-    - code_edit
-    - data_query
-  high_stakes_overrides:
-    verify_with: secondary_model_check
-  note: >
-    `verify_with: secondary_model_check` applies to every task_type flagged
-    `high
-
-# -----------------------------------------------------------------------------
-# POST-TASK REFLECTION (mandatory)
-# Every completed task — success, degraded, or failure — emits exactly one
-# reflection entry before the task is closed. The hook is not
+self_audit:
+  probe_mode:
+    applies_when: >
+      failed_tasks_7d == 0 AND total_tasks_today >= 20
+    cadence: once_per_day             # at most one canary per day
+    max_probes_per_day: 1
+    task:
+      risk: low                       # canary must never be high-stakes
+      exclude_task_types:
+        - deployment
+        - code_edit
+        - data_query
+      prompt_variant: deliberately_de

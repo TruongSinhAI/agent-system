@@ -94,10 +94,4 @@ recorded fields, so a typo in a caller cannot silently return an empty series.
 arguments it prints a 7-day table — one row per ``task_type`` — giving the p50,
 p95 and p99 of ``duration_ms``, the total token spend (``tokens_in`` plus
 ``tokens_out``) and a cost estimate derived from that spend by the per-model price
-table, in the same currency and units as the price table.  ``--top-slow`` instead
-lists the 10 slowest ``task_fingerprint`` values over the same window, each with
-its ``duration_ms``, ``task_type`` and the number of times it ran, so a single
-pathological call site is distinguishable from a type that
-
-``metrics.py`` is the collector proper, and it is the only module that writes the
-rolling store.  It keeps a SQLite table named ``task_metrics`` —
+table, in the same currency and units as the price
