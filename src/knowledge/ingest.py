@@ -90,3 +90,34 @@
     being the deduped occurrence count within the rolling 7-day window; when a
     51st distinct signature appears, the least-reused entry is evicted (ties
     broken by oldest ``last_seen``) so the weekly working set stays bounded.
+
+16. **Auto-capture pipeline at task close** -- invoked as::
+
+        python -m src.knowledge.ingest --from-task <task_id>
+
+    The command runs five stages in order:
+
+    1. **Extract** candidate facts from the closed task's transcript and
+       artifacts using **regex + template rules** targeting high-signal
+       patterns: error strings (``Traceback``, ``E[0-9]+``, ``FAILED``), config
+       values (``key = value``, env vars, flags), timings (durations, timeouts,
+       latency figures), and ``we decided X`` / ``decision:`` markers.
+    2. **Normalize** each candidate's key to a **slug** (lowercased,
+       punctuation-stripped, whitespace-collapsed, length-bounded) so equivalent
+       facts collide on one key.
+    3. **Upsert on key**: a repeat of an existing key **bumps confidence**, while
+       entries not seen within the staleness window take a **confidence decay**,
+       so unrefreshed facts fade instead of persisting at full strength.
+    4. **Write atomically** to ``knowledge/base.jsonl`` via **temp-file +
+       rename**, so a crash mid-write can never leave a truncated or half-written
+       knowledge base.
+    5. **Emit an ingest report**::
+
+        {
+          added, updated, skipped, dupes
+        }
+
+    Two flags gate the run: ``--dry-run`` executes extraction, normalization and
+    upsert planning but performs no write and leaves ``base.jsonl`` untouched,
+    and ``--min-confidence 0.6`` drops any candidate whose confidence falls
+    below the threshold (counted as ``skipped`` in the report).

@@ -204,4 +204,3 @@ A task is marked `success: true` only when a post-condition check passes. The ch
 
 ```yaml
 require_verified_success:
-  version:
