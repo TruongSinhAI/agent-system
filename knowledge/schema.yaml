@@ -1,0 +1,156 @@
+# knowledge/entries.yaml
+# Typed knowledge entry store. Schema is defined first; no content may be
+# appended until a record validates against `schema.knowledge_entry`.
+
+version: 1
+schema:
+  kind: KnowledgeEntry
+  required:
+    - id
+    - key
+    - category
+    - trigger_pattern
+    - content
+    - confidence
+    - source_task_ids
+    - created_at
+    - last_validated_at
+    - hit_count
+    - ttl_days
+  fields:
+    id:
+      type: string
+      format: "ke-{8-hex}"
+      immutable: true
+    key:
+      type: string
+      pattern: "^[a-z0-9]+(\\.[a-z0-9]+)+$"
+      unique: true
+      description: Stable dotted identifier used for dedupe and upsert.
+    category:
+      type: enum
+      values: [procedure, constraint, entity, preference, postmortem]
+    trigger_pattern:
+      type: string
+      match: [regex, natural_language]
+      description: >
+        Either a PCRE (prefixed `re:`) or a natural-language phrase.
+        Compiled once at load; stored as the raw source string.
+    content:
+      type: markdown
+      max_bytes: 65536
+    confidence:
+      type: float
+      range: [0.0, 1.0]
+    source_task_ids:
+      type: array
+      items: string
+      min_items: 1
+      description: Task traces this entry was derived from.
+    created_at:
+      type: timestamp
+      format: rfc3339
+    last_validated_at:
+      type: timestamp
+      format: rfc3339
+      nullable: true
+    hit_count:
+      type: integer
+      min: 0
+      default: 0
+      description: Incremented on retrieval; never decremented.
+    ttl_days:
+      type: integer
+      min: 0
+      description: 0 = never expires. Expiry compares created_at + ttl_days against now.
+
+indexes:
+  # O(1)-ish retrieval: bucket by category, then by compiled trigger signature.
+  - name: by_category
+    on: category
+    type: hashmap
+  - name: by_trigger_pattern
+    on: trigger_pattern
+    type: hashmap
+    normalize: [lowercase, strip_whitespace, collapse_spaces]
+  - name: by_key
+    on: key
+    type: hashmap
+    unique: true
+  - name: by_expiry
+    on: created_at
+    type: btree
+    derived: "created_at + ttl_days"
+  retrieval_path: "by_category -> by_trigger_pattern -> by_key (no full-corpus scan)"
+
+seed:
+  derived_from:
+    trace_set: "2025-01-01/daily"
+    trace_count: 318
+    selection: top-5 task signatures by frequency (234 of 318 traces; 84 long-tail)
+
+entries:
+  - id: ke-3f9a1c04
+    key: procedure.git.recover-detached-head
+    category: procedure
+    trigger_pattern: "re:(detached HEAD|git checkout [0-9a-f]{7,})"
+    content: |
+      ## Recover from a detached HEAD
+      1. `git rev-parse HEAD` and record the sha before touching anything.
+      2. `git branch rescue/<sha> <sha>` to pin the commit.
+      3. `git checkout <intended-branch>` then `git merge rescue/<sha>` if needed.
+      Never `git reset --hard` before step 2.
+    confidence: 0.94
+    source_task_ids: [t-2025-0101-004, t-2025-0101-019, t-2025-0101-041, t-2025-0101-088, t-2025-0101-133]
+    created_at: 2025-01-01T09:14:22Z
+    last_validated_at: 2025-01-01T18:02:05Z
+    hit_count: 74
+    ttl_days: 180
+
+  - id: ke-7b20de51
+    key: constraint.test-suite.no-parallel-db
+    category: constraint
+    trigger_pattern: "re:(pytest -n|parallel.*test|xdist)"
+    content: |
+      ## Test suite must not run in parallel against the shared DB
+      The integration suite shares a single Postgres database and a
+      `TRUNCATE ... CASCADE` fixture. Parallel workers race on that
+      truncate. Use `-n 0` (or `--dist loadscope` with a per-worker
+      database) until the fixture is namespaced.
+    confidence: 0.99
+    source_task_ids: [t-2025-0101-007, t-2025-0101-023, t-2025-0101-056, t-2025-0101-090, t-2025-0101-112, t-2025-0101-140]
+    created_at: 2025-01-01T09:31:47Z
+    last_validated_at: 2025-01-01T18:02:05Z
+    hit_count: 51
+    ttl_days: 0
+
+  - id: ke-c4187a9e
+    key: entity.service.billing-ledger
+    category: entity
+    trigger_pattern: "billing ledger|ledger service|invoice reconciliation"
+    content: |
+      ## billing-ledger
+      Owner: payments-team. Store: Postgres `ledger` (schema `acct`).
+      Invariants: `sum(entries) == balance` per account, per day;
+      entries are append-only, corrections are compensating rows.
+      Writes go through `LedgerClient.append()` only — direct SQL is
+      forbidden in application code.
+    confidence: 0.97
+    source_task_ids: [t-2025-0101-011, t-2025-0101-034, t-2025-0101-062, t-2025-0101-097]
+    created_at: 2025-01-01T10:05:13Z
+    last_validated_at: 2025-01-01T18:02:05Z
+    hit_count: 43
+    ttl_days: 90
+
+  - id: ke-9d5e33b7
+    key: preference.review.small-diffs
+    category: preference
+    trigger_pattern: "re:(PR size|diff too large|split.*PR|review.*length)"
+    content: |
+      ## Review preferences
+      - Keep PRs under ~400 changed lines; split refactors from
+        behaviour changes into separate PRs.
+      - Always include the "why" in the PR body, not just the diff.
+      - Flag any new dependency explicitly in the description.
+    confidence: 0.88
+    source_task_ids: [t-2025-

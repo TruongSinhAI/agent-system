@@ -36,6 +36,14 @@ import React, { useEffect, useMemo, useState } from "react";
  *     ran cold, and the median duration_ms for KB-matched vs. cold tasks.
  *     The same payload is exposed at `GET /api/kb/stats` for external
  *     monitoring (see KB_STATS_ENDPOINT).
+ * 10. Knowledge Compounding (health): four panels — (a) KB size with its
+ *     weekly delta, (b) top 10 entries by hit_count alongside the bottom 10
+ *     stale candidates, (c) retrieval coverage as the percentage of tasks
+ *     where a knowledge entry was injected, trended daily, and (d) a
+ *     contradiction log of entries whose guidance was overridden by a later
+ *     successful trace. Rendered into the daily summary email via
+ *     buildKbCompoundingDigestSection(), and mirrored by the `kb health`
+ *     CLI which emits the same four numbers as JSON (see KB_HEALTH_CLI).
  *
  * Routing: mounted at /dashboard#kb (see DASHBOARD_KB_ANCHOR).
  * Digest:  rendered into the daily digest email via buildKbDigestSection(),
@@ -125,47 +133,3 @@ export const TASK_TYPE_LIMIT = 10;
 /** Task types below this volume are not considered for the gap list. */
 export const GAP_MIN_VOLUME = 5;
 
-/** One day of the KB Growth panel. */
-export interface KbGrowthPoint {
-  /** ISO date (YYYY-MM-DD) */
-  date: string;
-  /** Lines in knowledge/base.jsonl at end of this day */
-  entryCount: number;
-}
-
-/** One task type in the volume bar chart. */
-export interface TaskTypeVolume {
-  /** Task type slug, e.g. "refund_triage" */
-  taskType: string;
-  /** Number of tasks of this type in the window */
-  volume: number;
-}
-
-/* ------------------------------------------------------------------ */
-/* Knowledge Velocity                                                  */
-/* ------------------------------------------------------------------ */
-
-/** Anchor used by the dashboard router to deep-link the Knowledge Velocity panel. */
-export const KB_VELOCITY_ANCHOR = "kb-velocity";
-
-/** Window rendered by the Knowledge Velocity sparkline. */
-export const KB_VELOCITY_WINDOW_DAYS = 30;
-
-/** Strategy leaderboard is capped to this many rows. */
-export const KB_VELOCITY_STRATEGY_LIMIT = 5;
-
-/** Tasks executed today, used as the denominator of the coverage bar. */
-export const KB_VELOCITY_TASKS_TODAY = 141;
-
-/** Endpoint exposing the identical Knowledge Velocity payload. */
-export const KB_STATS_ENDPOINT = "/api/kb/stats";
-
-/** One day of the Knowledge Velocity sparkline. */
-export interface KbVelocityPoint {
-  /** ISO date (YYYY-MM-DD) */
-  date: string;
-  /** Entries added on this day */
-  added: number;
-  /** Entries merged into an existing entry on this day */
-  merged: number;
-  /** Entries archived on this day */
