@@ -25,7 +25,8 @@
         "uncovered.task_types",
         "throughput.latency",
         "cost.per_task",
-        "efficiency.scatter"
+        "efficiency.scatter",
+        "system.health"
       ]
     },
     {
@@ -170,11 +171,3 @@
       ],
       "overlay": "dual-axis",
       "thresholds": { "warn": 0.35, "critical": 0.2 },
-      "empty_state": "No telemetry or knowledge-base records in the last 90 days."
-    },
-    "efficiency.scatter": {
-      "id": "efficiency.scatter",
-      "title": "Efficiency Scatter",
-      "type": "scatter",
-      "row": "reliability",
-      "size": { "w": 6, "

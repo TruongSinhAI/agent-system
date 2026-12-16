@@ -136,3 +136,5 @@ Entry schema (one JSON object per line in ``entries.jsonl``)::
    (how many signatures were seen once, twice, 3-9, 10+ times) and the top-3
    signatures with ``seen_count == 1`` and an untouched ``last_used_at``, so
    dead entries can be pruned by hand.
+
+7. **Unconditional auto-capture store** -- the two paths above are both
