@@ -92,3 +92,5 @@ An automatic post-task capture hook is now registered: after every completed tas
 `{task_id, timestamp, intent, tool_calls[], params, outcome, duration_ms, retry_count, tokens}` is appended to
 `knowledge/base.jsonl`, and each record is seeded with a `task_signature` field derived from a normalized hash of the
 task intent so repeated intents can be clustered. The hook backfills from today's 81 tasks when run logs exist.
+
+The empty knowledge base is now seeded by back-filling the last 7 days of successful task traces:

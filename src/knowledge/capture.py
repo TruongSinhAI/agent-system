@@ -87,3 +87,52 @@ Entry schema (one JSON object per line in ``entries.jsonl``)::
    one call and returns the entry that was written or merged; ``query`` embeds
    ``text`` and returns the ``k`` nearest entries by cosine similarity, falling
    back to the FTS5 index when no embeddings are available.
+
+6. **Signature playbooks** -- the embedding path above is fuzzy; this path is
+   exact.  A second hook is registered in the task runner and fires only when
+   ``status == "success"``, so failures never pollute the playbook store.  The
+   hook and the CLI share one implementation::
+
+       # src/knowledge/playbook.py
+       def normalise(plan) -> str:
+           """lowercase, strip UUIDs/paths/numbers, keep verb + object."""
+           ...
+
+       kb = PlaybookStore(path="knowledge/playbooks.jsonl")
+       kb.capture(task_id)              # -> PlaybookEntry (appended or bumped)
+       kb.stats()                       # -> PlaybookStats
+
+   **Signature.**  ``task_signature`` is computed by ``normalise``: the plan text
+   is lowercased, UUIDs, absolute paths and bare numbers are stripped, and the
+   result is reduced to its leading *verb + object* pair (``"migrate postgres
+   schema"``, not ``"migrate postgres schema 42 in /srv/app"``).  Two tasks that
+   differ only in ids, timestamps or working directory therefore collapse onto
+   the same signature.
+
+   **Bump.**  If an entry with that signature already exists, it is *not*
+   duplicated: ``seen_count`` is incremented, ``last_used_at`` is set to the
+   task's completion timestamp, and the plan just executed is diffed against the
+   stored playbook.  When the step count differs or the tool set differs (either
+   direction) a ``drift`` flag is written onto the entry with the diff summary,
+   so a slowly mutating recipe is visible instead of silently diverging.
+
+   **Append.**  If no entry exists, a new playbook entry is appended carrying
+   ``task_signature``, the plan's steps, its tool set and ``seen_count = 1``.
+
+   **Variant.**  If the plan differed from the stored playbook *and the task
+   still succeeded*, the new plan is appended as a variant of the old entry and
+   the old entry is marked ``superseded`` (keeping its ``id`` and history) --
+   the newest successful recipe wins, but the previous one is never lost.
+
+   **CLI.**  Exposed alongside the fuzzy path, under the ``kbase`` command
+   group::
+
+       kbase capture --task-id <id>            # capture one completed task
+       kbase capture --task-id <id> --dry-run  # print signature + diff, write nothing
+       kbase stats                             # entries, seen_count distribution,
+                                               # top-3 never-reused signatures
+
+   ``kbase stats`` prints the entry count, the ``seen_count`` distribution
+   (how many signatures were seen once, twice, 3-9, 10+ times) and the top-3
+   signatures with ``seen_count == 1`` and an untouched ``last_used_at``, so
+   dead entries can be pruned by hand.

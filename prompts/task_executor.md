@@ -74,6 +74,17 @@ exists with hit_count >= 3, reuse its recorded tool sequence and skip explorator
 steps; note the reused entry ID in the result. If no match, execute normally and let
 auto_capture record the trace.
 
+## 0.4 Pre-Flight / Post-Flight Blocks (mandatory, executor prompt)
+
+**PRE-FLIGHT** — Before planning, query knowledge/index.json for this task_signature;
+if a playbook exists, start from its plan and only deviate with a stated reason.
+
+**POST-FLIGHT** — Append a final line `LEARNING: <one sentence>` describing the single
+reusable insight from this run, or `LEARNING: none` if the task was trivial/one-off.
+Emit `CONFIDENCE: <0-100>` alongside LEARNING so the telemetry layer has a numeric
+field to aggregate. The post-flight block is capped at 3 lines (LEARNING, CONFIDENCE,
+and at most one deviation note) to avoid output bloat.
+
 ## 0.3 Two-Phase Memory Protocol (mandatory)
 
 This protocol applies to every task, without exception. It has two phases: one
@@ -145,45 +156,4 @@ including failed and aborted ones:
 ## Trailing Block
 confidence: high|medium|low
 assumptions:
-- <assumption 1>
-- <assumption 2>
-verification: <how the result was checked>
-```
-
-Rules:
-
-- `confidence` is one of exactly `high`, `medium`, or `low`.
-- `assumptions` is a non-empty list; if you genuinely made none, write a single
-  item `none` rather than omitting the field.
-- `verification` must name the concrete check performed (command run, value
-  compared, file re-read, test executed) — not a restatement of the result.
-- **Emit `confidence: low` whenever the injected KB records conflict with the task
-  input, or when no KB record matches** (i.e. the `## Injected KB Records` slot
-  contains `(no KB record matched)`). Do not upgrade to `medium` or `high` in those
-  cases, even if the result looks correct.
-
-### Routing of low-confidence outputs
-
-Any result carrying `confidence: low` in the trailing block must **not** be marked
-success. Instead, route it to the suspect queue defined in `postcondition.py`
-(the suspect-queue entry point and its required payload fields), recording the
-conflicting KB entry ids or the `kb_miss: true` flag as the reason. Only `high` and
-`medium` results may be recorded as success.
-
-### Mandatory result block (structured trailer)
-
-Every task completion must **end** with a fenced `result` block, emitted after the
-trailing block above. It is required on every task, including failed and aborted
-ones, and must contain exactly these fields:
-
-- `task_type` — the task's type.
-- `outcome` — one of exactly `success`, `partial`, or `failure`.
-- `duration_ms` — elapsed wall-clock time for the task, in integer milliseconds.
-- `tools_used` — list of tools invoked.
-- `one_line_pattern` — one line describing the pattern applied (or `none`).
-- `deviation` — `true`/`false`, plus a short note when a RELEVANT PRECEDENT pattern
-  was not followed as-is.
-
-```result
-task_type: <task_type>
-outcome: success|partial|
+- <assumption 

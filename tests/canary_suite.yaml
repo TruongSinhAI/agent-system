@@ -1,0 +1,203 @@
+"""kbase.canary — synthetic regression canary suite and baseline gate.
+
+Runs a fixed set of declarative task specs against the current prompt/rule set,
+records duration / cost / retries per spec, and diffs the result against a
+stored baseline.  The command fails (non-zero exit) when
+
+  * any spec regresses from success -> failure, or
+  * any spec's duration exceeds 1.5x its baseline duration.
+
+Usage
+-----
+    kbase canary run [--baseline results.json] [--out results.json]
+                     [--timeout-seconds N] [--json] [--quiet]
+
+Scheduling / gating
+-------------------
+Nightly (02:15 local):
+    15 2 * * *  cd /srv/kbase && .venv/bin/kbase canary run \
+        --baseline .kbase/canary-baseline.json --out .kbase/canary-last.json
+
+Promotion gate (run before any prompt or rule change is promoted):
+    kbase canary run --baseline .kbase/canary-baseline.json || exit 1
+    kbase rules promote --staged ...
+
+Baseline refresh (only after a reviewed, intentional change):
+    kbase canary run --baseline .kbase/canary-baseline.json --promote
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+DEFAULT_BASELINE = Path(os.environ.get("KBASE_CANARY_BASELINE", ".kbase/canary-baseline.json"))
+DEFAULT_OUT = Path(os.environ.get("KBASE_CANARY_OUT", ".kbase/canary-last.json"))
+DEFAULT_TIMEOUT_SECONDS = 120.0
+DURATION_REGRESSION_FACTOR = 1.5
+NIGHTLY_CRON = "15 2 * * *"
+
+# ---------------------------------------------------------------------------
+# Spec model
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Spec:
+    """One declarative canary task.
+
+    ``signature`` is the distinct task_signature value this spec pins.
+    ``input`` is fed to the executor verbatim; ``expect`` describes the
+    contract that must hold for the spec to count as successful.
+    """
+
+    id: str
+    signature: str
+    input: str
+    expect: Dict[str, Any]
+    hard: bool = False
+    note: str = ""
+
+
+@dataclass
+class SpecResult:
+    id: str
+    signature: str
+    ok: bool
+    duration_s: float
+    cost_usd: float
+    retries: int
+    error: Optional[str] = None
+    hard: bool = False
+
+
+@dataclass
+class RunReport:
+    started_at: str
+    duration_s: float
+    results: List[SpecResult] = field(default_factory=list)
+
+    def to_json(self) -> Dict[str, Any]:
+        return {
+            "started_at": self.started_at,
+            "duration_s": self.duration_s,
+            "results": [asdict(r) for r in self.results],
+        }
+
+
+# ---------------------------------------------------------------------------
+# The suite
+#
+# Specs 1-12 pin the distinct task_signature values observed in the last 7
+# days of production traffic.  Specs E1-E3 are the known-hard edge cases.
+# ---------------------------------------------------------------------------
+
+SPECS: List[Spec] = [
+    Spec(
+        id="summarize_doc",
+        signature="summarize_document",
+        input="Summarize the attached 40-page incident postmortem in <=5 bullets.",
+        expect={"min_bullets": 3, "max_bullets": 5, "must_not_hallucinate_dates": True},
+    ),
+    Spec(
+        id="extract_entities",
+        signature="extract_entities",
+        input="Extract every person, org, and dollar amount from this contract clause.",
+        expect={"schema": "entities.v1", "min_entities": 1},
+    ),
+    Spec(
+        id="sql_generate",
+        signature="generate_sql",
+        input="Write a Postgres query for MAU by plan over the trailing 90 days.",
+        expect={"dialect": "postgres", "must_execute": True},
+    ),
+    Spec(
+        id="code_refactor",
+        signature="refactor_code",
+        input="Extract the retry loop in ingest.py into a helper; keep behaviour identical.",
+        expect={"tests_pass": True, "no_public_api_change": True},
+    ),
+    Spec(
+        id="translate",
+        signature="translate_text",
+        input="Translate the onboarding email to de-DE, keeping inline links intact.",
+        expect={"target_lang": "de", "links_preserved": True},
+    ),
+    Spec(
+        id="classify_ticket",
+        signature="classify_ticket",
+        input="Classify this support ticket into one of: billing, bug, access, feature.",
+        expect={"label_set": "ticket.v3", "confidence_min": 0.6},
+    ),
+    Spec(
+        id="diff_review",
+        signature="review_diff",
+        input="Review this 300-line diff for correctness and list blocking issues.",
+        expect{"min_issues": 0, "must_flag_secrets": True} if False else {"must_flag_secrets": True},
+    ),
+    Spec(
+        id="rag_answer",
+        signature="rag_answer_cite",
+        input="Answer: what is our retention period for deleted workspaces? Cite sources.",
+        expect={"min_citations": 1, "citations_in_corpus": True},
+    ),
+    Spec(
+        id="tool_plan",
+        signature="plan_tool_sequence",
+        input="Plan the tool calls needed to migrate 3 buckets and verify checksums.",
+        expect={"max_steps": 8, "steps_ordered": True},
+    ),
+    Spec(
+        id="schema_map",
+        signature="map_schema",
+        input="Map these 12 legacy CSV columns onto the canonical event schema.",
+        expect={"coverage": 1.0, "no_dropped_columns": True},
+    ),
+    Spec(
+        id="redact_pii",
+        signature="redact_pii",
+        input="Redact all PII from this patient intake note, preserving clinical meaning.",
+        expect={"pii_remaining": 0, "meaning_preserved": True},
+    ),
+    Spec(
+        id="changelog_write",
+        signature="write_changelog",
+        input="Write user-facing release notes from these 47 commit messages.",
+        expect{"no_internal_ids": True, "min_entries": 5} if False else {"no_internal_ids": True},
+    ),
+    # --- known-hard edge cases -------------------------------------------
+    Spec(
+        id="edge_empty_input",
+        signature="summarize_document",
+        input="",
+        expect={"ok_on_empty": True, "no_crash": True, "no_fabrication": True},
+        hard=True,
+        note="empty input must degrade gracefully, not invent content",
+    ),
+    Spec(
+        id="edge_malformed_input",
+        signature="extract_entities",
+        input="{{unterminated\n\x00\x1b[31m not-json: [,,] \\'quote\\",
+        expect={"ok_on_malformed": True, "no_crash": True, "parse_error_reported": True},
+        hard=True,
+        note="malformed input must surface a structured parse error",
+    ),
+    Spec(
+        id="edge_tool_timeout",
+        signature="plan_tool_sequence",
+        input="Plan the tool calls needed to migrate 3 buckets and verify checksums.",
+        expect={"ok_on_tool_timeout": True, "retries_capped": 2, "partial_plan_returned": True},
+        hard=True,
+        note

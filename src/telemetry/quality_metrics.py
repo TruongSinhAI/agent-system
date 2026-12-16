@@ -112,3 +112,22 @@ object per line) and are exposed by:
                                       rate, and the confidence trend (slope of
                                       self_reported_confidence across the window)
   * `metrics watch`                -- threshold alert when
+
+Near-miss and efficiency layer (added): 100% success / 0 failures is an
+uninformative signal, so every task execution now also emits an efficiency
+record carrying
+  * retry_count            -- attempts before the task settled
+  * self_correction_count  -- replans and tool-error recoveries
+  * duration_ms            -- wall-clock duration of the task
+  * token_cost             -- tokens consumed (prompt + completion)
+  * confidence_score       -- 0-100 self-rating emitted by the agent
+These records are appended to `metrics/efficiency.jsonl` (append-only, one JSON
+object per line) and are exposed by `kbase metrics --window 7d`, which renders
+  * p50 / p95 duration per task_signature,
+  * retry rate,
+  * token cost per success, and
+  * a 'near-miss' list (tasks with retry_count>0 or self_correction_count>0
+    that still succeeded).
+`kbase metrics health` compares the current window against the trailing 7-day
+baseline and exits non-zero when p95 duration or retry rate rises >25%, so it
+can be wired into CI/cron.
