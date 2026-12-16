@@ -1,0 +1,23 @@
+# Agent Rules
+
+## kb_retrieve_before_plan
+
+**Trigger:** Any time the agent is about to emit a plan for a task.
+
+**Action:** Before emitting the plan, query the knowledge base by the task's `category` and `task_type`.
+
+**Match handling:**
+- If a matching entry exists with `hit_count >= 3`, prepend that entry's `steps[]` to the plan as the default sequence, and record `kb_cited: [entry_id]` in the task record.
+- If no match exists, set `kb_cited: []` and flag the task as `unmatched_pattern`.
+
+**Failure semantics:** Retrieval is non-fatal. An empty or unavailable knowledge base is a no-op: the agent proceeds to emit its plan unchanged, with `kb_cited: []` and the task flagged `unmatched_pattern`. This rule must never cause a failure while the store is empty.
+
+```
+kb = retrieve(category, task_type)   # non-fatal; empty store -> no-op
+if kb and kb.hit_count >= 3:
+    plan = kb.steps[] + plan
+    task.kb_cited = [kb.entry_id]
+else:
+    task.kb_cited = []
+    task.unmatched_pattern = true
+```

@@ -142,8 +142,4 @@ signals of every task execution, independent of the success flag:
                      results
 Records are stored in `metrics.db`, keyed by the same `task_signature` used by
 the KB, so quality signals can be joined against knowledge-base entries.
-`metrics report --window 7d` prints p50 / p95 for each signal, plus a
-'silent regression' alert when p95 duration or p95 tool-call count rises >40%
-versus the prior window.
-
-Parquet metrics layer (added): per-task non-binary signals are now persisted
+`metrics report --window 7d` prints p50 / p95 for each signal, plus
