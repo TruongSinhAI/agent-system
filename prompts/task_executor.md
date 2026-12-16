@@ -85,6 +85,30 @@ Emit `CONFIDENCE: <0-100>` alongside LEARNING so the telemetry layer has a numer
 field to aggregate. The post-flight block is capped at 3 lines (LEARNING, CONFIDENCE,
 and at most one deviation note) to avoid output bloat.
 
+## 0.5 Precedents (runtime-populated)
+
+This section is populated at runtime with the **top-3** KB entries retrieved for the
+current task signature. Render each retrieved entry in exactly this shape:
+
+```markdown
+## Precedents
+Prior successful approach for similar tasks: <strategy> (used <times_reused> times, <success_count>/<times_reused> success, avg <duration_ms>ms). Deviate only if the current input differs materially.
+Prior successful approach for similar tasks: <strategy> (used <times_reused> times, <success_count>/<times_reused> success, avg <duration_ms>ms). Deviate only if the current input differs materially.
+Prior successful approach for similar tasks: <strategy> (used <times_reused> times, <success_count>/<times_reused> success, avg <duration_ms>ms). Deviate only if the current input differs materially.
+```
+
+Rules for this section:
+
+- The section is **mandatory** and must appear even when fewer than three entries are
+  retrieved; in that case render the entries you have and emit
+  `(no further precedents)` for the missing positions.
+- Follow the closest-matching precedent's `<strategy>` unless the current input
+  differs materially; if you deviate, state the reason in the post-flight deviation
+  note.
+- **Fallback rule:** if no entries are retrieved for the current task signature,
+  proceed with the default strategy and emit a `kb_miss` telemetry event. Do not
+  block or defer execution while waiting for a precedent.
+
 ## 0.3 Two-Phase Memory Protocol (mandatory)
 
 This protocol applies to every task, without exception. It has two phases: one
@@ -140,55 +164,3 @@ Before finishing, emit a JSON block with the following fields:
 ```json
 {
   "confidence": 0.0,
-  "steps_taken": 0,
-  "tools_used": [],
-  "ambiguity_encountered": { "value": false, "text": null },
-  "reusable_pattern": null
-}
-```
-
-### Mandatory trailing block (graded confidence, assumptions, verification)
-
-After the JSON block above, emit this trailing block. It is required on every task,
-including failed and aborted ones:
-
-```markdown
-## Trailing Block
-confidence: high|medium|low
-assumptions:
-- <assumption
-
-## 3. Mandatory Closing Block (executor prompt)
-
-Every task run must end with a closing block in exactly this shape. No field may be
-omitted, merged, or reworded, and the block must appear even when the task failed or
-was aborted.
-
-```markdown
-## Closing Block
-confidence: low|medium|high
-assumptions_made:
-- <assumption 1>
-- <assumption 2>
-if_this_fails: <fallback action>
-```
-
-Field rules:
-
-- `confidence` — one of the three literal grades `low`, `medium`, or `high`. Do not
-  emit a number here; the numeric `CONFIDENCE` value belongs to the post-flight block
-  only.
-- `assumptions_made` — a non-empty list of every assumption you had to make in order
-  to complete the task. If you genuinely made none, emit the single line
-  `- none` rather than an empty list.
-- `if_this_fails` — one concrete fallback action to take if the delivered output does
-  not pass verification: name the action, not merely "retry".
-
-### Routing rule for low confidence
-
-Any task that self-reports `confidence: low` in this closing block is **not** counted
-as a plain success. Route it to the review queue instead:
-
-- Record the outcome as `queued_for_review` rather than `success`.
-- Emit `review_queue: true` and a one-line `review_reason` in the structured
-  self-report above.

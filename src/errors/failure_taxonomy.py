@@ -1,26 +1,26 @@
-```python
 """kb.failures — structured failure capture layer for the task executor.
 
 Wraps any task executor in a decorator that catches exceptions, classifies
-them against a fixed taxonomy, and appends a structured record to
+them against a closed failure taxonomy, and appends a structured record to
 ``logs/failures.jsonl``.
 
 Record schema (one JSON object per line)::
 
     {
-      "ts":              "2024-05-17T09:12:44.512Z",
-      "task_type":       "summarize_document",
-      "prompt_hash":     "sha256:1f4c...",
-      "error_class":     "TOOL_ERROR",
-      "error_message":   "browser.fetch: connection reset",
-      "stack":           "Traceback ...",
-      "retry_count":     2,
-      "recovery_action": "retry_backoff"
+      "timestamp":    "2024-05-17T09:12:44.512Z",
+      "task_type":    "summarize_document",
+      "failure_code": "TOOL_ERROR",
+      "message":      "browser.fetch: connection reset",
+      "trace_id":     "9f2c1e7a4b8d4f31",
+      "retry_of":     "3c81ab0d9e4f42b7"
     }
+
+``retry_of`` holds the ``trace_id`` of the attempt this one is retrying, or
+``None`` for a first attempt.
 
 CLI::
 
-    kb failures --group error_class          # top failure classes
+    kb failures --group failure_code        # RECENT FAILURES by code
     kb failures --group task_type
     kb failures --limit 20 --json
 """
@@ -30,11 +30,10 @@ from __future__ import annotations
 import argparse
 import enum
 import functools
-import hashlib
 import json
 import os
-import time
 import traceback
+import uuid
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -44,14 +43,12 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Type
 FAILURES_PATH = Path(os.environ.get("KB_FAILURES_PATH", "logs/failures.jsonl"))
 
 RECORD_FIELDS = (
-    "ts",
+    "timestamp",
     "task_type",
-    "prompt_hash",
-    "error_class",
-    "error_message",
-    "stack",
-    "retry_count",
-    "recovery_action",
+    "failure_code",
+    "message",
+    "trace_id",
+    "retry_of",
 )
 
 
@@ -59,21 +56,24 @@ RECORD_FIELDS = (
 # Taxonomy
 # --------------------------------------------------------------------------
 @enum.unique
-class FailureClass(enum.Enum):
-    """Closed taxonomy of failure classes."""
+class FailureCode(enum.Enum):
+    """Closed taxonomy of failure codes."""
 
-    TIMEOUT = "TIMEOUT"
     TOOL_ERROR = "TOOL_ERROR"
+    TIMEOUT = "TIMEOUT"
     VALIDATION = "VALIDATION"
     RATE_LIMIT = "RATE_LIMIT"
-    PROMPT_MALFORMED = "PROMPT_MALFORMED"
+    CONTEXT_OVERFLOW = "CONTEXT_OVERFLOW"
+    PERMISSION = "PERMISSION"
+    PROMPT_AMBIGUITY = "PROMPT_AMBIGUITY"
+    KB_MISS = "KB_MISS"
     UNKNOWN = "UNKNOWN"
 
     def __str__(self) -> str:  # pragma: no cover - cosmetic
         return self.value
 
     @classmethod
-    def coerce(cls, value: Any) -> "FailureClass":
+    def coerce(cls, value: Any) -> "FailureCode":
         if isinstance(value, cls):
             return value
         if isinstance(value, str):
@@ -84,14 +84,17 @@ class FailureClass(enum.Enum):
         return cls.UNKNOWN
 
 
-# Default recovery action per class; callers may override.
-DEFAULT_RECOVERY: Dict[FailureClass, str] = {
-    FailureClass.TIMEOUT: "retry_backoff",
-    FailureClass.TOOL_ERROR: "fallback_tool",
-    FailureClass.VALIDATION: "repair_and_retry",
-    FailureClass.RATE_LIMIT: "retry_backoff",
-    FailureClass.PROMPT_MALFORMED: "rebuild_prompt",
-    FailureClass.UNKNOWN: "escalate_human",
+# Default remediation hint per code; callers may override.
+DEFAULT_RECOVERY: Dict[FailureCode, str] = {
+    FailureCode.TOOL_ERROR: "fallback_tool",
+    FailureCode.TIMEOUT: "retry_backoff",
+    FailureCode.VALIDATION: "repair_and_retry",
+    FailureCode.RATE_LIMIT: "retry_backoff",
+    FailureCode.CONTEXT_OVERFLOW: "summarize_context",
+    FailureCode.PERMISSION: "escalate_human",
+    FailureCode.PROMPT_AMBIGUITY: "clarify_prompt",
+    FailureCode.KB_MISS: "reindex_and_retry",
+    FailureCode.UNKNOWN: "escalate_human",
 }
 
 # Substring / type hints used by the default classifier.
@@ -99,48 +102,45 @@ _TIMEOUT_HINTS = ("timeout", "timed out", "deadlineexceeded")
 _RATE_LIMIT_HINTS = ("rate limit", "ratelimit", "429", "too many requests")
 _TOOL_HINTS = ("toolexecutionfailed", "tool_error", "subprocess", "connection")
 _VALIDATION_HINTS = ("validation", "schemavalidationerror", "invalid field")
-_PROMPT_HINTS = ("promptmalformed", "unterminated", "token limit", "template")
+_CONTEXT_HINTS = ("contextoverflow", "context length", "toomanytokens", "window")
+_PERMISSION_HINTS = ("permission", "forbidden", "unauthorized", "denied", "403")
+_AMBIGUITY_HINTS = ("ambiguous", "ambiguity", "unclear", "multiple matches")
+_KB_MISS_HINTS = ("kbmiss", "no match", "not found in kb", "empty result", "miss")
 
 
-def classify(exc: BaseException, hints: Optional[Iterable[str]] = None) -> FailureClass:
-    """Map an exception onto the taxonomy.
+def classify(exception: BaseException, trace: str = "") -> FailureCode:
+    """Map an exception (and its traceback text) onto the failure taxonomy.
 
-    An exception may declare its own class via a ``failure_class`` attribute;
-    otherwise a heuristic over the type name and message is used.
+    An exception may declare its own code via a ``failure_code`` attribute;
+    otherwise a heuristic over the type name, message and trace is used.
     """
-    declared = getattr(exc, "failure_class", None)
+    declared = getattr(exception, "failure_code", None)
     if declared is not None:
-        return FailureClass.coerce(declared)
+        return FailureCode.coerce(declared)
 
-    blob = f"{type(exc).__name__} {exc}".lower()
-    if hints:
-        blob = blob + " " + " ".join(h.lower() for h in hints)
+    blob = f"{type(exception).__name__} {exception} {trace}".lower()
 
     if any(h in blob for h in _TIMEOUT_HINTS):
-        return FailureClass.TIMEOUT
+        return FailureCode.TIMEOUT
     if any(h in blob for h in _RATE_LIMIT_HINTS):
-        return FailureClass.RATE_LIMIT
-    if any(h in blob for h in _TOOL_HINTS):
-        return FailureClass.TOOL_ERROR
+        return FailureCode.RATE_LIMIT
+    if any(h in blob for h in _CONTEXT_HINTS):
+        return FailureCode.CONTEXT_OVERFLOW
+    if any(h in blob for h in _PERMISSION_HINTS):
+        return FailureCode.PERMISSION
+    if any(h in blob for h in _KB_MISS_HINTS):
+        return FailureCode.KB_MISS
+    if any(h in blob for h in _AMBIGUITY_HINTS):
+        return FailureCode.PROMPT_AMBIGUITY
     if any(h in blob for h in _VALIDATION_HINTS):
-        return FailureClass.VALIDATION
-    if any(h in blob for h in _PROMPT_HINTS):
-        return FailureClass.PROMPT_MALFORMED
-    return FailureClass.UNKNOWN
+        return FailureCode.VALIDATION
+    if any(h in blob for h in _TOOL_HINTS):
+        return FailureCode.TOOL_ERROR
+    return FailureCode.UNKNOWN
 
 
-# --------------------------------------------------------------------------
-# Prompt hashing
-# --------------------------------------------------------------------------
-def prompt_hash(prompt: Any) -> str:
-    """Stable, non-reversible hash of a prompt payload."""
-    if isinstance(prompt, (bytes, bytearray)):
-        raw = bytes(prompt)
-    elif isinstance(prompt, str):
-        raw = prompt.encode("utf-8")
-    else:
-        raw = json.dumps(prompt, sort_keys=True, default=str).encode("utf-8")
-    return "sha256:" + hashlib.sha256(raw).hexdigest()[:16]
+def new_trace_id() -> str:
+    return uuid.uuid4().hex[:16]
 
 
 # --------------------------------------------------------------------------
@@ -148,14 +148,12 @@ def prompt_hash(prompt: Any) -> str:
 # --------------------------------------------------------------------------
 @dataclass
 class FailureRecord:
-    ts: str
+    timestamp: str
     task_type: str
-    prompt_hash: str
-    error_class: str
-    error_message: str
-    stack: str
-    retry_count: int
-    recovery_action: str
+    failure_code: str
+    message: str
+    trace_id: str
+    retry_of: Optional[str] = None
 
     def to_json(self) -> str:
         return json.dumps(
@@ -190,11 +188,11 @@ def capture_failures(
     reraise: bool = True,
     on_failure: Optional[Callable[[BaseException, FailureRecord], Any]] = None,
 ) -> Callable:
-    """Wrap a task executor so failures are recorded to ``logs/failures.jsonl``.
+    """Wrap a task executor so failures are persisted to ``logs/failures.jsonl``.
 
-    ``task_type`` defaults to the qualified function name. The prompt is taken
-    from the first positional argument (or ``prompt=`` kwarg) and hashed.
-    ``retry_count`` is read from the ``retry_count`` kwarg if present, else 0.
+    ``task_type`` defaults to the qualified function name. ``retry_of`` is read
+    from the ``retry_of`` kwarg (the trace_id of the attempt being retried),
+    else ``None``.
     """
 
     def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -202,42 +200,3 @@ def capture_failures(
         target_sink = sink or FailureSink()
 
         @functools.wraps(fn)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            prompt = kwargs.get("prompt", args[0] if args else None)
-            retry_count = int(kwargs.get("retry_count", 0) or 0)
-            try:
-                return fn(*args, **kwargs)
-            except Exception as exc:  # noqa: BLE001 - capture layer is total
-                cls = classify(exc)
-                record = FailureRecord(
-                    ts=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-                    task_type=name,
-                    prompt_hash=prompt_hash(prompt),
-                    error_class=cls.value,
-                    error_message=f"{type(exc).__name__}: {exc}",
-                    stack=traceback.format_exc(),
-                    retry_count=retry_count,
-                    recovery_action=DEFAULT_RECOVERY[cls],
-                )
-                try:
-                    target_sink.write(record)
-                except OSError:
-                    pass  # never let logging mask the original failure
-                if on_failure is not None:
-                    on_failure(exc, record)
-                if reraise:
-                    raise
-                return None
-
-        wrapper.failure_task_type = name  # type: ignore[attr-defined]
-        return wrapper
-
-    return decorate if func is None else decorate(func)
-
-
-# --------------------------------------------------------------------------
-# Reading / aggregation
-# --------------------------------------------------------------------------
-def iter_records(path: Path | str = FAILURES_PATH) -> Iterator[Dict[str, Any]]:
-    p = Path(path)
-    if not p.exists():

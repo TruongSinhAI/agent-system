@@ -42,6 +42,35 @@ Provides the ``kb`` subcommand group with the following verbs:
                                         serialise the whole index (plus the
                                         pattern table) for portability.
 
+The four operator verbs below are the write-side counterpart of the read-side
+verbs above and are backed by the BM25 + tag-filter retriever that lives in
+:mod:`src.kb.retriever`:
+
+  kb add --task-type X --strategy "..." [--tags a,b] [--dry-run]
+                                        append a new entry to the index.  The
+                                        entry is seeded with ``times_reused=0``
+                                        and ``success_count=0``; tags are
+                                        stored as a lower-cased, de-duplicated
+                                        list so the retriever can filter on
+                                        them exactly.
+  kb search --query "..." [--limit 5] [--tags a,b] [--min-reuse N]
+                                        retrieve the top-k entries for a free
+                                        text query.  Scoring is BM25 over the
+                                        query terms plus a reuse-frequency
+                                        bonus derived from ``times_reused`` and
+                                        ``success_count``; ``--tags`` narrows
+                                        the candidate set before scoring and
+                                        ``--min-reuse`` drops entries that have
+                                        never been applied.
+  kb promote <id>
+                                        increment ``times_reused`` and
+                                        ``success_count`` on the addressed
+                                        entry and refresh ``last_reused_at``.
+  kb prune --below-reuse 0 --older-than 30d
+                                        drop entries whose ``times_reused`` is
+                                        below the threshold *and* whose last
+                                        reuse is older than the window.
+
 ``kb ingest`` is also wired into the nightly cron job, alongside the existing
 7-day failure report; see :func:`nightly_cron_lines`.
 
@@ -68,11 +97,14 @@ import json
 import os
 import re
 import sys
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
+
+from src.kb.retriever import BM25TagRetriever, RetrievedEntry
 
 KB_INDEX_PATH = Path(os.environ.get("KB_INDEX_PATH", "data/knowledge/index.json"))
 KB_ARCHIVE_DIR = Path(os.environ.get("KB_ARCHIVE_DIR", "kb_archive"))
@@ -95,16 +127,12 @@ TOP_N_STATS = 10
 DIGEST_TOP_PATTERNS = 5
 DIGEST_PRUNE_CANDIDATES = 3
 
+DEFAULT_SEARCH_LIMIT = 5
+DEFAULT_PRUNE_BELOW_REUSE = 0
+DEFAULT_PRUNE_OLDER_THAN = "30d"
+
 # The nightly cron line that already carries the 7-day failure report.
 _NIGHTLY_FAILURE_REPORT = "0 2 * * *  python3 -m src.cli report failures --window 7d"
 
 
 # --------------------------------------------------------------------------
-# small helpers
-# --------------------------------------------------------------------------
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _parse_window(text: str) -> timedelta:
-    """
