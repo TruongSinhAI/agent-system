@@ -139,6 +139,27 @@ is the source for the knowledge base record.
 After every task, emit a one-line `KB_CANDIDATE: <generalizable lesson or null>`
 so the ingest hook has an explicit signal.
 
+## Knowledge Retrieval
+
+Before starting any non-trivial task, run:
+
+```
+kb search <task intent>
+```
+
+Then apply the following in order:
+
+1. **Retrieve first.** Call `kb search <task intent>` before beginning the task.
+   Cap retrieval at the top 3 entries and 500 tokens of injected context to avoid
+   prompt bloat.
+2. **Apply the canonical entry.** If the top entry has `seen_count >= 3`, follow
+   its `canonical_steps` verbatim rather than improvising a sequence. Entries
+   below that threshold are advisory only.
+3. **Capture after finishing.** Once the task is complete, call the capture hook
+   so the run is recorded in the KB.
+4. **Tag uncovered intents.** If the KB returns no match for a recurring intent,
+   tag the task with `kb_gap:<intent>` so `kb stats` surfaces uncovered clusters.
+
 ## Learned Playbooks
 
 <!--

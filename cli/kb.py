@@ -71,3 +71,20 @@ thirteen subcommands:
 - `kb prune --stale 90d` — drops entries (and their now-orphaned candidates in
   `kb/candidates.jsonl`) that have not been retrieved or reused for the given
   `--stale` window (default `90d`), reporting how many entries were removed.
+
+### Base knowledge store (`knowledge/base.jsonl`)
+
+The same `kb` group carries four verbs over the base knowledge store held in
+`knowledge/base.jsonl`:
+
+- `kb search <query>` — hybrid retrieval over `knowledge/base.jsonl`, scoring
+  with BM25 and optionally blending in embedding similarity, and returning the
+  top-k matches together with each entry's `seen_count` and `last_used`.
+- `kb promote <id>` — marks an entry as `canonical` so that it is injected into
+  the system prompt for matching intents.
+- `kb prune --stale 30d` — archives entries that have not been touched in the
+  given number of days (default `30d`).
+- `kb stats` — reports the entry count, the top-10 entries by frequency, and the
+  coverage gaps, i.e. the intent clusters that have no matching entry.
+
+A small index is persisted at `knowledge/index.json` and is rebuilt on
