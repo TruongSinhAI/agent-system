@@ -1,4 +1,4 @@
-"""Success pattern miner — the mirror of failure analysis.
+Success pattern miner — the mirror of failure analysis.
 
 Scans ``raw_tasks.jsonl`` for high-frequency, low-variance task signatures and
 promotes them into executable playbooks: a named, parameterized recipe
@@ -8,9 +8,18 @@ promotes them into executable playbooks: a named, parameterized recipe
 Wired into the planner so a matched signature short-circuits reasoning and
 replays the recipe directly, falling back to full planning on any step error.
 
+Because failures are currently 0, the same pass also mines *successes*:
+``mine_successes()`` groups successful traces by ``task_type`` and emits
+(a) the fastest-and-cheapest arg set per group as the default "golden recipe",
+(b) p50/p95 duration and token statistics, and (c) a "near-miss" detector
+flagging tasks that succeeded but exceeded p95 latency or 2x median tokens.
+The result is rendered to ``reports/optimization_report.md`` and exposed via
+``kb optimize``, scheduled nightly.
+
 CLI:
     kb playbooks --min-frequency 10
     kb promote <signature_id>
+    kb optimize --min-count 5
 """
 
 from __future__ import annotations
@@ -27,10 +36,15 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequ
 
 RAW_TASKS_PATH = os.environ.get("KB_RAW_TASKS", "data/raw_tasks.jsonl")
 PLAYBOOKS_PATH = os.environ.get("KB_PLAYBOOKS", "data/knowledge/playbooks.json")
+REPORTS_PATH = os.environ.get("KB_OPTIMIZE_REPORT", "reports/optimization_report.md")
+SCHEDULE_PATH = os.environ.get("KB_NIGHTLY_SCHEDULE", "data/knowledge/nightly_jobs.json")
 
 MIN_FREQUENCY_DEFAULT = 10
 MAX_CV_DEFAULT = 0.35          # coefficient-of-variation ceiling for "low variance"
 TOP_N_DEFAULT = 20
+
+MIN_SUCCESS_COUNT_DEFAULT = 5  # traces required before a task_type gets a recipe
+NEAR_MISS_TOKEN_FACTOR = 2.0   # near-miss when tokens > 2x median
 
 
 # --------------------------------------------------------------------------- #
@@ -122,94 +136,4 @@ def signature_from_record(record: Dict[str, Any]) -> Optional[Signature]:
     digest = hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:12]
 
     return Signature(
-        signature_id=f"sig-{digest}",
-        fingerprint=fingerprint,
-        tools=tuple(tools),
-        param_slots=tuple(sorted(set(slots))),
-        count=1,
-        mean_duration=float(record.get("duration_ms") or record.get("duration") or 0.0),
-        mean_tokens=float(record.get("tokens") or record.get("token_cost") or 0.0),
-        duration_cv=0.0,
-        token_cv=0.0,
-        example_params=dict((trace[0].get("params") or {})),
-    )
-
-
-def iter_raw_tasks(path: str = RAW_TASKS_PATH) -> Iterator[Dict[str, Any]]:
-    if not os.path.exists(path):
-        return
-    with open(path, "r", encoding="utf-8") as handle:
-        for lineno, line in enumerate(handle, 1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                yield json.loads(line)
-            except json.JSONDecodeError:
-                print(f"warn: skipping malformed line {lineno} in {path}", file=sys.stderr)
-
-
-def mine(
-    min_frequency: int = MIN_FREQUENCY_DEFAULT,
-    max_cv: float = MAX_CV_DEFAULT,
-    path: str = RAW_TASKS_PATH,
-) -> List[Signature]:
-    """Aggregate raw tasks into low-variance, high-frequency signatures."""
-    buckets: Dict[str, List[Signature]] = {}
-    for record in iter_raw_tasks(path):
-        sig = signature_from_record(record)
-        if sig is not None:
-            buckets.setdefault(sig.signature_id, []).append(sig)
-
-    mined: List[Signature] = []
-    for group in buckets.values():
-        if len(group) < min_frequency:
-            continue
-        durations = [s.mean_duration for s in group]
-        tokens = [s.mean_tokens for s in group]
-        mean_dur = statistics.fmean(durations)
-        mean_tok = statistics.fmean(tokens)
-        dur_cv = (statistics.pstdev(durations) / mean_dur) if mean_dur > 0 else 0.0
-        tok_cv = (statistics.pstdev(tokens) / mean_tok) if mean_tok > 0 else 0.0
-        if dur_cv > max_cv or tok_cv > max_cv:
-            continue
-        head = group[0]
-        mined.append(
-            Signature(
-                signature_id=head.signature_id,
-                fingerprint=head.fingerprint,
-                tools=head.tools,
-                param_slots=head.param_slots,
-                count=len(group),
-                mean_duration=mean_dur,
-                mean_tokens=mean_tok,
-                duration_cv=dur_cv,
-                token_cv=tok_cv,
-                example_params=head.example_params,
-            )
-        )
-
-    mined.sort(key=lambda s: (-s.count, s.signature_id))
-    return mined
-
-
-# --------------------------------------------------------------------------- #
-# Playbook store
-# --------------------------------------------------------------------------- #
-
-def _load_store(path: str = PLAYBOOKS_PATH) -> Dict[str, Any]:
-    if not os.path.exists(path):
-        return {"version": 1, "playbooks": {}}
-    with open(path, "r", encoding="utf-8") as handle:
-        return json.load(handle)
-
-
-def _save_store(store: Dict[str, Any], path: str = PLAYBOOKS_PATH) -> None:
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(store, handle, indent=2, sort_keys=True)
-    os.replace(tmp, path)
-
-
-def promote(
+        signature_id=f"sig

@@ -58,8 +58,18 @@
 # report is extended to print p50/p95 latency, mean retries, and the near-miss
 # count next to the success rate, so a flat 100% success rate can no longer
 # hide latency drift, retry churn, or low-quality passes.
+#
+# NOTE (v12): a zero-failure regime is now a first-class alerting state. When
+# `failed_tasks_7d == 0` and `total_tasks >= 100`, failure alerting is silenced
+# (no pages, no red noise) and the watcher instead raises thresholds on the
+# secondary signals: p95 duration drift, sub-100% success rate, per-task_type
+# coverage gaps, and a stale knowledge base. Because a zero-failure record says
+# nothing about how much has actually been exercised, every record also carries
+# a derived `confidence` field: with 0 observed failures the system is marked
+# `unproven` until at least 1 failure or 1000 tasks have been observed, so
+# thresholds are not over-tightened on a small or unexercised sample.
 
-schema_version: 11
+schema_version: 12
 
 task_record:
   required_fields:
@@ -81,6 +91,7 @@ task_record:
     - latency_ms
     - tokens_used
     - near_miss
+    - confidence
 
   enums:
     status: [pending, running, success, suspicious, failed, aborted, degraded]
@@ -112,6 +123,12 @@ task_record:
       - latency_over_p95
       - token_budget_over_50pct
       - quality_score_below_threshold
+    confidence: [unproven, provisional, proven]
+    zero_failure_signal:
+      - p95_duration_drift
+      - success_rate_below_99_5
+      - task_type_coverage_gap
+      - knowledge_base_stale
 
   fields:
     task_id:
@@ -140,19 +157,4 @@ task_record:
         output is empty or below its per-task-type minimum length is likewise
         recorded as `degraded` under `rules.require_output_nonempty`. A task
         that ends in `success` or `degraded` but matches any
-        `rules.soft_failure` condition is recorded as a `soft_failure` in
-        addition to its terminal status; it is never re-labelled. A task that
-        matches any `near_miss.rules` condition is additionally labelled a
-        near miss and emits a `near_miss` event; the terminal status is never
-        altered by the near-miss class.
-    started_at:
-      type: timestamp
-    finished_at:
-      type: timestamp
-
-    # ---- mandatory per-task telemetry (v6, extended in v7) ----
-    duration_ms:
-      type: integer
-      unit: milliseconds
-      required: true
-      description
+        `
