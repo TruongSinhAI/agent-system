@@ -41,8 +41,16 @@
 # a fallback path. The daily report now emits success_rate, degraded_rate,
 # p50/p95 latency per task category, and cost per successful task, and pages
 # when degraded_rate > 10% even while success_rate stays at 100%.
+#
+# NOTE (v10): a near-miss class is added to the pipeline. A task counts as a
+# near miss if it succeeded but required >= 1 retry, fell back to an alternate
+# tool/path, exceeded the p95 latency for its task_type, or exceeded its token
+# budget by more than 50%. Near misses are emitted as `near_miss` events with a
+# reason code into the same store that `recent_failures` reads from, and are
+# surfaced in the daily report under a new 'Near misses' section. Near misses
+# never change the terminal `status`; they are an additional, orthogonal label.
 
-schema_version: 9
+schema_version: 10
 
 task_record:
   required_fields:
@@ -84,6 +92,11 @@ task_record:
       - token_cost_over_median
       - validation_score_below_threshold
       - fallback_path_used
+    near_miss_reason:
+      - retry_required
+      - fallback_path_used
+      - latency_over_p95
+      - token_budget_over_50pct
 
   fields:
     task_id:
@@ -113,7 +126,10 @@ task_record:
         recorded as `degraded` under `rules.require_output_nonempty`. A task
         that ends in `success` or `degraded` but matches any
         `rules.soft_failure` condition is recorded as a `soft_failure` in
-        addition to its terminal status; it is never re-labelled.
+        addition to its terminal status; it is never re-labelled. A task that
+        matches any `near_miss.rules` condition is additionally labelled a
+        near miss and emits a `near_miss` event; the terminal status is never
+        altered by the near-miss class.
     started_at:
       type: timestamp
     finished_at:
@@ -128,8 +144,9 @@ task_record:
         End-to-end wall-clock duration of this task. Must be present on every
         record; a record without it is rejected at ingest. Compared against the
         per-task_type rolling p50 by the slow-path alert, against 3x the
-        trailing median by `rules.soft_failure`, and against the per-category
-        rolling p95 by `rules.soft_failure.wall_time_over_p95`.
+        trailing median by `rules.soft_failure`, against the per-category
+        rolling p95 by `rules.soft_failure.wall_time_over_p95`, and against the
+        per-task_type rolling p95 by `near_miss.rules.latency_over_p95`.
     tokens_in:
       type: integer
       unit: tokens
@@ -146,22 +163,4 @@ task_record:
       required: true
       default: 0
       description: >
-        Number of retries attempted before the terminal outcome. Any value
-        greater than zero fires the near-miss alert and, per
-        `rules.soft_failure`, marks the task as a soft_failure. Under v9 any
-        value greater than zero also flags the task `degraded` via
-        `retries_gt_zero`.
-    tool_call_count:
-      type: integer
-      unit: calls
-      required: true
-      description: >
-        Total tool invocations including retries and fallback substitutions;
-        must equal len(tool_sequence).
-    tools_used:
-      type: list
-      item_type: string
-      required: true
-      description: >
-        De-duplicated set of distinct tools invoked by this task. Derived from
-        tool_sequence; must be present on every record. Used for per-task
+        Number of
